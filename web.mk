@@ -78,8 +78,19 @@ PATCH_CPP_SRC = $(SOURCE)/PatchProgram.cpp
 PATCH_CPP_SRC += $(wildcard $(BUILDSOURCE)/*.cpp)
 PATCH_CPP_SRC += $(wildcard $(PATCHSOURCE)/*.cpp)
 
+ifdef PDLANG
+# pdlang object for wasm32 (pdlang.mk) and its wrapper from PdlangSource
+PDLANGTARGET   = wasm32
+PDLANGOBJ      = $(WEBDIR)/pdlang_patch.o
+PATCH_CPP_SRC += $(BUILDROOT)/PdlangSource/PdlangPatch.cpp
+CPPFLAGS      += -I$(BUILDROOT)/PdlangSource
+endif
+
 PATCH_OBJS = $(addprefix $(WEBDIR)/, $(notdir $(PATCH_CPP_SRC:.cpp=.o)))
 PATCH_OBJS += $(addprefix $(WEBDIR)/, $(notdir $(PATCH_C_SRC:.c=.o)))
+ifdef PDLANG
+PATCH_OBJS += $(PDLANGOBJ)
+endif
 
 OBJS  = $(addprefix $(BUILD)/,$(notdir $(C_SRC:.c=.o)))
 OBJS += $(addprefix $(BUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
@@ -101,6 +112,7 @@ vpath %.cpp $(BUILDSOURCE)
 vpath %.c $(BUILDSOURCE)
 vpath %.s $(BUILDSOURCE)
 vpath %.cpp WebSource
+vpath %.cpp $(BUILDROOT)/PdlangSource
 
 ifeq ($(CONFIG),Debug)
 EMLDFLAGS += -s ASSERTIONS=1
@@ -156,3 +168,7 @@ minify: $(WEBDIR)/$(TARGET).min.js ;
 
 # pull in the libraries' dependencies
 -include $(EMCC_OBJS:.o=.d)
+
+ifdef PDLANG
+include $(BUILDROOT)/pdlang.mk
+endif
