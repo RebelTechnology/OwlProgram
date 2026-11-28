@@ -39,6 +39,11 @@ PDLANG_HOST_RECEIVES = Channel-A,Channel-B,Channel-C,Channel-D,Channel-E,Channel
 
 PDLANGFLAGS  = -c -O2 -fcompat=$(PDLANGMODE) -fmath=$(PDLANGMATH) -fprecision=$(PDLANGPRECISION) -I $(PATCHSOURCE)
 PDLANGFLAGS += --host-receive=$(PDLANG_HOST_RECEIVES) -Wno-unused-host-receive
+# max~ / min~ / clip~ inline instead of NaN-checking fmaxf / fminf calls (the Cortex-M4 has no min / max
+# instruction), as GCC does for C / C++ patches under -ffast-math. pdlang supports it in hvcc mode only.
+ifeq ($(PDLANGMODE),hvcc)
+PDLANGFLAGS += -ffinite-math-only
+endif
 ifneq ($(PDLANGTARGET),)
 PDLANGFLAGS += --target=$(PDLANGTARGET)
 endif
