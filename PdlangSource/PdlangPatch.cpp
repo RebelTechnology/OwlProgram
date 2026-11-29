@@ -1,27 +1,11 @@
 #include "PdlangPatch.hpp"
+#include "Resource.h"
+#include "WavFile.h"
 #include <string.h>
-
-// pdlang ctx ABI (pdlang docs/STATE-ABI.md)
-extern "C" {
-  typedef struct {
-    const char *name; uint32_t hash; int32_t type; float min, max, def; const char *raw; const char *vtype;
-  } pdlang_param_info_t;
-  int32_t pdlang_ctx_size(void);
-  void pdlang_init(void* ctx, double sr);
-  void pdlang_process(void* ctx, float* const* out, int32_t n);
-  void pdlang_process_in(void* ctx, const float* const* in, float* const* out, int32_t n);
-  int32_t pdlang_num_inputs(void);
-  int32_t pdlang_send_message(void* ctx, uint32_t hash, double delay_ms, const float* atoms, int32_t n);
-  int32_t pdlang_param_info(int32_t index, pdlang_param_info_t* info);
-  void pdlang_host_send(void* ctx, uint32_t hash, uint32_t ts, const float* atoms, int32_t n);
-  // ctx blocks (STATE-ABI "Blocks")
-  typedef struct {
-    const char *name; uint32_t size; uint32_t align; int32_t access; uint32_t per_sample; uint32_t offset;
-  } pdlang_block_info_t;
-  int32_t pdlang_block_info(int32_t index, pdlang_block_info_t* info);
-  void pdlang_init_blocks(void* const* blocks, double sr);
-}
-enum { PDLANG_ACCESS_SAMPLE = 0, PDLANG_ACCESS_CONTROL = 1 };
+#include "pdlang.h" // pdlang's ctx ABI, from the pdlang checkout's include/ (docs/STATE-ABI.md)
+#if PDLANG_CTX_ABI != 1
+#error "PdlangPatch is written for pdlang ctx ABI 1"
+#endif
 
 // Weak fallbacks for the entry points only some pdlang patches export. When the patch's object
 // defines one, its strong definition wins at link time; otherwise these are used. This keeps every
@@ -119,7 +103,7 @@ static bool parseButton(const char* r, uint8_t* id){
 
 PdlangPatch* PdlangPatch::instance = NULL;
 
-PdlangPatch::PdlangPatch() : nmap(0), zeros(NULL), discard(NULL), inputs(NULL), buttonsPending(0) {
+PdlangPatch::PdlangPatch() : nmap(0), zeros(NULL), discard(NULL), inputs(NULL), nloaded(0), buttonsPending(0) {
   instance = this;
   addParameters();
   blocksize = getBlockSize();
@@ -143,6 +127,16 @@ PdlangPatch::~PdlangPatch() {
   delete[] zeros;
   for(int i = 0; i < nblocks; ++i)
     delete[] blockmem[i];
+  for(int i = 0; i < nloaded; ++i)
+    delete[] loaded[i];
+}
+
+float* PdlangPatch::allocateTable(uint32_t n){
+  if(nloaded >= PDLANG_MAX_LOADS)
+    return NULL;
+  float* data = new float[n ? n : 1];
+  loaded[nloaded++] = data;
+  return data;
 }
 
 static void* align16(uint8_t* p){
@@ -289,7 +283,6 @@ void PdlangPatch::processAudio(AudioBuffer& buffer){
 // [print] and [print~], and the C externals shim's post / pd_error (STATE-ABI: host-defined, imported only by patches
 // that use them): to the OWL debug message
 extern "C" {
-  typedef struct { uint32_t type; float f; const char* s; } pdlang_atom; // type: 0 bang, 1 float, 2 symbol
   void pdlang_host_print(void* ctx, const char* label, uint32_t ts, const pdlang_atom* atoms, int32_t n){
     if(n > 0 && atoms[0].type == 1)
       debugMessage(label, atoms[0].f);
@@ -304,4 +297,90 @@ extern "C" {
 extern "C" void pdlang_host_send(void* ctx, uint32_t hash, uint32_t ts, const float* atoms, int32_t n){
   if(PdlangPatch::instance)
     PdlangPatch::instance->hostSend(hash, atoms, n);
+}
+
+// [soundfiler read] at load (libpd / pdlang mode; STATE-ABI "Sound files"), called during pdlang_init: the file is the
+// OWL resource of that name, a WAV file (PCM 8 or 16 bit, or float 32). Channel i goes to table i: without -resize
+// into the table's own block (the rest zeroed), with -resize into a buffer the patch owns.
+static float wavSample(const uint8_t* p, uint16_t format, uint16_t bps){
+  if(format == 3 && bps == 32){
+    float f;
+    memcpy(&f, p, 4);
+    return f;
+  }
+  if(format == 1 && bps == 16)
+    return (int16_t)(p[0] | (p[1] << 8)) / 32768.0f;
+  if(format == 1 && bps == 8)
+    return (p[0] - 128) / 128.0f; // 8-bit WAV is unsigned
+  return 0.0f;
+}
+
+static void loadError(const char* name, const char* reason){
+  static char msg[64];
+  strncpy(msg, name, 40);
+  msg[40] = 0;
+  strcat(msg, ": ");
+  strncat(msg, reason, sizeof(msg) - strlen(msg) - 1);
+  debugMessage(msg);
+}
+
+extern "C" int32_t pdlang_host_load(void* ctx, const char* dir, const char* name, uint32_t skip, uint32_t max_frames,
+                                    int32_t ntables, pdlang_table_buf* tables, pdlang_load_result* result){
+  memset(result, 0, sizeof(*result));
+  Resource* resource = Resource::load(name);
+  if(resource == NULL || !resource->hasData()){
+    if(resource)
+      Resource::destroy(resource);
+    loadError(name, "no such resource");
+    return 1;
+  }
+  const uint8_t* data = (const uint8_t*)resource->getData();
+  size_t size = resource->getSize();
+  WavFile wav(resource->getData(), size);
+  WavHeader* header = wav.getHeader();
+  if(size < sizeof(WavHeader) + sizeof(WavDataChunk) || !wav.isValid()){
+    Resource::destroy(resource);
+    loadError(name, "not a WAV file of 8 / 16 bit PCM or 32 bit float");
+    return 1;
+  }
+  uint32_t channels = wav.getNumberOfChannels();
+  uint32_t bytes = header->bps / 8;
+  uint32_t frames = wav.getNumberOfSamples();
+  uint32_t avail = frames > skip ? frames - skip : 0;
+  const uint8_t* samples = (const uint8_t*)wav.getData();
+  if(samples + (size_t)frames * channels * bytes > data + size) // a data chunk longer than the file
+    avail = 0;
+  uint32_t read = avail;
+  for(int32_t t = 0; t < ntables; ++t){
+    pdlang_table_buf& table = tables[t];
+    if(table.data == NULL){ // -resize: allocate the table
+      uint32_t n = avail < max_frames ? avail : max_frames;
+      table.data = PdlangPatch::instance ? PdlangPatch::instance->allocateTable(n) : NULL;
+      if(table.data == NULL){
+        Resource::destroy(resource);
+        loadError(name, "resize failed");
+        return 1;
+      }
+      table.capacity = n;
+    }
+    uint32_t n = avail < table.capacity ? avail : table.capacity;
+    if(n < read)
+      read = n;
+    if((uint32_t)t < channels){
+      const uint8_t* p = samples + ((size_t)skip * channels + t) * bytes;
+      for(uint32_t i = 0; i < n; ++i, p += channels * bytes)
+        table.data[i] = wavSample(p, header->audio_format, header->bps);
+    }else{
+      n = 0; // a table past the file's channels is zeroed
+    }
+    memset(table.data + n, 0, (table.capacity - n) * sizeof(float));
+  }
+  result->frames = read;
+  result->sample_rate = header->sample_rate;
+  result->header_size = samples - data;
+  result->channels = channels;
+  result->bytes_per_sample = bytes;
+  result->big_endian = 0;
+  Resource::destroy(resource);
+  return 0;
 }

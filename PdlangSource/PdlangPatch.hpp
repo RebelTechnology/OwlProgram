@@ -12,6 +12,7 @@
 
 #define PDLANG_MAX_PARAMS 48
 #define PDLANG_MAX_BLOCKS 32
+#define PDLANG_MAX_LOADS 16  // [soundfiler read -resize] tables
 
 class PdlangPatch : public Patch {
   enum Kind { NONE, PARAM_IN, BUTTON_IN, PARAM_OUT, BUTTON_OUT };
@@ -27,6 +28,8 @@ class PdlangPatch : public Patch {
   const float** inputs;                 // pdlang_process_in's channel pointers, one per pdlang_num_inputs()
   int blocksize;
   int nin;
+  float* loaded[PDLANG_MAX_LOADS];      // the -resize tables pdlang_host_load allocated
+  int nloaded;
   volatile uint32_t buttonsPending; // bit per OWL button id, set in buttonChanged
 
   void addParameters();
@@ -39,6 +42,7 @@ public:
   ~PdlangPatch();
   void buttonChanged(PatchButtonId bid, uint16_t value, uint16_t samples) override;
   void hostSend(uint32_t hash, const float* atoms, int32_t n);
+  float* allocateTable(uint32_t n);
   void processAudio(AudioBuffer& buffer) override;
 };
 
