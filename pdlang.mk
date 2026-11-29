@@ -3,6 +3,7 @@
 # compiles $(PATCHSOURCE)/<patch>.pd for the build's target, wrapped by PdlangSource/PdlangPatch.cpp.
 # Options:
 #   PDLANG_BIN    compiler path (default: pdlang on PATH)
+#   PDLANG_INCLUDE the folder of pdlang.h (default: the include folder of the checkout PDLANG_BIN was built in)
 #   PDLANGMODE    -fcompat mode: hvcc (default: fastest on the device), pdlang or libpd (closest to vanilla Pd)
 #   PDLANGMATH    -fmath: host (default: the maths come from PdlangPatch.cpp, OWL's fast kernels on the device)
 #                 or libm
@@ -33,6 +34,16 @@ endif
 ifeq ($(shell command -v $(PDLANG_BIN) 2>/dev/null),)
 $(error pdlang compiler not found: '$(PDLANG_BIN)'. Build it (cargo build --release in the pdlang checkout) and set PDLANG_BIN to the binary, or put it on the PATH)
 endif
+
+# pdlang's C header pdlang.h, the ctx ABI PdlangPatch.cpp includes: the include folder of the pdlang checkout whose
+# target/release/pdlang PDLANG_BIN is (or set PDLANG_INCLUDE)
+ifeq ($(PDLANG_INCLUDE),)
+PDLANG_INCLUDE := $(abspath $(dir $(realpath $(shell command -v $(PDLANG_BIN))))../../include)
+endif
+ifeq ($(wildcard $(PDLANG_INCLUDE)/pdlang.h),)
+$(error pdlang.h not found in '$(PDLANG_INCLUDE)'. Set PDLANG_INCLUDE to the include folder of the pdlang checkout)
+endif
+CPPFLAGS += -I$(PDLANG_INCLUDE)
 
 # The OWL parameter and button receives PdlangPatch.cpp sends to (plain receives are internal to the patch otherwise)
 PDLANG_HOST_RECEIVES = Channel-A,Channel-B,Channel-C,Channel-D,Channel-E,Channel-Push
