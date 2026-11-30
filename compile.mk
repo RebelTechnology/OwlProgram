@@ -10,6 +10,8 @@ ifeq ($(CONFIG),Release)
 CPPFLAGS    ?= -O3 -ffast-math -DNDEBUG
 endif
 
+DAISYSP_ENABLED := $(if $(filter 1 yes true,$(strip $(USE_DAISYSP))),1,)
+
 # Code Paths
 SOURCE       = $(BUILDROOT)/Source
 LIBSOURCE    = $(BUILDROOT)/LibSource
@@ -138,10 +140,6 @@ endif
 PATCH_OBJS += $(addprefix $(BUILD)/, $(notdir $(PATCH_S_SRC:.s=.o)))
 PATCH_OBJS += $(addprefix $(BUILD)/, $(notdir $(PATCH_C_SRC:.c=.o)))
 PATCH_OBJS += $(addprefix $(BUILD)/, $(notdir $(PATCH_CPP_SRC:.cpp=.o)))
-ifeq ($(USE_DAISYSP),1)
-DAISYSP_CPP_SRC = $(wildcard $(DAISYSP)/*/*.cpp)
-DAISYSP_OBJS = $(addprefix $(BUILD)/, $(notdir $(DAISYSP_CPP_SRC:.cpp=.o)))
-endif
 
 # include common make files
 include $(BUILDROOT)/libs.mk
@@ -159,9 +157,16 @@ OBJS = $(addprefix $(BUILD)/,$(notdir $(C_SRC:.c=.o)))
 OBJS += $(addprefix $(BUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
 OBJS += $(addprefix $(BUILD)/,$(notdir $(S_SRC:.S=.o)))
 
+ifeq ($(DAISYSP_ENABLED),1)
 include $(BUILDROOT)/daisysp.mk
 DAISYSP_CPP_SRC = $(wildcard $(DAISYSP)/*/*.cpp)
-DAISYSP_OBJS = $(addprefix $(BUILD)/, $(notdir $(DAISYSP_CPP_SRC:.cpp=.o)))
+DAISYSP_OBJS    = $(addprefix $(BUILD)/,$(notdir $(DAISYSP_CPP_SRC:.cpp=.o)))
+DAISYSP_LIB     = Libraries/libdaisysp.a
+else
+DAISYSP_CPP_SRC =
+DAISYSP_OBJS    =
+DAISYSP_LIB     =
+endif
 
 # Set up search path
 vpath %.S $(sort $(dir $(S_SRC)))
@@ -182,19 +187,21 @@ $(BUILD)/PatchProgram.o: $(SOURCE)/PatchProgram.cpp $(DEPS)
 Libraries/libowlprg.a: $(OBJS)
 	$(AR) rcs $@ $^
 
+ifneq ($(DAISYSP_LIB),)
 Libraries/libdaisysp.a: $(DAISYSP_OBJS)
 	@$(AR) rcs $@ $^
+endif
 
-$(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT)
-	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) Libraries/libdaisysp.a Libraries/libowlprg.a
+$(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT) $(DAISYSP_LIB)
+	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) $(DAISYSP_LIB) Libraries/libowlprg.a
 
-libs: Libraries/libowlprg.a Libraries/libdaisysp.a
+libs: Libraries/libowlprg.a $(DAISYSP_LIB)
 
 as: $(BUILD)/$(TARGET).elf
 	@$(OBJDUMP) -S $< > $(BUILD)/$(TARGET).s
 
-map: $(PATCH_OBJS) $(LDSCRIPT)
-	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) Libraries/libdaisysp.a Libraries/libowlprg.a
+map: $(PATCH_OBJS) $(LDSCRIPT) $(DAISYSP_LIB)
+	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) $(DAISYSP_LIB) Libraries/libowlprg.a
 
 compile: $(BUILD)/$(TARGET).bin
 
