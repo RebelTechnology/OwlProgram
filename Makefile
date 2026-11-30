@@ -16,6 +16,10 @@ DEPS = .FORCE
 TARGET ?= patch
 NODE ?= $(or $(EMSDK_NODE),node)
 
+ifndef OWL_WEB
+  OWL_WEB=0
+endif
+
 ifdef FAUST
 # options for FAUST compilation
 PATCHNAME   ?= $(FAUST)
@@ -84,10 +88,11 @@ export PATCHFILE PATCHIN PATCHOUT
 export HEAVYTOKEN HEAVYSERVICETOKEN  HEAVY
 export SOUL SOULCLASS SOULFILE SOULHPP
 export CONFIG PLATFORM
+export OWL_WEB
 
 DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/startup.s
 
-all: libs patch web
+all: libs patch $(if $(filter 1,$(OWL_WEB)),web)
 
 .PHONY: .FORCE patch libs faust gen heavy soul maximilian web minify map as native test run check tables resource size clean realclean sysex load store docs tests help
 
@@ -109,13 +114,16 @@ $(BUILD)/Source/startup.s: .FORCE
 $(BUILD)/%.syx: $(BUILD)/%.bin
 	@$(FIRMWARESENDER) -q -d 0 -in $< -save $@
 
-patch: $(DEPS) ## build patch binary
+patch: libs $(DEPS) ## build patch binary
 	@$(MAKE) -s -f compile.mk compile
 
 libs: .FORCE ## build patch libraries
 	@$(MAKE) -s -f compile.mk libs
+ifeq ($(OWL_WEB),1)
 	@$(MAKE) -s -f web.mk libs
+endif
 
+ifeq ($(OWL_WEB),1)
 web: $(DEPS) ## build Javascript patch
 	@$(MAKE) -s -f web.mk web
 	@echo Built javascript $(PATCHNAME) in $(BUILD)/web/$(TARGET).js
@@ -125,6 +133,10 @@ webtest: web ## build Javascript patch and run it headless in node
 
 minify: $(DEPS)
 	@$(MAKE) -s -f web.mk minify
+else
+web:
+minify:
+endif
 
 faust: .FORCE
 	@$(MAKE) -s -f faust.mk faust
