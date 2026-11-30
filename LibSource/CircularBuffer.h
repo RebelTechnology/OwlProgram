@@ -157,7 +157,7 @@ public:
   }
 
   void moveReadHead(int32_t samples){
-    FLOW_ASSERT(getReadCapacity() < samples, "underflow");
+    FLOW_ASSERT(getReadCapacity() >= samples, "underflow");
     readpos = (readpos + samples) % size;
     empty = readpos == writepos;
   }
@@ -201,10 +201,10 @@ public:
   }
 
   IndexType getContiguousReadCapacity() const {
-    if(writepos < readpos)
-      return size - readpos;
-    else
+    if(writepos > readpos)
       return writepos - readpos;
+    else
+      return size - readpos;
   }
 
   void setAll(const DataType value){

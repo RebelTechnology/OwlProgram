@@ -1,15 +1,16 @@
-/* ----------------------------------------------------------------------
+﻿/* ----------------------------------------------------------------------
  * Project:      CMSIS DSP Library
  * Title:        arm_lms_norm_f32.c
  * Description:  Processing function for the floating-point NLMS filter
  *
- * $Date:        18. March 2019
- * $Revision:    V1.6.0
+ * $Date:        23 April 2021
+ * $Revision:    V1.9.0
  *
- * Target Processor: Cortex-M cores
+ * Target Processor: Cortex-M and Cortex-A cores
  * -------------------------------------------------------------------- */
+
 /*
- * Copyright (C) 2010-2019 ARM Limited or its affiliates. All rights reserved.
+ * Copyright (C) 2010-2021 ARM Limited or its affiliates. All rights reserved.
  *
  * SPDX-License-Identifier: Apache-2.0
  *
@@ -25,8 +26,10 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+#include "arm_compiler_specific.h"
 
-#include "arm_math.h"
+
+#include "dsp/filtering_functions.h"
 
 /**
   @ingroup groupFilters
@@ -126,7 +129,7 @@
                    - Scaling of coefficients
                    - Overflow and saturation
 
- @par            Scaling of Coefficients
+ @par            Scaling of Coefficients (fixed point versions)
                    Filter coefficients are represented as fractional values and
                    coefficients are restricted to lie in the range <code>[-1 +1)</code>.
                    The fixed-point functions have an additional scaling parameter <code>postShift</code>.
@@ -135,7 +138,7 @@
                    allows the filter coefficients to exceed the range <code>[+1 -1)</code>.
                    The value of <code>postShift</code> is set by the user based on the expected gain through the system being modeled.
 
- @par            Overflow and Saturation
+ @par            Overflow and Saturation (fixed point versions)
                    Overflow and saturation behavior of the fixed-point Q15 and Q31 versions are
                    described separately as part of the function specific documentation below.
  */
@@ -153,11 +156,10 @@
   @param[out]    pOut      points to the block of output data
   @param[out]    pErr      points to the block of error data
   @param[in]     blockSize number of samples to process
-  @return        none
  */
 
 #if defined(ARM_MATH_NEON)
-void arm_lms_norm_f32(
+ARM_DSP_ATTRIBUTE void arm_lms_norm_f32(
   arm_lms_norm_instance_f32 * S,
   const float32_t * pSrc,
   float32_t * pRef,
@@ -233,7 +235,7 @@ void arm_lms_norm_f32(
       tapCnt--;
     }
     tempV2 = vpadd_f32(vget_low_f32(sumV),vget_high_f32(sumV));
-    sum = tempV2[0] + tempV2[1];
+    sum = vget_lane_f32(tempV2, 0) + vget_lane_f32(tempV2, 1);
 
     /* If the filter length is not a multiple of 4, compute the remaining filter taps */
     tapCnt = numTaps % 0x4U;
@@ -346,7 +348,7 @@ void arm_lms_norm_f32(
 
 }
 #else
-void arm_lms_norm_f32(
+ARM_DSP_ATTRIBUTE void arm_lms_norm_f32(
         arm_lms_norm_instance_f32 * S,
   const float32_t * pSrc,
         float32_t * pRef,

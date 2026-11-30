@@ -1,3 +1,67 @@
+* Fixed InterpolatingCircularFloatBuffer cubic and Hermite delays shorter than one sample reading the oldest sample in the buffer
+* Fixed gen~ cubic, spline and spline6 delay reads using stale samples at delays shorter than 3 (spline6: 5) samples
+* gen~ noise uses Max 9's xoshiro128+ generator instead of a 32-bit LCG
+* Added gen~ fastertanh, fasteratan2, fasterlog2 and fasterpow2 (Max 9)
+* gen~ cubic interpolation is the 4-point Lagrange cubic of Max 9; added fastcubic (the previous cubic) and spline6 delay interpolation
+* Fixed gen~ wrap returning the upper bound for inputs just below the lower bound (from Max 9)
+
+v24.1
+-----
+
+* CMSIS-DSP built with ARM_MATH_LOOPUNROLL: biquad and vector functions up to 30% faster
+* Added AdsrEnvelope block generate() and process(), up to 33% faster than per-sample
+* Faster block processing (state kept in registers) in StateVariableFilter, SmoothingFilter, DcBlockingFilter, EnvelopeFollower, InterpolatingSignalGenerator and Sine, AntialiasedRamp, AntialiasedSquareWave and Vosim oscillators
+* Patches built without -fno-builtin and -mtune=cortex-m4: fminf, fmaxf, fabsf, sqrtf and friends compile to FPU instructions
+* Faust floorf, ceilf, sqrtf, rintf and roundf use FPU instructions on Cortex-M7
+* Fixed web build fast pow/exp/log lookup tables left empty
+* Added unit tests for TapTempo and WavetableOscillator, and for SmoothValue::normalForSampleRate()
+* Added SmoothValue::normalForSampleRate() to rescale lambda between sample rates
+* Fixed TapTempo per-sample clock, WavetableOscillator out-of-bounds read and negative-FM phase wrap
+
+v24.0
+-----
+
+* Updated CMSIS-Core to v6.4.0 (CMSIS 6)
+* Updated CMSIS-DSP to v1.18.0
+* PatchMetadata holds up to 40 parameters (was 20)
+* Added Gen output map (GEN_OUTPUT_MAP in GenParameterMap.h) with optional bipolar outputs
+* Added genlib spline6_interp
+* Faust patches map up to 48 widgets (was 20)
+* Added Gen stepped parameters (GEN_SCALE_INT in GenParameterMap.h)
+* Added exponential parameters: Faust [scale:log] widgets and GEN_SCALE_LOG in GenParameterMap.h
+* Fixed Gen parameter defaults set in gen~ units instead of 0..1
+* Added GenParameterMap.h: optional map of gen~ parameter names to OWL parameters
+* Fixed native, web and test builds on macOS
+* Added LibSource unit tests for DcBlockingFilter, ExponentialDecayEnvelope, IntArray, basic oscillators, NoiseGenerator, VelocityCurve, EnvelopeFollower, SmoothingFilter, DryWetProcessor, StateVariableFilter, VoltsPerOctave, AdsrEnvelope, SimpleValue and TakeoverValue
+* Heavy patches are built with mainline hvcc 0.17.3 (hvcc -g owl), replacing the Python 2.7 fork
+* Updated toolchain to Arm GNU 13.3.rel1, emscripten 7.0.1 and FAUST 2.88.0 (Docker image and CI)
+
+v23.1
+-----
+
+* Added MidiMessage::at() for polyphonic aftertouch
+* Fixed missing SmoothValue and StiffValue::normal definitions
+* Fixed SmoothValue<int> to use float lambda
+* Fixed Dockerfile hvcc build
+
+v23.0
+-----
+
+* Added Welch and Sine window types
+* Added WavetableOscillator NO_INTERPOLATION option
+* Added ScreenPatch::getScreenWidth() and getScreenHeight()
+* Fixed Up/Downsampler
+* Updated to CMSIS V5
+* Added InterpolatingWavetableOscillator
+* Added MovingAverage::process(FloatArray) and ::getAverage()
+* Added TakeoverValue
+* Added EnvelopeFollower
+* Added ExponentialMovingAverage and SimpleMovingAverage
+* Added KaiserWindow (from the Loris C++ Class Library)
+* Added LinearValue, ExponentialValue and LogarithmicValue
+* Refactored Smooth and StiffValue
+* Added InterpolatingSignalGenerator
+
 v22.2
 -----
 

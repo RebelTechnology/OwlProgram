@@ -3,7 +3,6 @@ ENTRY(Reset_Handler)
 
 /* Generate a link error if heap and stack don't fit into RAM */
 _Min_Heap_Size  = 0x000; /* required amount of heap  */
-_Min_Stack_Size = 0x800; /* required amount of stack */
 
 /* Specify the memory areas */
 MEMORY
@@ -13,17 +12,21 @@ MEMORY
   EXTRAM  (rwx)   : ORIGIN = 0xD0000000, LENGTH = 8M
 }
 
+PHDRS
+{
+  text PT_LOAD FLAGS(5);   /* R X */
+  data PT_LOAD FLAGS(6);   /* R W */
+}
+
 /* Define output sections */
 SECTIONS
 {
   /* The startup code goes first into PATCHRAM */
   .program_header :
   {
-    . = ALIGN(8);
     _startprog = ABSOLUTE(.);         /* define a global symbol at program start */
     KEEP(*(.program_header)) /* Startup code */
-    . = ALIGN(8);
-  } >PATCHRAM
+  } >PATCHRAM :text
 
   /* The program code and other data goes into PATCHRAM */
   .text :
@@ -87,10 +90,11 @@ SECTIONS
   } >PATCHRAM
 
   /* used by the startup to initialize data */
+  . = ALIGN(8);
   _sidata = .;
 
   /* Initialized data sections goes into RAM, load LMA copy after code */
-  .data : AT ( _sidata )
+  .data : AT ( _sidata ) ALIGN(8)
   {
     . = ALIGN(8);
     _sdata = .;        /* create a global symbol at data start */
@@ -98,7 +102,7 @@ SECTIONS
     *(.data*)          /* .data* sections */
     . = ALIGN(8);
     _edata = .;        /* define a global symbol at data end */
-  } >PATCHRAM
+  } >PATCHRAM :data
 
   /* Uninitialized data section */
   . = ALIGN(8);
@@ -125,7 +129,6 @@ SECTIONS
     PROVIDE ( _eprogram = . );
     PROVIDE ( _stack = . );
   } >PATCHRAM
-  _eram = ORIGIN(PATCHRAM) + LENGTH(PATCHRAM);
   _estack = ORIGIN(PATCHRAM) + LENGTH(PATCHRAM);
 
   .fastheap (NOLOAD) :

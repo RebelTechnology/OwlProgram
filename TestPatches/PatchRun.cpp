@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include <malloc.h>
+#include <stdlib.h>
 
 #include "heap.h"
 // define these before defining the malloc/free macros
@@ -42,7 +42,7 @@ void registerPatch(const char* name, uint8_t inputs, uint8_t outputs, Patch* pat
 int main(int argc, char** argv){
   errorcode = 0;
   programVector.serviceCall = serviceCall;
-  size_t parameters_size = 40;
+  const size_t parameters_size = 40;
   int16_t parameters[parameters_size] = {};
   programVector.parameters_size = parameters_size;
   programVector.parameters = parameters;
@@ -62,8 +62,10 @@ int main(int argc, char** argv){
     ASSERT(wav.getBitsPerSample() == 16, "Incorrect number of bits per sample in input file");
     ASSERT(wav.isValid(), "Invalid wav");
     int16_t* src = (int16_t*)wav.getData();
-    int16_t* end = src+wav.getNumberOfSamples();
-    while(src+BLOCKSIZE <= end){
+    // getNumberOfSamples() is frames per channel; the buffer holds
+    // frames*channels interleaved int16s.
+    int16_t* end = src+wav.getNumberOfSamples()*channels;
+    while(src+BLOCKSIZE*channels <= end){
       samples->split16(src, BLOCKSIZE);
       processor.patch->processAudio(*samples);
       samples->comb16(src);
