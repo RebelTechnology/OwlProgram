@@ -114,7 +114,7 @@ $(BUILD)/Source/startup.s: .FORCE
 $(BUILD)/%.syx: $(BUILD)/%.bin
 	@$(FIRMWARESENDER) -q -d 0 -in $< -save $@
 
-patch: $(DEPS) ## build patch binary
+patch: libs $(DEPS) ## build patch binary
 	@$(MAKE) -s -f compile.mk compile
 
 libs: .FORCE ## build patch libraries

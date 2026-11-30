@@ -192,7 +192,7 @@ Libraries/libdaisysp.a: $(DAISYSP_OBJS)
 	@$(AR) rcs $@ $^
 endif
 
-$(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT) $(DAISYSP_LIB)
+$(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT) $(DAISYSP_LIB) Libraries/libowlprg.a
 	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) $(DAISYSP_LIB) Libraries/libowlprg.a
 
 libs: Libraries/libowlprg.a $(DAISYSP_LIB)
@@ -200,7 +200,7 @@ libs: Libraries/libowlprg.a $(DAISYSP_LIB)
 as: $(BUILD)/$(TARGET).elf
 	@$(OBJDUMP) -S $< > $(BUILD)/$(TARGET).s
 
-map: $(PATCH_OBJS) $(LDSCRIPT) $(DAISYSP_LIB)
+map: $(PATCH_OBJS) $(LDSCRIPT) $(DAISYSP_LIB) Libraries/libowlprg.a
 	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) $(DAISYSP_LIB) Libraries/libowlprg.a
 
 compile: $(BUILD)/$(TARGET).bin
