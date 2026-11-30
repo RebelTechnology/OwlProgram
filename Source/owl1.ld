@@ -3,7 +3,6 @@ ENTRY(Reset_Handler)
 
 /* Generate a link error if heap and stack don't fit into RAM */
 _Min_Heap_Size  = 0x000; /* required amount of heap  */
-_Min_Stack_Size = 0x800; /* required amount of stack */
 
 /* Specify the memory areas */
 MEMORY
@@ -13,19 +12,23 @@ MEMORY
   EXTRAM (rx)      : ORIGIN = 0x68000000, LENGTH = 1M
 }
 
+PHDRS
+{
+  text PT_LOAD FLAGS(5);   /* R X */
+  data PT_LOAD FLAGS(6);   /* R W */
+}
+
 /* Define output sections */
 SECTIONS
 {
-  /* The startup code goes first into FLASH */
+  /* The startup code goes first into PATCHRAM */
   .program_header :
   {
-    . = ALIGN(8);
     _startprog = ABSOLUTE(.);         /* define a global symbol at program start */
     KEEP(*(.program_header)) /* Startup code */
-    . = ALIGN(8);
-  } >PATCHRAM /* AT>PATCHFLASH */
+  } >PATCHRAM :text
 
-  /* The program code and other data goes into FLASH */
+  /* The program code and other data goes into PATCHRAM */
   .text :
   {
     . = ALIGN(8);
@@ -55,42 +58,43 @@ SECTIONS
     . = ALIGN(8);
     _etext = .;        /* define a global symbol at end of code */
     _text_end = .;
-  } >PATCHRAM /* AT>PATCHFLASH */
+  } >PATCHRAM
 
   _text_load = LOADADDR (.text);
-  .ARM.extab   : { *(.ARM.extab* .gnu.linkonce.armextab.*) } >PATCHRAM /* AT>PATCHFLASH */
+  .ARM.extab   : { *(.ARM.extab* .gnu.linkonce.armextab.*) } >PATCHRAM
   .ARM : {
     __exidx_start = .;
     *(.ARM.exidx*)
     __exidx_end = .;
-  } >PATCHRAM /* AT>PATCHFLASH */
+  } >PATCHRAM
 
   .preinit_array     :
   {
     PROVIDE_HIDDEN (__preinit_array_start = .);
     KEEP (*(.preinit_array*))
     PROVIDE_HIDDEN (__preinit_array_end = .);
-  } >PATCHRAM /* AT>PATCHFLASH */
+  } >PATCHRAM
   .init_array :
   {
     PROVIDE_HIDDEN (__init_array_start = .);
     KEEP (*(SORT(.init_array.*)))
     KEEP (*(.init_array*))
     PROVIDE_HIDDEN (__init_array_end = .);
-  } >PATCHRAM /* AT>PATCHFLASH */
+  } >PATCHRAM
   .fini_array :
   {
     PROVIDE_HIDDEN (__fini_array_start = .);
     KEEP (*(.fini_array*))
     KEEP (*(SORT(.fini_array.*)))
     PROVIDE_HIDDEN (__fini_array_end = .);
-  } >PATCHRAM /* AT>PATCHFLASH */
+  } >PATCHRAM
 
   /* used by the startup to initialize data */
+  . = ALIGN(8);
   _sidata = .;
 
   /* Initialized data sections goes into RAM, load LMA copy after code */
-  .data : AT ( _sidata )
+  .data : AT ( _sidata ) ALIGN(8)
   {
     . = ALIGN(8);
     _sdata = .;        /* create a global symbol at data start */
@@ -98,7 +102,7 @@ SECTIONS
     *(.data*)          /* .data* sections */
     . = ALIGN(8);
     _edata = .;        /* define a global symbol at data end */
-  } >PATCHRAM
+  } >PATCHRAM :data
 
   /* Uninitialized data section */
   . = ALIGN(8);
@@ -125,8 +129,7 @@ SECTIONS
     PROVIDE ( _eprogram = . );
     PROVIDE ( _stack = . );
   } >PATCHRAM
-  _eram = ORIGIN(PATCHRAM) + 80k;    /* Limit to 80k for OwlWare compatiblity */
-  _estack = ORIGIN(PATCHRAM) + 80k;
+  _estack = ORIGIN(PATCHRAM) + LENGTH(PATCHRAM);
 
   .fastheap (NOLOAD) :
   {
