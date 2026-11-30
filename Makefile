@@ -79,13 +79,13 @@ TEST_FILES = $(notdir $(wildcard $(BUILDROOT)/TestPatches/*TestPatch.hpp))
 TESTS = $(filter-out ShortFastFourierTest, $(TEST_FILES:%Patch.hpp=%))
 
 export BUILD BUILDROOT TARGET
-export PATCHNAME PATCHCLASS PATCHSOURCE 
+export PATCHNAME PATCHCLASS PATCHSOURCE
 export PATCHFILE PATCHIN PATCHOUT
 export HEAVYTOKEN HEAVYSERVICETOKEN  HEAVY
 export SOUL SOULCLASS SOULFILE SOULHPP
 export CONFIG PLATFORM
 
-DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/startup.s 
+DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/startup.s
 
 all: libs patch web
 

@@ -1,7 +1,7 @@
 HEAVYFILE    ?= $(HEAVY).pd
 HEAVYNAME    ?= owl
 HEAVYDIR     ?= $(BUILD)/Heavy
-HEAVYARGS    ?= -n $(HEAVYNAME) -g owl -o $(BUILD)
+HEAVYARGS    ?= -n $(HEAVYNAME) -g owl -p $(HEAVYDIR) -o $(BUILD)
 HVCC         ?= hvcc
 
 $(HEAVYDIR)/_main.pd: $(PATCHSOURCE)/$(HEAVYFILE)
