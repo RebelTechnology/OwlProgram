@@ -7,23 +7,9 @@
 #error "PdlangPatch is written for pdlang ctx ABI 2"
 #endif
 
-// Weak fallbacks for the entry points only some pdlang patches export. When the patch's object
-// defines one, its strong definition wins at link time; otherwise these are used. This keeps every
-// symbol resolved on every linker (no weak undefined references).
-//  - a patch without adc~ exports pdlang_process and no pdlang_num_inputs / pdlang_process_in;
-//  - a patch with adc~ exports pdlang_process_in and pdlang_num_inputs, and no pdlang_process;
-//  - a patch without host parameters exports neither pdlang_param_info nor pdlang_send.
+// Every pdlang object defines every entry point of pdlang.h, a stub for the ones its patch does not use
+// (docs/STATE-ABI.md "Entry points"), so the declarations in pdlang.h are all the wrapper needs.
 extern "C" {
-  __attribute__((weak)) void pdlang_process(void* ctx, float* const* out, int32_t n){}
-  __attribute__((weak)) void pdlang_process_in(void* ctx, const float* const* in, float* const* out, int32_t n){}
-  __attribute__((weak)) int32_t pdlang_num_inputs(void){ return 0; }
-  __attribute__((weak)) int32_t pdlang_send(void* ctx, int32_t receiver, double delay_ms, const pdlang_atom* atoms, int32_t n){ return 0; }
-  __attribute__((weak)) int32_t pdlang_param_info(int32_t index, pdlang_param_info_t* info){ return 0; }
-  // an object from a pdlang without ctx blocks: one flat allocation. -1, not 0: GCC 14's LTO identical code
-  // folding crashes (internal compiler error) when this fallback is identical to pdlang_param_info's.
-  __attribute__((weak)) int32_t pdlang_block_info(int32_t index, pdlang_block_info_t* info){ return -1; }
-  __attribute__((weak)) void pdlang_init_blocks(void* const* blocks, double sr){}
-
   // pdlang's ARM object carries .ARM.exidx entries referencing the EHABI personality routines.
   // OWL patches never unwind (-fno-exceptions), so satisfy them here instead of pulling libgcc's
   // unwinder (and abort/_exit/_kill) into the patch.
@@ -146,7 +132,7 @@ static void* align16(uint8_t* p){
 // Allocate the ctx and initialise it. The OWL heap is first fit, fastest memory first (on the Genius: ITCM, DTCM,
 // D1, then SDRAM), so allocating in STATE-ABI's order puts the hot state in fast memory and lets only large,
 // rarely touched buffers spill to SDRAM: the hot block first, then the control blocks, then the per-sample blocks
-// smallest first. An object without blocks gets one flat allocation of pdlang_ctx_size() bytes.
+// smallest first. -DPDLANG_FLAT_CTX, or a block count out of range, gets one flat allocation of pdlang_ctx_size() bytes.
 void PdlangPatch::allocateContext(){
 #ifdef PDLANG_FLAT_CTX
   int n = 0; // -DPDLANG_FLAT_CTX: one allocation, for comparison
