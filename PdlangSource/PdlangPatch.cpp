@@ -3,8 +3,8 @@
 #include "WavFile.h"
 #include <string.h>
 #include "pdlang.h" // pdlang's ctx ABI, from the pdlang checkout's include/ (docs/STATE-ABI.md)
-#if PDLANG_CTX_ABI != 1
-#error "PdlangPatch is written for pdlang ctx ABI 1"
+#if PDLANG_CTX_ABI != 2
+#error "PdlangPatch is written for pdlang ctx ABI 2"
 #endif
 
 // Weak fallbacks for the entry points only some pdlang patches export. When the patch's object
@@ -12,12 +12,12 @@
 // symbol resolved on every linker (no weak undefined references).
 //  - a patch without adc~ exports pdlang_process and no pdlang_num_inputs / pdlang_process_in;
 //  - a patch with adc~ exports pdlang_process_in and pdlang_num_inputs, and no pdlang_process;
-//  - a patch without host parameters exports neither pdlang_param_info nor pdlang_send_message.
+//  - a patch without host parameters exports neither pdlang_param_info nor pdlang_send.
 extern "C" {
   __attribute__((weak)) void pdlang_process(void* ctx, float* const* out, int32_t n){}
   __attribute__((weak)) void pdlang_process_in(void* ctx, const float* const* in, float* const* out, int32_t n){}
   __attribute__((weak)) int32_t pdlang_num_inputs(void){ return 0; }
-  __attribute__((weak)) int32_t pdlang_send_message(void* ctx, uint32_t hash, double delay_ms, const float* atoms, int32_t n){ return 0; }
+  __attribute__((weak)) int32_t pdlang_send(void* ctx, int32_t receiver, double delay_ms, const pdlang_atom* atoms, int32_t n){ return 0; }
   __attribute__((weak)) int32_t pdlang_param_info(int32_t index, pdlang_param_info_t* info){ return 0; }
   // an object from a pdlang without ctx blocks: one flat allocation. -1, not 0: GCC 14's LTO identical code
   // folding crashes (internal compiler error) when this fallback is identical to pdlang_param_info's.
@@ -198,7 +198,7 @@ void PdlangPatch::addParameters(){
     pdlang_param_info_t info;
     pdlang_param_info(i, &info);
     const char* raw = info.raw;
-    Map m = {info.hash, NONE, 0, info.min, info.max};
+    Map m = {(int16_t)i, NONE, 0, info.min, info.max};
     bool isIn = info.type == 0 || info.type == 2;
     if(info.type == 4){
       // a plain receive exposed with --host-receive (pdlang.mk): the OWL names [r Channel-A..E], [r Channel-Push], 0..1
@@ -233,37 +233,40 @@ void PdlangPatch::addParameters(){
 }
 
 void PdlangPatch::buttonChanged(PatchButtonId bid, uint16_t value, uint16_t samples){
-  // deferred to processAudio: pdlang_send_message must not run concurrently with process
+  // deferred to processAudio: pdlang_send must not run concurrently with process
   if(bid < 32)
     buttonsPending |= 1u << bid;
 }
 
-void PdlangPatch::hostSend(uint32_t hash, const float* atoms, int32_t n){
-  if(n < 1)
+// send: the entry's pdlang_param_info index; only the @owl outputs are mapped (MIDI output, type 5, is not)
+void PdlangPatch::hostSend(int32_t send, const pdlang_atom* atoms, int32_t n){
+  if(n < 1 || atoms[0].type != 1)
     return;
   for(int i = 0; i < nmap; ++i){
     Map& m = map[i];
-    if(m.hash != hash || m.max == m.min)
+    if(m.entry != send || m.max == m.min)
       continue;
-    float v = (atoms[0] - m.min) / (m.max - m.min);
+    float v = (atoms[0].f - m.min) / (m.max - m.min);
     if(m.kind == PARAM_OUT)
       setParameterValue((PatchParameterId)m.id, v);
     else if(m.kind == BUTTON_OUT)
       setButton((PatchButtonId)m.id, v > 0.5f ? 4095 : 0);
+    return;
   }
 }
 
 void PdlangPatch::processAudio(AudioBuffer& buffer){
   uint32_t pending = buttonsPending;
   buttonsPending &= ~pending;
+  pdlang_atom a = {1, 0.0f, NULL};
   for(int i = 0; i < nmap; ++i){
     Map& m = map[i];
     if(m.kind == PARAM_IN){
-      float v = getParameterValue((PatchParameterId)m.id) * (m.max - m.min) + m.min;
-      pdlang_send_message(ctx, m.hash, 0.0, &v, 1);
+      a.f = getParameterValue((PatchParameterId)m.id) * (m.max - m.min) + m.min;
+      pdlang_send(ctx, m.entry, 0.0, &a, 1);
     }else if(m.kind == BUTTON_IN && (pending & (1u << m.id))){
-      float v = isButtonPressed((PatchButtonId)m.id) ? m.max : m.min;
-      pdlang_send_message(ctx, m.hash, 0.0, &v, 1);
+      a.f = isButtonPressed((PatchButtonId)m.id) ? m.max : m.min;
+      pdlang_send(ctx, m.entry, 0.0, &a, 1);
     }
   }
   int n = buffer.getSize();
@@ -294,9 +297,9 @@ extern "C" {
   }
 }
 
-extern "C" void pdlang_host_send(void* ctx, uint32_t hash, uint32_t ts, const float* atoms, int32_t n){
+extern "C" void pdlang_host_send(void* ctx, int32_t send, uint32_t ts, const pdlang_atom* atoms, int32_t n){
   if(PdlangPatch::instance)
-    PdlangPatch::instance->hostSend(hash, atoms, n);
+    PdlangPatch::instance->hostSend(send, atoms, n);
 }
 
 // [soundfiler read] at load (libpd / pdlang mode; STATE-ABI "Sound files"), called during pdlang_init: the file is the

@@ -4,11 +4,13 @@
 //  - [r X @owl B1..B8/Push]  : button in, max/min on press/release
 //  - [s X @owl A..H/...]     : parameter out (name + ">"), (v-min)/(max-min)
 //  - [s X @owl B1..B8/Push]  : button out, on when normalised value > 0.5
-// The pdlang ABI (docs/STATE-ABI.md) is declared and used only in PdlangPatch.cpp, so no generated header is needed.
+// The pdlang ABI is pdlang's include/pdlang.h (docs/STATE-ABI.md), ctx ABI 2: messages address an entry by its
+// pdlang_param_info index. No generated header is needed.
 #ifndef __PdlangPatch_hpp__
 #define __PdlangPatch_hpp__
 
 #include "Patch.h"
+#include "pdlang.h"
 
 #define PDLANG_MAX_PARAMS 48
 #define PDLANG_MAX_BLOCKS 32
@@ -16,7 +18,7 @@
 
 class PdlangPatch : public Patch {
   enum Kind { NONE, PARAM_IN, BUTTON_IN, PARAM_OUT, BUTTON_OUT };
-  struct Map { uint32_t hash; uint8_t kind; uint8_t id; float min, max; };
+  struct Map { int16_t entry; uint8_t kind; uint8_t id; float min, max; }; // entry: the pdlang_param_info index
   Map map[PDLANG_MAX_PARAMS];
   int nmap;
   char outnames[PDLANG_MAX_PARAMS][24];
@@ -41,7 +43,7 @@ public:
   PdlangPatch();
   ~PdlangPatch();
   void buttonChanged(PatchButtonId bid, uint16_t value, uint16_t samples) override;
-  void hostSend(uint32_t hash, const float* atoms, int32_t n);
+  void hostSend(int32_t send, const pdlang_atom* atoms, int32_t n);
   float* allocateTable(uint32_t n);
   void processAudio(AudioBuffer& buffer) override;
 };
