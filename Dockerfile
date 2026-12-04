@@ -92,6 +92,11 @@ RUN git clone --depth 1 https://github.com/pingdynasty/FirmwareSender.git /opt/F
 # Requires the DaisySP submodule: run `git submodule update --init` first.
 COPY . /owl
 
+# hvcc 0.17.3's OWL templates fail on `[r Channel-A]` parameters (no default); restore the guard
+# OwlProgram's own templates had (Tools/fix-hvcc-owl-defaults.py says why).
+RUN py=/root/.local/share/pipx/venvs/hvcc/bin/python; [ -x "$py" ] || py=python3; \
+    "$py" /owl/Tools/fix-hvcc-owl-defaults.py
+
 RUN ln -sf /usr/local/bin/soul /owl/Tools/soul \
  && ln -sf /usr/local/bin/FirmwareSender /owl/Tools/FirmwareSender
 
