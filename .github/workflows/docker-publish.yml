@@ -1,41 +1,27 @@
 name: Publish Docker image
 
-# Build the OwlProgram build-environment image and publish it to the GitHub
-# Container Registry (GHCR) at ghcr.io/<owner>/owlprogram.
-#
-# Triggers on a push to develop that touches the Dockerfile (or the build
-# makefiles / sources it bakes in), and on manual dispatch. No secrets to
-# configure: the built-in GITHUB_TOKEN authenticates to GHCR for this repo.
-#
-# The image is platform-pinned per OWL target via the PLATFORM build-arg
-# (OWL1/OWL2/OWL3 produce Cortex-M4/M4/M7 libraries), so we publish one tagged
-# image per target plus a default `latest` (= OWL2). The base image is pinned
-# to linux/amd64 in the Dockerfile; the x86_64-only toolchain runs under
-# emulation on arm64 hosts.
+# Publishes ghcr.io/<owner>/owlprogram: one image with the libraries of every OWL platform.
+# Tags: :latest, and :owl1 :owl2 :owl3 for the commands that used the per-platform images, on every run;
+# plus :vX.Y.Z and :vX.Y.Z-owl1 .. -owl3 when run for a version tag. All tags are the same image.
 
 on:
   push:
     branches: [ master ]
+    tags: [ 'v*' ]
     paths:
       - 'Dockerfile'
       - '.dockerignore'
-      - 'compile.mk'
-      - 'web.mk'
-      - 'daisysp.mk'
-      - 'sources.mk'
-      - 'libs.mk'
       - 'HISTORY.md'
       - '.github/workflows/docker-publish.yml'
   workflow_dispatch:
     inputs:
       platforms:
-        description: 'Space-separated OWL platforms to build (e.g. "OWL2 OWL3")'
+        description: 'Space-separated OWL platforms whose libraries the image holds'
         required: false
-        default: 'OWL2 OWL3'
+        default: 'OWL1 OWL2 OWL3'
 
 env:
   REGISTRY: ghcr.io
-  # ${{ github.repository }} is owner/repo; the image name is the lowercased repo.
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
@@ -43,54 +29,47 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write          # required to push to GHCR
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [ OWL1, OWL2, OWL3 ]
+      packages: write
 
     steps:
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          submodules: recursive   # DaisySP must be present or `make libs` fails
+          submodules: recursive
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Lowercase image name
-        id: img
-        run: echo "name=${IMAGE_NAME,,}" >> "$GITHUB_OUTPUT"
-
       - name: Compute tags
         id: meta
         run: |
-          P="${{ matrix.platform }}"
-          plc=$(echo "$P" | tr '[:upper:]' '[:lower:]')
-          base="${{ env.REGISTRY }}/${{ steps.img.outputs.name }}"
-          tags="${base}:${plc}"
-          # Tag OWL2 also as the default moving `latest`.
-          if [ "$P" = "OWL2" ]; then
-            tags="${tags},${base}:latest"
+          base="${{ env.REGISTRY }}/${IMAGE_NAME,,}"
+          tags="${base}:latest"
+          for p in owl1 owl2 owl3; do
+            tags="${tags},${base}:${p}"
+          done
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            v="${{ github.ref_name }}"
+            tags="${tags},${base}:${v}"
+            for p in owl1 owl2 owl3; do
+              tags="${tags},${base}:${v}-${p}"
+            done
           fi
           echo "tags=${tags}" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
-      - name: Build and push ${{ matrix.platform }} image
-        uses: docker/build-push-action@v6
+      - name: Build and push the image
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
           platforms: linux/amd64
           build-args: |
-            PLATFORM=${{ matrix.platform }}
+            PLATFORMS=${{ inputs.platforms || 'OWL1 OWL2 OWL3' }}
           tags: ${{ steps.meta.outputs.tags }}
-          # Cache layers across runs to speed up the slow FAUST/emsdk layers.
-          cache-from: type=gha,scope=${{ matrix.platform }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+          cache-from: type=gha,scope=owlprogram
+          cache-to: type=gha,mode=max,scope=owlprogram

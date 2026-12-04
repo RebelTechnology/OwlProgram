@@ -18,18 +18,21 @@ DSPINC       = $(BUILDROOT)/Libraries/CMSIS/DSP/Include
 DSPLIB       = $(BUILDROOT)/Libraries/CMSIS/DSP/Source
 CPPFLAGS    += -I$(SOURCE)
 CPPFLAGS    += -I$(PATCHSOURCE)
-CPPFLAGS    += -I$(LIBSOURCE)
 CPPFLAGS    += -I$(BUILDSOURCE)
 CPPFLAGS    += -I$(TESTPATCHES)
 CPPFLAGS    += -I$(DSPINC)
-CPPFLAGS    += -ILibraries -ILibraries/KissFFT
+CPPFLAGS    += -ILibraries
+# DaisySP headers use bare size_t, which newer clang no longer provides transitively
+CPPFLAGS    += -include stddef.h
 CPPFLAGS    += -D__PROGRAM_START=1 # prevent compilation of __cmsis_start function
 CPPFLAGS    += "-DPATCHNAME=\"$(PATCHNAME)\""
 CXXFLAGS     = -std=gnu++17
 LDLIBS       = -lm
 LDFLAGS      = -Wl,--gc-sections
 
-include $(BUILDROOT)/daisysp.mk
+# the libraries (LIBS, Libraries/<name>.mk): native builds compile their sources with the patch
+LIBTARGET    = native
+include $(BUILDROOT)/Libraries/libraries.mk
 
 # Tools
 CC=$(TOOLROOT)gcc
@@ -44,56 +47,85 @@ RANLIB=$(TOOLROOT)ranlib
 OBJCOPY=$(TOOLROOT)objcopy
 OBJDUMP=$(TOOLROOT)objdump
 
+# make sanitize: clang with AddressSanitizer (and LeakSanitizer) and UndefinedBehaviorSanitizer,
+# objects kept apart from plain native builds. Alignment is not checked: the 64-bit host aligns
+# 8-byte types (pointers) where the 32-bit device does not.
+ifdef SANITIZE
+ifeq ($(origin LLVMROOT),undefined)
+LLVMROOT := $(if $(wildcard /opt/homebrew/opt/llvm/bin/clang),/opt/homebrew/opt/llvm/bin/)
+endif
+CC=$(LLVMROOT)clang
+LD=$(LLVMROOT)clang
+CXX=$(LLVMROOT)clang++
+SANITIZERS  ?= address,undefined
+CPPFLAGS    += -fsanitize=$(SANITIZERS) -fno-sanitize=alignment -fno-sanitize-recover=undefined
+CPPFLAGS    += -fno-omit-frame-pointer -g -O1
+LEAKS       ?= 1
+RUNENV       = ASAN_OPTIONS=detect_leaks=$(LEAKS) UBSAN_OPTIONS=print_stacktrace=1
+TESTBUILD    = $(BUILD)/Sanitize
+else
+TESTBUILD    = $(BUILD)/Test
+endif
+RUN_BLOCKS  ?= 1
+CPPFLAGS    += -DRUN_BLOCKS=$(RUN_BLOCKS)
+
 # Uncomment lines below to build in 32-bit mode
-# include $(BUILDROOT)/libs.mk
 # CPPFLAGS += -ILibraries/CMSIS/Include
 # CPPFLAGS += -DARM_MATH_CM0
 # CPPFLAGS += -fno-builtin -ffreestanding -m32
 # C_SRC += $(DSPLIB)/TransformFunctions/arm_bitreversal.c
 
-include $(BUILDROOT)/sources.mk
-C_SRC   += Libraries/KissFFT/kiss_fft.c
+C_SRC   += Source/font.c
+C_SRC   += $(filter %.c,$(LIBS_SRC))
+CPP_SRC += $(filter %.cpp,$(LIBS_SRC))
 C_SRC   += $(wildcard $(BUILDSOURCE)/*.c)
 CPP_SRC += $(wildcard $(BUILDSOURCE)/*.cpp)
 C_SRC   += $(wildcard $(PATCHSOURCE)/*.c)
 CPP_SRC += $(wildcard $(PATCHSOURCE)/*.cpp)
-CPP_SRC += $(wildcard $(DAISYSP)/*/*.cpp)
 ifdef MAXIMILIAN
 CPP_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(CPP_SRC))
 endif
 
 # Set up search path
-OBJS = $(addprefix $(BUILD)/Test/,$(notdir $(C_SRC:.c=.o)))
-OBJS += $(addprefix $(BUILD)/Test/,$(notdir $(CPP_SRC:.cpp=.o)))
+OBJS = $(addprefix $(TESTBUILD)/,$(notdir $(C_SRC:.c=.o)))
+OBJS += $(addprefix $(TESTBUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
 
 vpath %.c $(sort $(dir $(C_SRC)))
 vpath %.cpp $(sort $(dir $(CPP_SRC)))
 vpath %.cpp $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 vpath %.c $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 
-.PHONY: native run test
+.PHONY: native run test header-check
 
 native: $(TESTPATCHES)/PatchRun.cpp $(DEPS) $(OBJS)
-	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchRun.cpp -I$(BUILD) $(OBJS) -o $(BUILD)/Test/patch
-	echo Built $(PATCHNAME) native executable in $(BUILD)/Test/patch
+	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchRun.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/patch
+	echo Built $(PATCHNAME) native executable in $(TESTBUILD)/patch
 
 run: native
-	@$(BUILD)/Test/patch
+	@$(RUNENV) $(TESTBUILD)/patch $(INPUT)
 
 grind: native
-	valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes $(BUILD)/Test/patch
+	valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes $(TESTBUILD)/patch
 
 test: $(TESTPATCHES)/PatchTest.cpp $(DEPS) $(OBJS)
-	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchTest.cpp -I$(BUILD) $(OBJS) -o $(BUILD)/Test/$@
-	@$(BUILD)/Test/$@
+	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchTest.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/$@
+	@$(RUNENV) $(TESTBUILD)/$@
 
 # compile and generate dependency info
-$(BUILD)/Test/%.o: %.c
+$(TESTBUILD)/%.o: %.c
 	@$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
 	@$(CC) -MM -MT"$@" $(CPPFLAGS) $(CFLAGS) $< > $(@:.o=.d)
 
-$(BUILD)/Test/%.o: %.cpp
+$(TESTBUILD)/%.o: %.cpp
 	@$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 	@$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
 
 -include $(OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
+
+# every library header must compile on its own, whatever is included before it
+HEADERS ?= $(wildcard $(LIBSOURCE)/*.h $(LIBSOURCE)/*.hpp)
+header-check:
+	@for h in $(HEADERS); do \
+		echo "#include \"$$(basename $$h)\"" | $(CXX) $(CPPFLAGS) $(CXXFLAGS) -fsyntax-only -x c++ - || { echo "$$h does not compile on its own"; exit 1; }; \
+	done
+	@echo "$(words $(HEADERS)) headers compile on their own"

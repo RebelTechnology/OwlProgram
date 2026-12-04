@@ -3,6 +3,7 @@
 
 #include <utility>
 #include "SignalProcessor.h"
+#include "AudioBuffer.h"
 
 template<class Processor>
 class DryWetSignalProcessor : public Processor {

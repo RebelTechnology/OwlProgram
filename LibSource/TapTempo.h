@@ -1,6 +1,10 @@
 #ifndef __TapTempo_h__
 #define __TapTempo_h__
 
+#include <stddef.h>
+#include <stdint.h>
+#include "basicmaths.h"
+
 class TapTempo {
 protected:
   const float sr;
@@ -32,7 +36,7 @@ public:
     ison = on;
   }
   void clock(){
-    if(trig < min_limit)
+    if(trig < max_limit)
       trig++;
   }
   void clock(size_t steps){

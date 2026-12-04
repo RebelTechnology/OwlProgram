@@ -1,7 +1,8 @@
 BUILDROOT ?= .
 
 ifndef CONFIG
-ifdef TEST
+# CONFIG is exported, so the suite targets set it here for the per-test makes they run
+ifneq ($(TEST)$(filter tests sanitize-tests,$(MAKECMDGOALS)),)
   CONFIG=Debug
 else
   CONFIG=Release
@@ -14,6 +15,7 @@ endif
 
 DEPS = .FORCE
 TARGET ?= patch
+NODE ?= $(or $(EMSDK_NODE),node)
 
 ifdef FAUST
 # options for FAUST compilation
@@ -23,9 +25,11 @@ PATCHFILE   ?= FaustPatch.hpp
 DEPS        += faust
 else ifdef HEAVY
 # options for Heavy PD compilation
+# PATCHFILE is c2owl's native output name (hvcc -g owl emits HeavyOWL_owl.hpp),
+# consumed directly — no rename step in heavy.mk.
 PATCHNAME   ?= $(HEAVY)
 PATCHCLASS  ?= HeavyPatch
-PATCHFILE   ?= HeavyPatch.hpp
+PATCHFILE   ?= HeavyOWL_owl.hpp
 DEPS        += heavy
 else ifdef GEN
 # options for Max/MSP Gen compilation
@@ -66,7 +70,7 @@ endif
 PATCHIN     ?= 2
 PATCHOUT    ?= 2
 SLOT        ?= 0
-OWLDEVICE   ?= OWL-*
+OWLDEVICE   ?= OWL*
 BUILD       ?= $(BUILDROOT)/Build
 PATCHSOURCE ?= $(BUILDROOT)/PatchSource
 FIRMWARESENDER ?= Tools/FirmwareSender
@@ -76,22 +80,23 @@ TEST_FILES = $(notdir $(wildcard $(BUILDROOT)/TestPatches/*TestPatch.hpp))
 TESTS = $(filter-out ShortFastFourierTest, $(TEST_FILES:%Patch.hpp=%))
 
 export BUILD BUILDROOT TARGET
-export PATCHNAME PATCHCLASS PATCHSOURCE 
+export PATCHNAME PATCHCLASS PATCHSOURCE
 export PATCHFILE PATCHIN PATCHOUT
 export HEAVYTOKEN HEAVYSERVICETOKEN  HEAVY
 export SOUL SOULCLASS SOULFILE SOULHPP
 export CONFIG PLATFORM
 
-DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/startup.s 
+DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/startup.s
 
 all: libs patch web
 
-.PHONY: .FORCE patch libs faust gen heavy soul maximilian web minify map as native test run check tables resource size clean realclean sysex load store docs help
+.PHONY: .FORCE patch libs faust gen heavy soul maximilian web minify map as native test run sanitize sanitize-tests lint lint-libs cppcheck cppcheck-libs check tables resource size clean realclean sysex load store docs tests help
 
 .FORCE:
 	@mkdir -p $(BUILD)/Source
 	@mkdir -p $(BUILD)/web
 	@mkdir -p $(BUILD)/Test
+	@mkdir -p $(BUILD)/Sanitize
 
 $(BUILD)/registerpatch.cpp: .FORCE
 	@echo "REGISTER_PATCH($(PATCHCLASS), \"$(PATCHNAME)\", $(PATCHIN), $(PATCHOUT));" > $@
@@ -116,6 +121,9 @@ libs: .FORCE ## build patch libraries
 web: $(DEPS) ## build Javascript patch
 	@$(MAKE) -s -f web.mk web
 	@echo Built javascript $(PATCHNAME) in $(BUILD)/web/$(TARGET).js
+
+webtest: web ## build Javascript patch and run it headless in node
+	@$(NODE) Tools/webtest.js $(BUILD)/web/$(TARGET).js
 
 minify: $(DEPS)
 	@$(MAKE) -s -f web.mk minify
@@ -159,8 +167,9 @@ tables: ## compile tools and generate lookup tables
 clean: ## remove generated patch files
 	@rm -rf $(BUILD)/*
 
-realclean: clean ## remove all library object files
-	@find Libraries/ -maxdepth 1 -name '*.[a|o]' -delete
+realclean: clean ## remove the libraries of every platform
+	@rm -rf Libraries/lib
+	@find Libraries/ -maxdepth 1 -name '*.[a|o]' -delete # the libraries' old location
 
 size: patch ## show binary size metrics and large object summary
 	@$(MAKE) -s -f compile.mk size
@@ -182,23 +191,48 @@ test: $(DEPS) ## test patch natively
 run: $(DEPS) ## run patch natively
 	@$(MAKE) -s -f native.mk run
 
+sanitize: $(DEPS) ## run patch (or TEST) natively with address, leak and undefined behaviour sanitizers
+ifdef TEST
+	@$(MAKE) -s -f native.mk SANITIZE=1 test
+else
+	@$(MAKE) -s -f native.mk SANITIZE=1 RUN_BLOCKS=$(or $(RUN_BLOCKS),1000) run
+endif
+
+sanitize-tests: ## run all unit tests with sanitizers
+	@for nm in $(TESTS) ; do \
+		$(MAKE) -s TEST=$$nm sanitize || exit;\
+	done
+
+lint: $(DEPS) ## static analysis of the patch (clang analyzer, clang-tidy)
+	@$(MAKE) -s -f compile.mk TOOLCHAIN=llvm lint
+
+lint-libs: $(DEPS) ## static analysis of the patch libraries
+	@$(MAKE) -s -f compile.mk TOOLCHAIN=llvm lint-libs
+
+cppcheck: $(DEPS) ## static analysis of the patch with cppcheck (optional)
+	@$(MAKE) -s -f compile.mk cppcheck
+
+cppcheck-libs: $(DEPS) ## static analysis of the patch libraries with cppcheck (optional)
+	@$(MAKE) -s -f compile.mk cppcheck-libs
+
 grind: $(DEPS) ## run valgrind on patch natively
 	@$(MAKE) -s -f native.mk grind
+
+header-check: ## check that every LibSource header compiles on its own
+	@$(MAKE) -s -f native.mk header-check
 
 tests: ## run all unit tests
 	@for nm in $(TESTS) ; do \
 		$(MAKE) -s TEST=$$nm test || exit;\
 	done
 
-check: tests ## run test patches and unit tests
-	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/CppTest PATCHNAME=CppTest clean patch web run
-	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/DaisySPTest PATCHNAME=DaisySPTest clean patch web run
-	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/GenTest GEN=MIDItestMinMax clean patch web run
-	# @unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/FaustTest FAUST=FaustTest clean patch web run # FAUST is not installed for CI
-	@cp FaustSource/*.h TestPatches/FaustTest && unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/FaustTest PATCHNAME=Faust clean patch web run
-	# @unset PATCHNAME PATCHCLASS PATCHFILE SOULCLASS SOULFILE SOULHPP && $(MAKE) PATCHSOURCE=TestPatches/SoulTest SOUL=SineSynth clean patch web run # SOUL is not installed for CI
-	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/SoulTest PATCHNAME=Soul clean patch web run
-	@pip install -r Tools/hvcc/requirements.txt && unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/HeavyTest HEAVY=HeavyTest clean patch web run
+check: tests header-check ## run test patches, unit tests and the header check
+	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/CppTest PATCHNAME=CppTest clean patch webtest run
+	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/DaisySPTest PATCHNAME=DaisySPTest clean patch webtest run
+	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/GenTest GEN=MIDItestMinMax clean patch webtest run
+	@cp FaustSource/*.h TestPatches/FaustTest && unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/FaustTest PATCHNAME=Faust clean patch webtest run
+	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/SoulTest PATCHNAME=Soul clean patch webtest run
+	# hvcc segfaulting in CI @unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/HeavyTest HEAVY=HeavyTest clean patch webtest run
 
 help: ## show this help
 	@echo 'Usage: make [target] ...'

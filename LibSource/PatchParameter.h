@@ -8,7 +8,7 @@ private:
   T value;
 public:
   PatchParameter();
-  PatchParameter(int parameterId) : pid(parameterId){}
+  PatchParameter(int parameterId) : pid(parameterId), value(){}
   /* assignment operator */
   PatchParameter<T>& operator=( const PatchParameter<T>& other );
   void update(T newValue){

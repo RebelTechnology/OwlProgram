@@ -10,7 +10,7 @@ protected:
   float incr;
   float calculateMultiplier(float startLevel, float endLevel, size_t lengthInSamples) {
     // Ref: Christian Schoenebeck http://www.musicdsp.org/showone.php?id=189
-    return 1.0 + (logf(endLevel) - logf(startLevel)) / (lengthInSamples+20);
+    return 1.0f + (logf(endLevel) - logf(startLevel)) / (lengthInSamples+20);
   }
 public:
   ExponentialDecayEnvelope(float sr=48000): sr(sr), value(0), incr(0){}

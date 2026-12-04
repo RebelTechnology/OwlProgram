@@ -32,11 +32,12 @@ int main(void){
 #endif /* STARTUP_CODE */
 
   ProgramVector* pv = getProgramVector();
-  HeapRegion_t regions[5];
+  const int maxRegions = 5;
+  HeapRegion_t regions[maxRegions + 1]; // and the terminator
   if(pv->checksum >= PROGRAM_VECTOR_CHECKSUM_V13 && pv->heapLocations != NULL){
     int cnt = 0;
     MemorySegment* seg = pv->heapLocations;
-    while(seg != NULL && seg->location != NULL && cnt < 5){
+    while(seg != NULL && seg->location != NULL && cnt < maxRegions){
       regions[cnt++] = { seg->location, seg->size };
       seg++;
     }

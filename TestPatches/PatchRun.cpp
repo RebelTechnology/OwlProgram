@@ -1,5 +1,5 @@
 #include <stdio.h>
-#include <malloc.h>
+#include <stdlib.h>
 
 #include "heap.h"
 // define these before defining the malloc/free macros
@@ -21,6 +21,9 @@ void vPortFree( void *pv ){
 #define SAMPLE_RATE 48000
 #define CHANNELS    2
 #define BLOCKSIZE   128
+#ifndef RUN_BLOCKS
+#define RUN_BLOCKS  1 // blocks of test signal to process when there is no input file
+#endif
 
 #include "DummyPatch.hpp"
 
@@ -42,7 +45,7 @@ void registerPatch(const char* name, uint8_t inputs, uint8_t outputs, Patch* pat
 int main(int argc, char** argv){
   errorcode = 0;
   programVector.serviceCall = serviceCall;
-  size_t parameters_size = 40;
+  const size_t parameters_size = 40;
   int16_t parameters[parameters_size] = {};
   programVector.parameters_size = parameters_size;
   programVector.parameters = parameters;
@@ -77,7 +80,15 @@ int main(int argc, char** argv){
     }
     free(data);
   }else{
-    processor.patch->processAudio(*samples);
+    // test signal: a 220 Hz sine on every channel
+    for(int b = 0; b < RUN_BLOCKS; ++b){
+      for(int ch = 0; ch < samples->getChannels(); ++ch){
+        FloatArray s = samples->getSamples(ch);
+        for(int i = 0; i < BLOCKSIZE; ++i)
+          s[i] = 0.5f*sinf(2*float(M_PI)*220*(b*BLOCKSIZE+i)/SAMPLE_RATE);
+      }
+      processor.patch->processAudio(*samples);
+    }
   }
   delete samples;
   delete processor.patch;  

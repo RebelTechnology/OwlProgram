@@ -36,6 +36,7 @@ public:
       gen->generate(a);
       for(size_t i=0; i<period; ++i)
 	CHECK_CLOSE(a[i], float(i)/period, DEFAULT_TOLERANCE);
+      FloatArray::destroy(a);
       LerpGen::destroy(gen);
     }
     {

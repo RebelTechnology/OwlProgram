@@ -2,16 +2,40 @@
 #define _FractionalCircularBuffer_hpp_
 
 #include <stdint.h>
+#include <stddef.h>
+#include "basicmaths.h"
+
+/**
+ * Type of the delta table of a FractionalCircularBuffer<T>: the difference of
+ * two samples spans twice the sample range, so int16_t deltas are int32_t.
+ * int32_t deltas are float: reads interpolate in float anyway, and a 64-bit
+ * delta would need a library call per sample to convert on a Cortex-M
+ */
+template<typename T>
+struct FractionalCircularBufferDelta {
+  typedef T type;
+};
+template<>
+struct FractionalCircularBufferDelta<int16_t> {
+  typedef int32_t type;
+};
+template<>
+struct FractionalCircularBufferDelta<int32_t> {
+  typedef float type;
+};
 
 /**
  * Circular buffer that keeps a delta table of differences for faster fractional delay lines.
- * Note that this class requires twice as much buffer space as CircularBuffer.
+ * Note that this class requires twice as much buffer space as CircularBuffer,
+ * and three times as much for int16_t.
  */
 template<typename T = float>
 class FractionalCircularBuffer {
+public:
+  typedef typename FractionalCircularBufferDelta<T>::type DeltaType;
 private:
   T* data;
-  T* delta;
+  DeltaType* delta;
   const size_t size;
   size_t writepos = 0;
   float readpos = 0;
@@ -21,13 +45,35 @@ protected:
    * Update an entry in the internal data and delta tables
    */
   inline T update(T previous, T current, size_t i){
-    delta[i] = previous - current;
+    delta[i] = (DeltaType)previous - (DeltaType)current;
     data[i] = current;
     return current;
   }
+
+  /**
+   * Convert an interpolated value to T
+   */
+  static inline T fromFloat(float value){
+    return roundToNearest(value);
+  }
+
+  /**
+   * Round to nearest, halves away from zero, rather than truncate towards zero.
+   * The remainder is taken after truncating because value + 0.5f can round up
+   * in float (0.49999997f)
+   */
+  static inline T roundToNearest(float value){
+    T whole = (T)value;
+    float rem = value - (float)whole;
+    if(rem >= 0.5f)
+      return whole + 1;
+    if(rem <= -0.5f)
+      return whole - 1;
+    return whole;
+  }
 public:
   FractionalCircularBuffer(): data(NULL), delta(NULL), size(0){}
-  FractionalCircularBuffer(T* data, T* delta, size_t size) : data(data), delta(delta), size(size){}
+  FractionalCircularBuffer(T* data, DeltaType* delta, size_t size) : data(data), delta(delta), size(size){}
 
   size_t getSize() const {
     return size;
@@ -37,7 +83,7 @@ public:
     return data;
   }
 
-  T* getDelta() {
+  DeltaType* getDelta() {
     return delta;
   }
   
@@ -74,44 +120,61 @@ public:
     update(data[pos], value, index);
   }
 
+  /**
+   * Read at the read index, interpolating towards the next sample like readAt(),
+   * but exact at whole indices even when the next sample is not written yet
+   */
   T read(){
     size_t idx = (size_t)readpos;
-    T current = data[idx];
-    T diff = delta[idx];
     float fraction = readpos-idx;
+    T value = fromFloat(data[idx] - fraction*delta[(idx+1) % size]);
     readpos += 1;
     if(readpos >= size)
       readpos -= size;
-    return current + fraction*diff;
+    return value;
   }
 
+  /**
+   * Read @param len samples, at most the buffer size, from the read index
+   */
   void read(T* dst, size_t len){
     size_t idx = (size_t)readpos;
-    float fraction = 1 - (readpos-idx);
-    idx = (idx+1) % size;
-
-    size_t rem = size-idx;
-    T* pdata = data+idx;
-    T* pdelta = delta+idx;
-    if(len > rem){
-      readpos += len - size;
-      for(size_t i=idx; i<size; ++i)
-	*dst++ = *pdata++ + fraction*(*pdelta++);
-      idx = (size_t)readpos;
-      for(size_t i=0; i<idx; ++i)
-	*dst++ = *pdata++ + fraction*(*pdelta++);	
-    }else{
-      readpos += len;
-      while(len--)
-      	*dst++ = *pdata++ + fraction*(*pdelta++);
+    float fraction = readpos-idx;
+    readpos += len;
+    if(readpos >= size)
+      readpos -= size;
+    // data and delta are read one slot apart, so they wrap at different samples:
+    // runs up to the last slot, which pairs with delta[0]
+    while(len){
+      size_t run = size-1-idx;
+      if(run > len)
+	run = len;
+      len -= run;
+      T* pdata = data+idx;
+      DeltaType* pdelta = delta+idx+1;
+      while(run--)
+	*dst++ = fromFloat(*pdata++ - fraction*(*pdelta++));
+      if(len){
+	*dst++ = fromFloat(data[size-1] - fraction*delta[0]);
+	len--;
+	idx = 0;
+      }
     }
   }
-  
+
+  /**
+   * Read at @param index, interpolating towards the next sample; exact at whole
+   * indices even when the next sample is not written yet
+   */
   T readAt(float index){
     size_t idx = (size_t)index;
-    float fraction = 1 - (index-idx);
-    idx = (idx+1) % size;
-    return data[idx] + fraction*delta[idx];
+    float fraction = index-idx;
+    if(idx >= size) // a ramped delay reads up to a block past the end
+      idx -= size;
+    size_t next = idx+1;
+    if(next == size)
+      next = 0;
+    return fromFloat(data[idx] - fraction*delta[next]);
   }
 
   size_t getWriteIndex(){
@@ -174,11 +237,13 @@ public:
   /**
    * Write to buffer and read with a delay that ramps up or down
    * from **beginDelay** to **endDelay**.
+   * endDelay is reached at the sample after the last one read, so that
+   * the next block can start from it without a jump.
    */
   void delay(T* in, T* out, size_t len, float beginDelay, float endDelay){
     setDelay(beginDelay);
     float pos = readpos;
-    float incr = (len+endDelay-beginDelay)/len;
+    float incr = (len-endDelay+beginDelay)/len;
     T previous = data[(writepos-1+size) % size];
     size_t rem = size-writepos;
     if(len > rem){
@@ -230,7 +295,7 @@ public:
   void setAll(const T value){
     for(size_t i=0; i<size; ++i){
       data[i] = value;
-      delta[i] = value;
+      delta[i] = 0;
     }
   }
 
@@ -243,7 +308,7 @@ public:
   }
 
   static FractionalCircularBuffer<T>* create(size_t len){
-    FractionalCircularBuffer<T>* obj = new FractionalCircularBuffer<T>(new T[len], new T[len], len);
+    FractionalCircularBuffer<T>* obj = new FractionalCircularBuffer<T>(new T[len], new DeltaType[len], len);
     obj->clear();
     return obj;
   }
@@ -254,6 +319,24 @@ public:
     delete obj;
   }
 };
+
+template<>
+inline float FractionalCircularBuffer<float>::fromFloat(float value){
+  return value;
+}
+
+/**
+ * Saturate: INT32_MAX is 2^31 in float, and an interpolation between full-scale
+ * samples can round past either end, out of range for the cast
+ */
+template<>
+inline int32_t FractionalCircularBuffer<int32_t>::fromFloat(float value){
+  if(value >= 2147483648.0f)
+    return INT32_MAX;
+  if(value <= -2147483648.0f)
+    return INT32_MIN;
+  return roundToNearest(value);
+}
 
 typedef FractionalCircularBuffer<float> FractionalCircularFloatBuffer;
 typedef FractionalCircularBuffer<int16_t> FractionalCircularShortBuffer;

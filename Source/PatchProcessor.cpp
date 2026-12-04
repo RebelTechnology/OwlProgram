@@ -138,12 +138,12 @@ PatchParameter<T> PatchProcessor::getParameter(const char* name, T min, T max, T
     ParameterUpdater* updater = NULL;
     float l = SmoothValue<T>::normal(lambda, blocksize);
     T d = StiffValue<T>::normal(delta)*abs(max-min);
-    if(skew == 1.0){
-      if(lambda == 0.0 && delta == 0.0){
+    if(skew == 1.0f){
+      if(lambda == 0.0f && delta == 0.0f){
 	updater = new LinearParameterUpdater<T, T>(min, max, defaultValue);
-      }else if(delta == 0.0){
+      }else if(delta == 0.0f){
 	updater = new LinearParameterUpdater<T, SmoothValue<T> >(min, max, SmoothValue<T>(l, defaultValue));
-      }else if(lambda == 0.0){      
+      }else if(lambda == 0.0f){      
 	updater = new LinearParameterUpdater<T, StiffValue<T> >(min, max, StiffValue<T>(d, defaultValue));
       }else{
 	LinearParameterUpdater<T, SmoothStiffValue<T> >* obj =
@@ -153,11 +153,11 @@ PatchParameter<T> PatchProcessor::getParameter(const char* name, T min, T max, T
 	updater = obj;
       }
     }else{
-      if(lambda == 0.0 && delta == 0.0){
+      if(lambda == 0.0f && delta == 0.0f){
 	updater = new ExponentialParameterUpdater<T, T>(skew, min, max, defaultValue);
-      }else if(delta == 0.0){
+      }else if(delta == 0.0f){
 	updater = new ExponentialParameterUpdater<T, SmoothValue<T> >(skew, min, max, SmoothValue<T>(l, defaultValue));
-      }else if(lambda == 0.0){      
+      }else if(lambda == 0.0f){      
 	updater = new ExponentialParameterUpdater<T, StiffValue<T> >(skew, min, max, StiffValue<T>(d, defaultValue));
       }else{
 	ExponentialParameterUpdater<T, SmoothStiffValue<T> >* obj =

@@ -32,18 +32,18 @@ This has been done on a Ubuntu server 18.04
 
 Either install gcc-arm-none-eabi system-wide and ensure the binaries are in your path, or edit OwlProgram/compile.mk and point TOOLROOT to where arm-none-eabi binaries are installed.
 
-    TOOLROOT = /usr/bin/ 
+    TOOLROOT = /usr/bin/
 
-To compile puredata patches you need `hvcc`, the Heavy compiler.
+To compile puredata patches you need `hvcc`, the Heavy compiler, in your path.
 
-    $ sudo apt install python python-enum34 python-jinja2 python-nose2
-    $ git clone https://github.com/pingdynasty/hvcc.git
+    $ sudo apt install python3 python3-pip
+    $ pip3 install hvcc
 
 To compile patches in native format (e.g. for testing) you will also need the gcc compiler:
 
     $ sudo apt install gcc
-    
-Compile FirmwareSender 
+
+Compile FirmwareSender
 
 FirmwareSender makes it possible to use `load` and `store` make targets, or by invoking FirmwareSender directly to load/store a compiled patch to the device using sysex codes.
 
@@ -53,7 +53,20 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
     $ make
     $ cp build/FirmwareSender ../../../OwlProgram/Tools
     $ cd ../../../
-   
+
+## Using the Docker image
+A prebuilt build environment (ARM toolchain, emscripten, FAUST, SOUL, hvcc and FirmwareSender, with the libraries
+of OWL1, OWL2 and OWL3 already built) is published as `ghcr.io/rebeltechnology/owlprogram` (`latest`; the tags `owl1`,
+`owl2` and `owl3` are the same image). Mount your patch folder as `PatchSource` and a folder for the output as
+`Build`, and choose the platform with `PLATFORM`:
+
+    $ docker run --rm -v $PWD/MyPatch:/owl/PatchSource -v $PWD/Build:/owl/Build \
+        ghcr.io/rebeltechnology/owlprogram make PLATFORM=OWL3 PATCHNAME=TestTone patch
+
+The patch is written to `Build/patch.bin`. Without `PLATFORM`, `make` builds for OWL2. The image is built for
+`linux/amd64`: on an ARM host (such as an Apple Silicon Mac) add `--platform linux/amd64`. pdlang is not included in
+the image.
+
 ## Make targets
 * make libs: build library archives
 * make patch: build patch binary
@@ -67,16 +80,39 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
 * make native: build a native format binary of your patch
 * make test: build and test a native format binary of your patch
 * make run: build and run a native format binary of your patch
+* make sanitize: run your patch natively with address, leak and undefined behaviour sanitizers (`TEST=...` for a unit test)
+* make sanitize-tests: run all unit tests with sanitizers
+* make lint: static analysis of your patch with the clang analyzer and clang-tidy
+* make lint-libs: static analysis of the patch libraries
+* make cppcheck: static analysis of your patch with [cppcheck](https://cppcheck.sourceforge.io) (optional)
+* make cppcheck-libs: the same for the patch libraries
 * make map: build map file (Build/patch.map)
 * make as: build assembly file (Build/patch.s)
 * make help: print target information
 * make docs: generate HTML documentation
 
-Before you compile a patch you must first call `make libs`. This will create archive files in the `Libraries` folder which will be reused each time you compile a patch.
-The archive files must be updated with `make libs` if you make any changes to the library source code (e.g. with a `git pull`), or to the compiler.
-If you don't have emscripten installed, then the second part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
+The library archives are built for each platform, in `Libraries/lib/<PLATFORM>/` (`<PLATFORM>-llvm` with `TOOLCHAIN=llvm`) (and `Libraries/lib/web/` for `make web`), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make PLATFORM=<platform> libs` builds them ahead. Switching `PLATFORM` needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
+
+A patch is built with the libraries listed in `LIBS`, by default `owl-dsp daisysp`: OWL DSP (`LibSource`, and
+the CMSIS-DSP functions it uses on the device) and DaisySP. Each library is described by one makefile,
+`Libraries/<name>.mk`, which lists its sources, include directories and preprocessor flags; `Libraries/libraries.mk`
+builds each into its own archive, `lib<name>.a`. To build a patch without DaisySP: `make LIBS=owl-dsp patch`.
+
+On the device, OWL DSP's `LibSource/owlmath.c` takes the place of the C library's float functions `sinf`, `cosf`,
+`expf`, `exp2f`, `exp10f`, `powf`, `logf`, `log2f`, `log10f` and of `rand` / `srand`, with OWL's fast table-based
+versions, for every call from the patch and its libraries, with or without `-ffast-math`; `owlmath.h` lets them inline.
+`basicmaths.h` maps the double-precision names to the same fast float versions with macros, as before.
+`make OWLMATH=no` uses the C library's own.
+
+If you don't have emscripten installed, then the web part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
 
 Make sure to do a `make clean` before compiling a new patch, or add `clean` to your make target (e.g. `make clean patch`), otherwise the previous patch name will be retained.
+
+## Analysis
+
+`make lint` and `make sanitize` need LLVM (see [Building with LLVM](#building-with-llvm)). `make lint` compiles with the clang build flags, so it sees the code as it is built for the device; set `LINT_CHECKS` to choose the clang-tidy checks. `make sanitize` builds a native binary with clang and runs 1000 blocks of a 220 Hz sine through the patch (`RUN_BLOCKS=n` to change, `INPUT=file.wav` for 16-bit stereo input instead); it stops at the first error. `LEAKS=0` turns leak detection off.
+
+`make cppcheck` needs cppcheck (`brew install cppcheck`, `apt install cppcheck`). It analyses the patch with the build's defines and include paths, and complements `make lint`: it finds out-of-bounds indexes, reads of uninitialised variables and missing returns that clang-tidy's checks leave. `CPPCHECK_ARGS` adds options (`--enable=style`; `--error-exitcode=1` to fail a CI job on a finding), and `CPPCHECK_SUPPRESS` lists the checks left out as noise on this code base.
 
 ## Make options
 * PATCHSOURCE: patch source directory, default `PatchSource`
@@ -88,6 +124,7 @@ Make sure to do a `make clean` before compiling a new patch, or add `clean` to y
 * SLOT: user program slot to store patch in, default 0, use with `store`
 * TARGET: changes the output prefix, default 'patch'
 * PLATFORM: changes the target platform: OWL1, OWL2 (default) or OWL3
+* TOOLCHAIN: `gcc` (default) or `llvm`, see [Building with LLVM](#building-with-llvm)
 
 All files for a patch must be copied to the `PATCHSOURCE` directory. Take care to put only files required by the patch you want to compile here.
 
@@ -145,7 +182,7 @@ Note: use OWL parameters in Maximilian by adding maxiParam objects to your patch
 
 ## Using FirmwareSender
 
-If you prefer to build the patch first and send it later to the device you can 
+If you prefer to build the patch first and send it later to the device you can
 do it like this from the main directory of OwlProgram (this will store in slot 6)
 
     Tools/FirmwareSender -in ./Build/patch.bin -out "OWL-MIDI*" -store 6
@@ -171,6 +208,19 @@ The target platform can be selected with the `PLATFORM` option, which defaults t
 To verify that a patch will run on all devices you can compile with `PLATFORM=OWL1`. Patches over 64K in binary size will then fail with a link error.
 
 Alternatively, to target **exclusively** OWL3 devices you can specify `PLATFORM=OWL3`. This will primarily do two things: firstly link the binary against D1 memory allowing patches up to 512K, secondly enable double precision FPU. Both of these features are only available on the Cortex M7 microcontrollers used by OWL3 devices. Patches compiled with this option will not run on OWL1 or OWL2 devices.
+
+## Building with LLVM
+
+`TOOLCHAIN=llvm` compiles with clang and links with ld.lld instead of arm-none-eabi-gcc. The C and C++ runtime (newlib, libstdc++ and libgcc) still come from the GNU Arm toolchain, so arm-none-eabi-gcc must be installed as well. LLVM 23 or later with lld is needed; on macOS:
+
+    $ brew install llvm lld
+
+The keg-only Homebrew llvm is used if it is present; otherwise clang is taken from your path, or set `LLVMROOT` to the directory holding clang and the llvm tools (with a trailing slash):
+
+    $ make realclean
+    $ make TOOLCHAIN=llvm LLVMROOT=/usr/lib/llvm-23/bin/ libs patch
+
+The libraries in `Libraries/` are built by one toolchain at a time: run `make realclean` when switching `TOOLCHAIN` (or `PLATFORM`).
 
 # Examples
 

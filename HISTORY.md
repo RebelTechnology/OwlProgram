@@ -1,10 +1,81 @@
+v24.2
+-----
+
+* Every LibSource header compiles as a first include; added make header-check, run by make check
+* Fixed ramped fractional delays (InterpolatingCircularFloatBuffer, FractionalCircularBuffer) moving away from the end delay, a click on every delay change
+* Fixed FractionalCircularBuffer read() interpolating towards the past, readAt() and block reads at whole positions and across the end of the buffer, and integer buffers truncating instead of rounding
+* Fixed InterpolatingCircularFloatBuffer cubic and Hermite readAt() at index 0 on buffers whose size is not a power of two
+* DelayProcessors clear their delay lines in create(); FractionalDelayProcessor::process(float) reads at the fractional delay
+* Fixed BiquadFilter::setAllPass() (unstable) and StateVariableFilter::setAllPass() (+9.5 dB peak); fixed native and web multi-stage BiquadFilter stages filtering the input instead of the previous stage's output
+* randf() returns values in [0, 1), fixing a GaussianNoiseGenerator table overread
+* AntialiasedTriangleOscillator stays stable up to fs/2 and wraps in float; native PinkNoiseGenerator uses all 16 octave bins
+* QuadratureSineOscillator, FeedbackQuadratureSineOscillator and ComplexFeedbackQuadratureSineOscillator accumulate phase in 64-bit fixed point, fixing a frequency error at LFO rates; setPhase() wraps any angle
+* StereoFeedbackProcessor and PingPongFeedbackProcessor start with zero feedback
+* Fixed native builds on glibc before 2.38 (debugMessage uses strncpy instead of strlcpy)
+* make load and make store match any OWL-prefixed MIDI device (OWLDEVICE defaults to OWL*)
+* make tests and make sanitize-tests build in Debug; make sanitize-tests passes (leaks fixed in test patches, native ComplexFourierTransform and genlib data)
+* Added make cppcheck and make cppcheck-libs (optional static analysis)
+* Fixed heap region list terminator in main.cpp and ComplexFloatArray::getMaxMagnitudeValue() on an empty array
+* LibSource/owlmath.c: on the device, the C library's sinf, cosf, sincosf, expf, exp2f, exp10f, powf, logf, log2f, log10f and rand/srand are OWL's fast versions for every caller (patch, DaisySP, Faust, Heavy, newlib), with or without -ffast-math; make OWLMATH=no keeps the C library's
+* Patches use about 3 KB more RAM (up to 4.6 KB for Faust and Heavy) for owlmath.c and its tables
+* rand() returns 0 to RAND_MAX (2^31-1), the C library's, instead of 0 to UINT32_MAX
+* Libraries are described by one makefile each, Libraries/<name>.mk, and chosen with LIBS (default: owl-dsp daisysp); removed sources.mk, libs.mk and daisysp.mk; libowlprg.a holds only Source/
+* Libraries are built per platform in Libraries/lib/<PLATFORM>/ (was Libraries/libowlprg.a and libdaisysp.a), by the patch build when needed; make clean keeps them, make realclean removes them
+* Docker: one image for OWL1, OWL2 and OWL3, tagged latest, owl1, owl2 and owl3; choose with make PLATFORM=... (default OWL2)
+* Added TOOLCHAIN=llvm: patch builds with clang and ld.lld, needs LLVM 23 or later (GCC stays the default)
+* Patches built without -mno-unaligned-access: unaligned loads and stores, such as a small memcpy(), use word instructions
+* Added make lint, make lint-libs, make sanitize and make sanitize-tests
+* Native runner implements the rest of the Patch API; fixed WavFile chunk parsing reading past its id fields; native ShortArray::shift() saturates
+* Fixed MultiStateVariableFilter and StereoStateVariableFilter writing past their state from the second channel on
+* Fixed integer divisions in Window::welch(), Window::applyTriangularWindow() and MovingAverage::setModifiedMovingAverage(); PatchParameter initialises its value
+* web: the button state is updated before buttonChanged() is called
+* Fixed implicit double promotions in LibSource; ComplexShort::getPhase() uses atan2f
+* Heavy patches are built with hvcc -p
+* Fixed InterpolatingCircularFloatBuffer cubic and Hermite delays shorter than one sample reading the oldest sample in the buffer
+* Fixed gen~ cubic, spline and spline6 delay reads using stale samples at delays shorter than 3 (spline6: 5) samples
+* gen~ noise uses Max 9's xoshiro128+ generator instead of a 32-bit LCG
+* Added gen~ fastertanh, fasteratan2, fasterlog2 and fasterpow2 (Max 9)
+* gen~ cubic interpolation is the 4-point Lagrange cubic of Max 9; added fastcubic (the previous cubic) and spline6 delay interpolation
+* Fixed gen~ wrap returning the upper bound for inputs just below the lower bound (from Max 9)
+
+v24.1
+-----
+
+* CMSIS-DSP built with ARM_MATH_LOOPUNROLL: biquad and vector functions up to 30% faster
+* Added AdsrEnvelope block generate() and process(), up to 33% faster than per-sample
+* Faster block processing (state kept in registers) in StateVariableFilter, SmoothingFilter, DcBlockingFilter, EnvelopeFollower, InterpolatingSignalGenerator and Sine, AntialiasedRamp, AntialiasedSquareWave and Vosim oscillators
+* Patches built without -fno-builtin and -mtune=cortex-m4: fminf, fmaxf, fabsf, sqrtf and friends compile to FPU instructions
+* Faust floorf, ceilf, sqrtf, rintf and roundf use FPU instructions on Cortex-M7
+* Fixed web build fast pow/exp/log lookup tables left empty
+* Added unit tests for TapTempo and WavetableOscillator, and for SmoothValue::normalForSampleRate()
+* Added SmoothValue::normalForSampleRate() to rescale lambda between sample rates
+* Fixed TapTempo per-sample clock, WavetableOscillator out-of-bounds read and negative-FM phase wrap
+
+v24.0
+-----
+
+* Updated CMSIS-Core to v6.4.0 (CMSIS 6)
+* Updated CMSIS-DSP to v1.18.0
+* PatchMetadata holds up to 40 parameters (was 20)
+* Added Gen output map (GEN_OUTPUT_MAP in GenParameterMap.h) with optional bipolar outputs
+* Added genlib spline6_interp
+* Faust patches map up to 48 widgets (was 20)
+* Added Gen stepped parameters (GEN_SCALE_INT in GenParameterMap.h)
+* Added exponential parameters: Faust [scale:log] widgets and GEN_SCALE_LOG in GenParameterMap.h
+* Fixed Gen parameter defaults set in gen~ units instead of 0..1
+* Added GenParameterMap.h: optional map of gen~ parameter names to OWL parameters
+* Fixed native, web and test builds on macOS
+* Added LibSource unit tests for DcBlockingFilter, ExponentialDecayEnvelope, IntArray, basic oscillators, NoiseGenerator, VelocityCurve, EnvelopeFollower, SmoothingFilter, DryWetProcessor, StateVariableFilter, VoltsPerOctave, AdsrEnvelope, SimpleValue and TakeoverValue
+* Heavy patches are built with mainline hvcc 0.17.3 (hvcc -g owl), replacing the Python 2.7 fork
+* Updated toolchain to Arm GNU 13.3.rel1, emscripten 7.0.1 and FAUST 2.88.0 (Docker image and CI)
+
 v23.1
 -----
 
+* Added MidiMessage::at() for polyphonic aftertouch
 * Fixed missing SmoothValue and StiffValue::normal definitions
 * Fixed SmoothValue<int> to use float lambda
 * Fixed Dockerfile hvcc build
-
 
 v23.0
 -----

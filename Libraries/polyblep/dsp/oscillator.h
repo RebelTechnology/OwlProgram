@@ -129,6 +129,19 @@ class Oscillator {
     master_phase_ = value;
   }
 
+  // The unsynced Render() overloads only advance the slave phase.
+  float getSlavePhase(){
+    return slave_phase_;
+  }
+
+  // Jumps the sounding phase, value in [0, 1). The edge state and the pending
+  // sample restart from the new phase, so the jump itself adds no BLEP.
+  void setSlavePhase(float value){
+    slave_phase_ = value;
+    high_ = value >= pw_;
+    next_sample_ = ComputeNaiveSample(value, pw_, previous_waveshape_);
+  }
+
   template<bool interpolate_parameters>
   void Render(
       float* frequency,

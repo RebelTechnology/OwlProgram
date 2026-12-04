@@ -5,6 +5,8 @@
 
 #ifdef ARM_CORTEX
 #include "arm_const_structs.h"
+#include "ProgramVector.h"
+#include "ServiceCall.h"
 
 class ComplexFourierTransform {
 private:
@@ -42,15 +44,16 @@ private:
   kiss_fft_cfg cfgifft;
   ComplexFloatArray temp;
 public:
-  ComplexFourierTransform(){}
-  ComplexFourierTransform(int len){
+  ComplexFourierTransform() : cfgfft(NULL), cfgifft(NULL) {}
+  ComplexFourierTransform(int len) : cfgfft(NULL), cfgifft(NULL) {
     init(len);
   }
   ~ComplexFourierTransform(){
-    ComplexFloatArray::destroy(temp);
+    release();
   }
   void init(int len){
     ASSERT(len==32 || len ==64 || len==128 || len==256 || len==512 || len==1024 || len==2048 || len==4096, "Unsupported FFT size");
+    release();
     cfgfft = kiss_fft_alloc(len, 0 , 0, 0);
     cfgifft = kiss_fft_alloc(len, 1,0, 0);
     temp = ComplexFloatArray::create(len);
@@ -68,6 +71,14 @@ public:
   }
   size_t getSize(){
     return temp.getSize();
+  }
+private:
+  void release(){
+    kiss_fft_free(cfgfft);
+    kiss_fft_free(cfgifft);
+    cfgfft = cfgifft = NULL;
+    ComplexFloatArray::destroy(temp);
+    temp = ComplexFloatArray();
   }
 };
 #endif /* ifndef ARM_CORTEX */

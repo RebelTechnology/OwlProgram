@@ -3,6 +3,7 @@
 
 #include <string.h> // for memcpy
 #include "FloatArray.h"
+#include "AudioBuffer.h"
 #include "SignalProcessor.h"
 
 class FilterStage {
@@ -16,33 +17,33 @@ public:
   FilterStage(FloatArray co, FloatArray st) : coefficients(co), state(st){}
 
   void setLowPass(float fc, float q, float sr){
-    setLowPass(coefficients, fc*M_PI/sr, q);
+    setLowPass(coefficients, fc*float(M_PI)/sr, q);
   }
 
   void setHighPass(float fc, float q, float sr){
-    setHighPass(coefficients, fc*M_PI/sr, q);
+    setHighPass(coefficients, fc*float(M_PI)/sr, q);
   }
   
   void setBandPass(float fc, float q, float sr){
-    setBandPass(coefficients, fc*M_PI/sr, q);
+    setBandPass(coefficients, fc*float(M_PI)/sr, q);
   }
   
   void setAllPass(float fc, float q, float sr){
-    setAllPass(coefficients, fc*M_PI/sr, q);
+    setAllPass(coefficients, fc*float(M_PI)/sr, q);
   }
   
   void setNotch(float fc, float q, float sr){
-    setNotch(coefficients, fc*M_PI/sr, q);
+    setNotch(coefficients, fc*float(M_PI)/sr, q);
   }
   
   void setPeak(float fc, float q, float gain, float sr){
-    setPeak(coefficients, fc*M_PI/sr, q, gain);
+    setPeak(coefficients, fc*float(M_PI)/sr, q, gain);
   }
   void setLowShelf(float fc, float gain, float sr){
-    setLowShelf(coefficients, fc*M_PI/sr, gain);
+    setLowShelf(coefficients, fc*float(M_PI)/sr, gain);
   }
   void setHighShelf(float fc, float gain, float sr){
-    setHighShelf(coefficients, fc*M_PI/sr, gain);
+    setHighShelf(coefficients, fc*float(M_PI)/sr, gain);
   }
   void copyCoefficients(FloatArray newCoefficients){
     ASSERT(coefficients.getSize()==newCoefficients.getSize(), "wrong size");
@@ -92,8 +93,8 @@ public:
     coefficients[0] = (1 - K / q + K * K) * norm;
     coefficients[1] = 2 * (K * K - 1) * norm;
     coefficients[2] = 1;
-    coefficients[3] = coefficients[1];
-    coefficients[4] = coefficients[0];
+    coefficients[3] = -coefficients[1];
+    coefficients[4] = -coefficients[0];
   }
 
   static void setNotch(float* coefficients, float omega, float q){
@@ -133,17 +134,17 @@ public:
     float V = exp10f(fabsf(gain)/20);
     float norm;
     if(gain >= 0) {
-      norm = 1 / (1 + M_SQRT2 * K + K * K);
+      norm = 1 / (1 + float(M_SQRT2) * K + K * K);
       coefficients[0] = (1 + sqrtf(2*V) * K + V * K * K) * norm;
       coefficients[1] = 2 * (V * K * K - 1) * norm;
       coefficients[2] = (1 - sqrtf(2*V) * K + V * K * K) * norm;
       coefficients[3] = - 2 * (K * K - 1) * norm;
-      coefficients[4] = - (1 - M_SQRT2 * K + K * K) * norm;
+      coefficients[4] = - (1 - float(M_SQRT2) * K + K * K) * norm;
     } else {
       norm = 1 / (1 + sqrtf(2*V) * K + V * K * K);
-      coefficients[0] = (1 + M_SQRT2 * K + K * K) * norm;
+      coefficients[0] = (1 + float(M_SQRT2) * K + K * K) * norm;
       coefficients[1] = 2 * (K * K - 1) * norm;
-      coefficients[2] = (1 - M_SQRT2 * K + K * K) * norm;
+      coefficients[2] = (1 - float(M_SQRT2) * K + K * K) * norm;
       coefficients[3] = - 2 * (V * K * K - 1) * norm;
       coefficients[4] = - (1 - sqrtf(2*V) * K + V * K * K) * norm;
     }
@@ -154,17 +155,17 @@ public:
     float V = exp10f(fabsf(gain)/20);
     float norm;
     if(gain >= 0) {
-      norm = 1 / (1 + M_SQRT2 * K + K * K);
+      norm = 1 / (1 + float(M_SQRT2) * K + K * K);
       coefficients[0] = (V + sqrtf(2*V) * K + K * K) * norm;
       coefficients[1] = 2 * (K * K - V) * norm;
       coefficients[2] = (V - sqrtf(2*V) * K + K * K) * norm;
       coefficients[3] = - 2 * (K * K - 1) * norm;
-      coefficients[4] = - (1 - M_SQRT2 * K + K * K) * norm;
+      coefficients[4] = - (1 - float(M_SQRT2) * K + K * K) * norm;
     } else {
       norm = 1 / (V + sqrtf(2*V) * K + K * K);
-      coefficients[0] = (1 + M_SQRT2 * K + K * K) * norm;
+      coefficients[0] = (1 + float(M_SQRT2) * K + K * K) * norm;
       coefficients[1] = 2 * (K * K - 1) * norm;
-      coefficients[2] = (1 - M_SQRT2 * K + K * K) * norm;
+      coefficients[2] = (1 - float(M_SQRT2) * K + K * K) * norm;
       coefficients[3] = - 2 * (K * K - V) * norm;
       coefficients[4] = - (V - sqrtf(2*V) * K + K * K) * norm;
     }
@@ -216,17 +217,17 @@ public:
     : pioversr(0), coefficients(NULL), state(NULL), stages(0) {}
 
   BiquadFilter(float sr, float* coefs, float* ste, size_t sgs) :
-    pioversr(M_PI/sr), coefficients(coefs), state(ste), stages(sgs) {
+    pioversr(float(M_PI)/sr), coefficients(coefs), state(ste), stages(sgs) {
     init();
   }
   virtual ~BiquadFilter(){}
 
   void setSampleRate(float sr){
-    pioversr = M_PI/sr;
+    pioversr = float(M_PI)/sr;
   }
 
   float getSampleRate(){
-    return M_PI / pioversr;
+    return float(M_PI) / pioversr;
   }
 
   size_t getStages(){
@@ -279,6 +280,8 @@ public:
     arm_biquad_cascade_df2T_f32(&df2, input, output, size);
 #else
     for(size_t k=0; k<stages; k++){
+      // later stages filter the previous stage's output, in place
+      float* in = k == 0 ? input : output;
       float* coeffs = getFilterStage(k).getCoefficients();
       float b0 = *coeffs++;
       float b1 = *coeffs++;
@@ -288,9 +291,9 @@ public:
       float d1 = state[k*BIQUAD_STATE_VARIABLES_PER_STAGE];
       float d2 = state[k*BIQUAD_STATE_VARIABLES_PER_STAGE+1];
       for(size_t n=0; n<size; n++){ //manually apply filter, one stage
-        float out=b0 * input[n] + d1; 
-        d1 = b1 * input[n] + a1 * out + d2;
-        d2 = b2 * input[n] + a2 * out;
+        float out=b0 * in[n] + d1; 
+        d1 = b1 * in[n] + a1 * out + d2;
+        d2 = b2 * in[n] + a2 * out;
         output[n]=out;
         state[k*BIQUAD_STATE_VARIABLES_PER_STAGE]=d1;
         state[k*BIQUAD_STATE_VARIABLES_PER_STAGE+1]=d2;

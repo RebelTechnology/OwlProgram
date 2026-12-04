@@ -3,6 +3,7 @@
 
 #include "FloatArray.h"
 #include "SignalProcessor.h"
+#include "AudioBuffer.h"
 
 #define SVF_COMPUTE_BOUNDED
 
@@ -30,7 +31,7 @@ protected:
     return k;
   }
 public:
-  AbstractStateVariableFilter(float sr): pioversr(M_PI/sr) {}
+  AbstractStateVariableFilter(float sr): pioversr(float(M_PI)/sr) {}
 
   void setCutoff(float fc, float q){
     const float k = kvalue(fc, q);
@@ -73,15 +74,15 @@ public:
   
   void setBell(float fc, float q, float gain){
     const float k = kvalue(fc, q);
-    const float A = exp10f(gain/40.);
+    const float A = exp10f(gain/40.f);
     m0 = 1.0f;
-    m1 = k * (A * A - 1.);
+    m1 = k * (A * A - 1.f);
     m2 = 0.0f;
   }
   
   void setLowShelf(float fc, float q, float gain){
     const float k = kvalue(fc, q);
-    const float A = exp10f(gain/40.);
+    const float A = exp10f(gain/40.f);
     m0 = 1.0f;
     m1 = k * (A - 1.0f);
     m2 = (A * A - 1.0f);
@@ -89,7 +90,7 @@ public:
 
   void setHighShelf(float fc, float q, float gain){
     const float k = kvalue(fc, q);
-    const float A = exp10f(gain/40.);
+    const float A = exp10f(gain/40.f);
     m0 = A * A;
     m1 = k * (1.0f - A) * A;
     m2 = (1.0f - A * A);
@@ -98,7 +99,7 @@ public:
   void setAllPass(float fc, float q){
     const float k = kvalue(fc, q);
     m0 = 1.0f;
-    m1 = 2.0f * k;
+    m1 = -2.0f * k;
     m2 = 0.0f;
   }
 protected:
@@ -128,16 +129,25 @@ public:
     float v1 = a1 * ic1eq + a2 * (v0 - ic2eq);
     float v2 = ic2eq + g * v1;
 #endif
-    ic1eq = 2. * v1 - ic1eq;
-    ic2eq = 2. * v2 - ic2eq;
+    ic1eq = 2.f * v1 - ic1eq;
+    ic2eq = 2.f * v2 - ic2eq;
     return m0 * v0 + m1 * v1 + m2 * v2;
   }
 
   void process(FloatArray input, FloatArray output){
-    size_t nFrames = input.getSize();
+    const size_t nFrames = input.getSize();
+    const float* in = input.getData();
+    float* out = output.getData();
+#ifdef SVF_COMPUTE_BOUNDED
+    const float a1 = this->a1, a2 = this->a2, a3 = this->a3;
+#else
+    const float a1 = this->a1, a2 = this->a2, g = this->g;
+#endif
+    const float m0 = this->m0, m1 = this->m1, m2 = this->m2;
+    float ic1eq = this->ic1eq, ic2eq = this->ic2eq;
     float v0, v1, v2, v3;
     for(size_t s = 0; s < nFrames; s++){
-      v0 = input[s];
+      v0 = in[s];
 #ifdef SVF_COMPUTE_BOUNDED
       v3 = v0 - ic2eq;
       v1 = a1 * ic1eq + a2*v3;
@@ -146,10 +156,12 @@ public:
       v1 = a1 * ic1eq + a2 * (v0 - ic2eq);
       v2 = ic2eq + g * v1;
 #endif
-      ic1eq = 2. * v1 - ic1eq;
-      ic2eq = 2. * v2 - ic2eq;
-      output[s] = m0 * v0 + m1 * v1 + m2 * v2;
+      ic1eq = 2.f * v1 - ic1eq;
+      ic2eq = 2.f * v2 - ic2eq;
+      out[s] = m0 * v0 + m1 * v1 + m2 * v2;
     }
+    this->ic1eq = ic1eq;
+    this->ic2eq = ic2eq;
   }
 
   void processLowPass(FloatArray in, FloatArray fc, float q, FloatArray out){
@@ -176,10 +188,21 @@ public:
   /**
    * Simultaneously process lowpass, bandpass and highpass filtered output
    */
-  void processLowBandHighPass(FloatArray in, float fc, float q, FloatArray low, FloatArray band, FloatArray high){
-    size_t nFrames = in.getSize();
+  void processLowBandHighPass(FloatArray input, float fc, float q, FloatArray lowout, FloatArray bandout, FloatArray highout){
+    size_t nFrames = input.getSize();
     float v0, v1, v2, v3;
     setCutoff(fc, q);
+    const float* in = input.getData();
+    float* low = lowout.getData();
+    float* band = bandout.getData();
+    float* high = highout.getData();
+#ifdef SVF_COMPUTE_BOUNDED
+    const float a1 = this->a1, a2 = this->a2, a3 = this->a3;
+#else
+    const float a1 = this->a1, a2 = this->a2, g = this->g;
+#endif
+    const float m0 = this->m0;
+    float ic1eq = this->ic1eq, ic2eq = this->ic2eq;
     for(size_t s = 0; s < nFrames; s++){
       v0 = in[s];
 #ifdef SVF_COMPUTE_BOUNDED
@@ -190,8 +213,8 @@ public:
       v1 = a1 * ic1eq + a2 * (v0 - ic2eq);
       v2 = ic2eq + g * v1;
 #endif
-      ic1eq = 2. * v1 - ic1eq;
-      ic2eq = 2. * v2 - ic2eq;
+      ic1eq = 2.f * v1 - ic1eq;
+      ic2eq = 2.f * v2 - ic2eq;
       low[s] = v2;
       band[s] = v1;
       high[s] = v0 - m0*v1 - v2;
@@ -199,6 +222,8 @@ public:
       // peak = low - high = v0 - k*v1 - 2*v2;
       // all = low + high - k*band = v0 - 2*k*v1;
     }
+    this->ic1eq = ic1eq;
+    this->ic2eq = ic2eq;
   }
 
   void processLowBandHighPass(FloatArray in, FloatArray fc, float q,
@@ -216,8 +241,8 @@ public:
       v1 = a1 * ic1eq + a2 * (v0 - ic2eq);
       v2 = ic2eq + g * v1;
 #endif
-      ic1eq = 2. * v1 - ic1eq;
-      ic2eq = 2. * v2 - ic2eq;
+      ic1eq = 2.f * v1 - ic1eq;
+      ic2eq = 2.f * v2 - ic2eq;
       low[s] = v2;
       band[s] = v1;
       high[s] = v0 - m0*v1 - v2;
@@ -270,6 +295,12 @@ public:
       float v0, v1, v2, v3;
       float ic1eq = state[0];
       float ic2eq = state[1];
+#ifdef SVF_COMPUTE_BOUNDED
+      const float a1 = this->a1, a2 = this->a2, a3 = this->a3;
+#else
+      const float a1 = this->a1, a2 = this->a2, g = this->g;
+#endif
+      const float m0 = this->m0, m1 = this->m1, m2 = this->m2;
       for(size_t s = 0; s < nFrames; s++){
 	v0 = in[s];
 #ifdef SVF_COMPUTE_BOUNDED
@@ -280,8 +311,8 @@ public:
 	v1 = a1 * ic1eq + a2 * (v0 - ic2eq);
 	v2 = ic2eq + g * v1;
 #endif
-	ic1eq = 2. * v1 - ic1eq;
-	ic2eq = 2. * v2 - ic2eq;
+	ic1eq = 2.f * v1 - ic1eq;
+	ic2eq = 2.f * v2 - ic2eq;
 	out[s] = m0 * v0 + m1 * v1 + m2 * v2;
       }
       state[0] = ic1eq;
@@ -295,7 +326,9 @@ public:
   }
 
   static MultiStateVariableFilter* create(float sr, size_t channels){
-    return new MultiStateVariableFilter(sr, channels, new float[STATE_VARIABLES_PER_CHANNEL]);
+    MultiStateVariableFilter* svf = new MultiStateVariableFilter(sr, channels, new float[channels*STATE_VARIABLES_PER_CHANNEL]);
+    svf->reset();
+    return svf;
   }
 
   static void destroy(MultiStateVariableFilter* svf){
@@ -310,7 +343,9 @@ public:
   StereoStateVariableFilter(float sr, float* state) :
     MultiStateVariableFilter(sr, 2, state) {}
   static StereoStateVariableFilter* create(float sr){
-    return new StereoStateVariableFilter(sr, new float[STATE_VARIABLES_PER_CHANNEL]);
+    StereoStateVariableFilter* svf = new StereoStateVariableFilter(sr, new float[2*STATE_VARIABLES_PER_CHANNEL]);
+    svf->reset();
+    return svf;
   }
 
   static void destroy(StereoStateVariableFilter* svf){

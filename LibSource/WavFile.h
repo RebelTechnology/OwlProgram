@@ -32,11 +32,11 @@ class WavFile {
   size_t size;
 public:
   WavFile(void* data, size_t len) : header((WavHeader*)data), size(len) {
-    datachunk = (WavDataChunk*)(header->fmtchunk_id + 8 + header->fmtchunk_size);
-    void* end = (uint8_t*)data+len;
+    datachunk = (WavDataChunk*)((uint8_t*)header->fmtchunk_id + 8 + header->fmtchunk_size);
+    uint8_t* end = (uint8_t*)data+len;
     // iterate through data chunks to find one with id 'data'
-    while(datachunk->id + datachunk->size < end && strncmp(datachunk->id, "data", 4) != 0)
-      datachunk = (WavDataChunk*)(datachunk->id + sizeof(WavDataChunk) + datachunk->size);
+    while((uint8_t*)datachunk + datachunk->size < end && strncmp(datachunk->id, "data", 4) != 0)
+      datachunk = (WavDataChunk*)((uint8_t*)datachunk + sizeof(WavDataChunk) + datachunk->size);
   }
   WavHeader* getHeader(){
     return header;
@@ -78,7 +78,7 @@ public:
     return header->audio_format;
   }
   void* getData(){
-    return datachunk->id + sizeof(WavDataChunk);
+    return (uint8_t*)datachunk + sizeof(WavDataChunk);
   }
   void read(size_t channel, FloatArray output){
     size_t channels = getNumberOfChannels();

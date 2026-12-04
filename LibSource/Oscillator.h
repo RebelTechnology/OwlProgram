@@ -87,11 +87,11 @@ public:
     return incr/mul;
   }
   void setPhase(float ph){
-    phase = (T::end_phase - T::begin_phase)*ph/(2*M_PI) + T::begin_phase;
+    phase = (T::end_phase - T::begin_phase)*ph/(2*float(M_PI)) + T::begin_phase;
   }
   float getPhase(){
     // return phase 0 to 2*pi
-    return (phase - T::begin_phase)*2*M_PI/(T::end_phase - T::begin_phase);
+    return (phase - T::begin_phase)*2*float(M_PI)/(T::end_phase - T::begin_phase);
   }
   void reset(){
     phase = T::begin_phase;
@@ -109,6 +109,8 @@ public:
     phase += incr  + (T::end_phase - T::begin_phase)*fm;
     if(phase >= T::end_phase)
       phase -= (T::end_phase - T::begin_phase);
+    else if(phase < T::begin_phase) // negative FM can drive phase below begin_phase
+      phase += (T::end_phase - T::begin_phase);
     return sample;
   }  
   using BaseOscillator::generate;

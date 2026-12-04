@@ -1,3 +1,4 @@
+#include <stdint.h>
 /* fast pow lookup table, precision 6, size 64 */
 const uint32_t fast_pow_precision = 6;
 const uint32_t fast_pow_table_size = 64;

@@ -8,7 +8,7 @@ PatchProcessor* getInitialisingPatchProcessor();
 #define PATCH_PARAMETER_NO_PID -1
 
 template<typename T>
-PatchParameter<T>::PatchParameter() : pid(PATCH_PARAMETER_NO_PID){}
+PatchParameter<T>::PatchParameter() : pid(PATCH_PARAMETER_NO_PID), value(){}
 
 // copy ctors: superceded by assignment operators
 /* PatchParameter(PatchParameter<T>& other); */

@@ -99,7 +99,7 @@ public:
     float alpha=log10(magnitudesSub[maxIndex-1]);
     float beta=log10(magnitudesSub[maxIndex]);
     float gamma=log10(magnitudesSub[maxIndex+1]);
-    float p=0.5*(alpha-gamma)/(alpha-2*beta+gamma);
+    float p=0.5f*(alpha-gamma)/(alpha-2*beta+gamma);
     // ASSERT(p>=-0.5 && p<=0.5, "Wrong range for p"); 
     int bin=maxIndex+minBin;
     frequency=(bin+p)*binSize; 
@@ -177,7 +177,7 @@ public:
   }
   float getFrequency(){
     float mean = counts.getMean();
-    if(mean > 0.0) // avoid divide by zero
+    if(mean > 0.0f) // avoid divide by zero
       return samplingRate/mean;
     return 0.0;
   }

@@ -1,6 +1,8 @@
 #ifndef __MidiPolyphonicExpressionProcessor_h__
 #define __MidiPolyphonicExpressionProcessor_h__
 
+#include <limits.h>
+#include <cstdint>
 #include "MidiProcessor.h"
 #include "SignalGenerator.h"
 #include "VoiceAllocator.h"
@@ -11,84 +13,139 @@
  * X: Pitch Bend: setFrequency()
  * Y: CC74 or CC1 : setModulation()
  * Z: Channel Pressure : setPressure()
+ *
+ * One zone: the Lower Zone (Master Channel 1, Member Channels from 2 upwards)
+ * or the Upper Zone (Master Channel 16, Member Channels from 15 downwards),
+ * selected by an MPE Configuration Message. Any channel other than the Master
+ * Channel is taken as a Member Channel.
+ * A note on a Member Channel takes a free voice, and that channel's pitch bend,
+ * CC74 and pressure go to that voice until the channel or the voice starts
+ * another note, so they also shape the release.
  */
 template<class SynthVoice, int VOICES>
 class MidiPolyphonicExpressionProcessor : public VoiceAllocator<SynthVoice, VOICES> {
-// routes five per-note messages (Note On, Note Off, Pitch Bend, CC74 and Channel Pressure/Aftertouch)
-// to the voice assigned to each channel
   typedef VoiceAllocator<SynthVoice, VOICES> Allocator;
 protected:
-  static const uint16_t TAKEN = 0xffff;
+  static const uint8_t NO_NOTE = 0xff;
+  static const uint8_t NO_CHANNEL = 0xff;
+  static const uint8_t NO_VOICE = 0xff;
+  static const uint8_t CHANNELS = 16;
   uint8_t notes[VOICES];
-  uint16_t allocation[VOICES];
-  uint16_t allocated;
-  float pressure[VOICES];
-  float modulation[VOICES];
-  uint8_t master_channel = 1;
+  bool held[VOICES];
+  // order of the last take or release of each voice
+  uint32_t allocation[VOICES];
+  uint32_t allocated = 0;
+  // Member Channel (0-based) of each voice's note, NO_CHANNEL for Master Channel notes
+  uint8_t voice_channel[VOICES];
+  uint8_t channel_voice[CHANNELS];
+  // Note level pitch bend (semitones), modulation and pressure of each channel
+  float note_pitchbend[CHANNELS];
+  float note_modulation[CHANNELS];
+  float note_pressure[CHANNELS];
   // One channel (usually Channel 1) is used for global messages
   // The global channel is set by the "MPE Zone." When the MPE Zone is the Lower Zone, Channel 1 is used for global messages. When the MPE Zone is Upper Zone is, Channel 16 is used for global messages.
+  uint8_t master_channel = 1;
   float zone_pitchbend = 0;
   float zone_pressure = 0;
   float zone_modulation = 0;
   float note_pitchbend_range = 48;
-  void take(uint8_t ch, MidiMessage msg){
-    release(ch);
-    notes[ch] = msg.getNote();
-    allocation[ch] = TAKEN;
-    Allocator::voice[ch]->noteOn(msg);
+
+  float getNotePitchBend(uint8_t idx){
+    return voice_channel[idx] == NO_CHANNEL ? 0 : note_pitchbend[voice_channel[idx]];
   }
-  void release(uint8_t ch){
-    allocation[ch] = ++allocated;
+  float getNoteModulation(uint8_t idx){
+    return voice_channel[idx] == NO_CHANNEL ? 0 : note_modulation[voice_channel[idx]];
+  }
+  float getNotePressure(uint8_t idx){
+    return voice_channel[idx] == NO_CHANNEL ? 0 : note_pressure[voice_channel[idx]];
+  }
+  void take(uint8_t idx, uint8_t ch, MidiMessage msg){
     if(!Allocator::dosustain)
-      Allocator::voice[ch]->gate(false);
+      Allocator::voice[idx]->gate(false);
+    uint8_t previous = voice_channel[idx];
+    if(previous != NO_CHANNEL && channel_voice[previous] == idx)
+      channel_voice[previous] = NO_VOICE;
+    if(ch != NO_CHANNEL)
+      channel_voice[ch] = idx;
+    voice_channel[idx] = ch;
+    notes[idx] = msg.getNote();
+    held[idx] = true;
+    allocation[idx] = ++allocated;
+    SynthVoice* v = Allocator::voice[idx];
+    v->setPitchBend(zone_pitchbend + getNotePitchBend(idx));
+    v->setModulation(zone_modulation + getNoteModulation(idx));
+    v->setPressure(zone_pressure + getNotePressure(idx));
+    v->noteOn(msg);
+  }
+  void release(uint8_t idx){
+    held[idx] = false;
+    allocation[idx] = ++allocated;
+    if(!Allocator::dosustain)
+      Allocator::voice[idx]->gate(false);
+  }
+  uint8_t getMemberVoice(MidiMessage msg){
+    return channel_voice[msg.getChannel()];
   }
 public:
-  MidiPolyphonicExpressionProcessor() {}
+  MidiPolyphonicExpressionProcessor() {
+    for(int i=0; i<VOICES; ++i){
+      notes[i] = NO_NOTE;
+      held[i] = false;
+      allocation[i] = 0;
+      voice_channel[i] = NO_CHANNEL;
+    }
+    for(int i=0; i<CHANNELS; ++i){
+      channel_voice[i] = NO_VOICE;
+      note_pitchbend[i] = 0;
+      note_modulation[i] = 0;
+      note_pressure[i] = 0;
+    }
+  }
   virtual ~MidiPolyphonicExpressionProcessor(){};
 
+  /**
+   * The voice released longest ago (to let voices ring out), else the voice
+   * held longest. For a Master Channel note, the voice already playing it.
+   */
   uint8_t findFreeVoice(MidiMessage msg){
+    bool zone = isMasterChannel(msg);
     uint8_t note = msg.getNote();
-    uint16_t minval = USHRT_MAX;
-    uint8_t minidx = 0;
-    // take oldest free voice, to allow voices to ring out
+    int free_idx = -1, held_idx = 0;
     for(int i=0; i<VOICES; ++i){
-      if(notes[i] == note){
-	minidx = i;
-	break;
-      }
-      if(allocation[i] < minval){
-	minidx = i;
-	minval = allocation[i];
+      if(zone && notes[i] == note && voice_channel[i] == NO_CHANNEL)
+	return i;
+      if(held[i]){
+	if(allocation[i] < allocation[held_idx] || !held[held_idx])
+	  held_idx = i;
+      }else if(free_idx < 0 || allocation[i] < allocation[free_idx]){
+	free_idx = i;
       }
     }
-    // take oldest voice
-    return minidx;
+    return free_idx < 0 ? held_idx : free_idx;
   }
 
   void releaseVoicesForNote(MidiMessage msg){
     uint8_t note = msg.getNote();
     for(int i=0; i<VOICES; ++i)
-      if(notes[i] == note)
+      if(notes[i] == note && held[i] && voice_channel[i] == NO_CHANNEL)
 	release(i);
   }
 
   void noteOn(MidiMessage msg){
-    if(isMasterChannel(msg)){ // Zone message
-      uint8_t idx = findFreeVoice(msg);
-      take(idx, msg);
-    }else{
-      uint8_t idx = getNoteChannel(msg);
-      take(idx, msg);
-    }
+    uint8_t idx = findFreeVoice(msg);
+    take(idx, isMasterChannel(msg) ? NO_CHANNEL : msg.getChannel(), msg);
   }
 
   void noteOff(MidiMessage msg){
     if(isMasterChannel(msg)){ // Zone message
       releaseVoicesForNote(msg);
     }else{
-      uint8_t ch = getNoteChannel(msg);
-      if(ch < VOICES)
-	release(ch);
+      // a sender may start a second note on a channel before ending the first
+      uint8_t ch = msg.getChannel();
+      uint8_t note = msg.getNote();
+      for(int i=0; i<VOICES; ++i)
+	if(notes[i] == note && held[i] && voice_channel[i] == ch)
+	  release(i);
     }
   }
   void controlChange(MidiMessage msg){
@@ -100,15 +157,14 @@ public:
       // each sounding note.
       float value = Allocator::mod_range * msg.getControllerValue();
       if(isMasterChannel(msg)){ // Zone message
-	for(int i=0; i<VOICES; ++i)
-	  Allocator::voice[i]->setModulation(value + modulation[i]);
 	zone_modulation = value;
+	for(int i=0; i<VOICES; ++i)
+	  Allocator::voice[i]->setModulation(value + getNoteModulation(i));
       }else{
-	uint8_t ch = getNoteChannel(msg);
-	if(ch < VOICES){
-	  Allocator::voice[ch]->setModulation(zone_modulation + value);
-	  modulation[ch] = value;
-	}
+	note_modulation[msg.getChannel()] = value;
+	uint8_t idx = getMemberVoice(msg);
+	if(idx != NO_VOICE)
+	  Allocator::voice[idx]->setModulation(zone_modulation + value);
       }
       break;
     }
@@ -121,28 +177,33 @@ public:
     switch(id){
     case MIDI_RPN_PITCH_BEND_RANGE: {
       float semitones = msb + lsb/100.0f; // semitones and cents
-	if(isMasterChannel(msg)){
-	  Allocator::setPitchBendRange(semitones);
-	}else{
-	  note_pitchbend_range = semitones;
-	}
-	break;
+      if(isMasterChannel(msg)){
+	Allocator::setPitchBendRange(semitones);
+      }else{
+	note_pitchbend_range = semitones;
+      }
+      break;
     }
     case MIDI_RPN_MPE_CONFIGURATION: {
-	uint8_t n = msg.getChannel();
-	uint8_t mm = msg.getControllerValue();
-	// mm=0: MPE is Off (No Channels)
-	// mm=1 to F: Assigns that number of MIDI Channels to the Zone
-	if(mm != 0){
-	  if(n == 0x0) // n=0: Lower Zone Master Channel
-	    master_channel = 1;
-	  else if(n == 0xf) // n=F: Upper Zone Master Channel
-	    master_channel = 0xf;
-	  // All other channel values are invalid and should be ignored
-	}
-	// Each Zone is activated with its own message, which can be sent in either order.
-	// Sending an MCM with the number of Member Channels set to zero deactivates that Zone.
-	break;
+      uint8_t n = msg.getChannel();
+      uint8_t mm = msb;
+      // mm=0: MPE is Off (No Channels)
+      // mm=1 to F: Assigns that number of MIDI Channels to the Zone
+      if(mm != 0){
+	if(n == 0x0) // n=0: Lower Zone Master Channel
+	  master_channel = 1;
+	else if(n == 0xf) // n=F: Upper Zone Master Channel
+	  master_channel = 16;
+	else
+	  break; // All other channel values are invalid and should be ignored
+	// A configured zone starts with the default bend ranges: 2 semitones
+	// on the Master Channel and 48 on the Member Channels
+	Allocator::setPitchBendRange(2);
+	note_pitchbend_range = 48;
+      }
+      // Each Zone is activated with its own message, which can be sent in either order.
+      // Sending an MCM with the number of Member Channels set to zero deactivates that Zone.
+      break;
     }
     default:
       Allocator::rpn(id, msb, lsb, msg);
@@ -152,30 +213,25 @@ public:
   bool isMasterChannel(MidiMessage msg){
     return msg.getChannel()+1 == master_channel;
   }
-  uint8_t getNoteChannel(MidiMessage msg){
-    // The Lower Zone is controlled by Master Channel 1,
-    // with Member Channels assigned sequentially from Channel 2 upwards.
-    if(master_channel == 1)
-      return (msg.getChannel()-1) % VOICES;
-    else
-      return (14-msg.getChannel()) % VOICES;
-    // The Upper Zone is controlled by Master Channel 16,
-    // with Member Channels assigned sequentially from Channel 15 downwards.
+  uint8_t getMasterChannel(){
+    return master_channel;
+  }
+  float getNotePitchBendRange(){
+    return note_pitchbend_range;
   }
   void pitchbend(MidiMessage msg){
-    // Pitch Bend is both a Zone Message and a Note Level Message. If an MPE synthesizer receives Pitch Bend (for example) on both a Master and a Member Channel, it must combine the data meaningfully. The same is true for Channel Pressure. 
+    // Pitch Bend is both a Zone Message and a Note Level Message. If an MPE synthesizer receives Pitch Bend (for example) on both a Master and a Member Channel, it must combine the data meaningfully. The same is true for Channel Pressure.
     if(isMasterChannel(msg)){ // Zone message
-      float value = Allocator::getPitchBendRange()*msg.getPitchBend()/8192.0f;
-      float delta = value - zone_pitchbend;
+      // the voices' range is already per bend step
+      zone_pitchbend = Allocator::getPitchBendRange()*msg.getPitchBend();
       for(int i=0; i<VOICES; ++i)
-	Allocator::voice[i]->setPitchBend(Allocator::voice[i]->getPitchBend()+delta);
-      zone_pitchbend = value;
+	Allocator::voice[i]->setPitchBend(zone_pitchbend + getNotePitchBend(i));
     }else{
       float value = note_pitchbend_range*msg.getPitchBend()/8192.0f;
-      uint8_t ch = getNoteChannel(msg);
-      if(ch < VOICES){ // Note level message
-	Allocator::voice[ch]->setPitchBend(zone_pitchbend + value);
-      }
+      note_pitchbend[msg.getChannel()] = value;
+      uint8_t idx = getMemberVoice(msg);
+      if(idx != NO_VOICE) // Note level message
+	Allocator::voice[idx]->setPitchBend(zone_pitchbend + value);
     }
   }
   void channelPressure(MidiMessage msg){
@@ -184,15 +240,14 @@ public:
     // combine such data meaningfully and separately for each sounding note.
     float value = msg.getChannelPressure()/128.0f;
     if(isMasterChannel(msg)){ // Zone message
-      for(int i=0; i<VOICES; ++i)
-	Allocator::voice[i]->setPressure(value + pressure[i]);
       zone_pressure = value;
+      for(int i=0; i<VOICES; ++i)
+	Allocator::voice[i]->setPressure(value + getNotePressure(i));
     }else{
-      uint8_t ch = getNoteChannel(msg);
-      if(ch < VOICES){ // Note level message
-	Allocator::voice[ch]->setPressure(zone_pressure + value);
-	pressure[ch] = value;
-      }
+      note_pressure[msg.getChannel()] = value;
+      uint8_t idx = getMemberVoice(msg);
+      if(idx != NO_VOICE) // Note level message
+	Allocator::voice[idx]->setPressure(zone_pressure + value);
     }
   }
   void polyKeyPressure(MidiMessage msg){
@@ -207,7 +262,7 @@ public:
   void sustainOff(){
     // gate off any sustained (but not active) voices
     for(int i=0; i<VOICES; ++i){
-      if(allocation[i] != TAKEN)
+      if(!held[i])
 	Allocator::voice[i]->gate(false);
     }
   }

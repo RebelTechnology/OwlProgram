@@ -10,6 +10,13 @@ class InterpolatingCircularFloatBuffer : public CircularBuffer<float> {
 protected:
   float delay_samples = 0;
 public:
+  /**
+   * Shortest delay that delay(in, out, ...) reads with: the 4-point interpolators
+   * read one sample past the delay position, which must already be written.
+   */
+  static constexpr float min_delay =
+    (im == CUBIC_4P_INTERPOLATION || im == CUBIC_4P_SMOOTH_INTERPOLATION || im == HERMITE_INTERPOLATION) ? 1 : 0;
+
   InterpolatingCircularFloatBuffer() {}
   InterpolatingCircularFloatBuffer(float* data, size_t size): CircularFloatBuffer(data, size) {}
   using CircularBuffer<float>::writeAt;
@@ -62,8 +69,11 @@ public:
   /**
    * Write to buffer and read with a fractional delay
    * @note input buffer length is added to delay time
+   * @note delays shorter than min_delay are clipped to it
    */
   void delay(float* in, float* out, size_t len, float readDelay){
+    if(readDelay < min_delay)
+      readDelay = min_delay;
     write(in, len);
     delay(out, len, readDelay + len); // set delay relative to where we started writing
   }
@@ -71,11 +81,13 @@ public:
   /**
    * Read with a delay that ramps up or down
    * from @param beginDelay to @param endDelay
+   * @note endDelay is reached at the sample after the last one read, so that
+   * the next block can start from it without a jump
    */
   void delay(float* out, size_t len, float beginDelay, float endDelay){
     // float pos = fmodf(writepos-beginDelay+size, size);
     float pos = writepos - beginDelay + size;
-    float incr = (len+endDelay-beginDelay)/len;
+    float incr = (len-endDelay+beginDelay)/len;
     // incr = clamp(incr, 0.5, 2);
     // delay_samples = beginDelay + incr*len - len;
     delay_samples = endDelay;
@@ -89,8 +101,13 @@ public:
    * Write to buffer and read with a delay that ramps up or down
    * from @param beginDelay to @param endDelay
    * @note input buffer length is added to delay times
+   * @note delays shorter than min_delay are clipped to it
    */
   void delay(float* in, float* out, size_t len, float beginDelay, float endDelay){
+    if(beginDelay < min_delay)
+      beginDelay = min_delay;
+    if(endDelay < min_delay)
+      endDelay = min_delay;
     write(in, len);
     delay(out, len, beginDelay + len, endDelay + len); // set delays relative to where we started writing
   }
@@ -144,7 +161,7 @@ float InterpolatingCircularFloatBuffer<COSINE_INTERPOLATION>::readAt(float index
 template<>
 float InterpolatingCircularFloatBuffer<CUBIC_3P_INTERPOLATION>::readAt(float index){
   size_t idx = (size_t)index;
-  float y0 = CircularFloatBuffer::readAt(idx-1);
+  float y0 = CircularFloatBuffer::readAt(idx+size-1);
   float y1 = CircularFloatBuffer::readAt(idx);
   float y2 = CircularFloatBuffer::readAt(idx+1);
   return Interpolator::cubic(y0, y1, y2, index - idx);
@@ -153,7 +170,7 @@ float InterpolatingCircularFloatBuffer<CUBIC_3P_INTERPOLATION>::readAt(float ind
 template<>
 float InterpolatingCircularFloatBuffer<CUBIC_4P_INTERPOLATION>::readAt(float index){
   size_t idx = (size_t)index;
-  float y0 = CircularFloatBuffer::readAt(idx-1);
+  float y0 = CircularFloatBuffer::readAt(idx+size-1);
   float y1 = CircularFloatBuffer::readAt(idx);
   float y2 = CircularFloatBuffer::readAt(idx+1);
   float y3 = CircularFloatBuffer::readAt(idx+2);
@@ -163,7 +180,7 @@ float InterpolatingCircularFloatBuffer<CUBIC_4P_INTERPOLATION>::readAt(float ind
 template<>
 float InterpolatingCircularFloatBuffer<CUBIC_4P_SMOOTH_INTERPOLATION>::readAt(float index){
   size_t idx = (size_t)index;
-  float y0 = CircularFloatBuffer::readAt(idx-1);
+  float y0 = CircularFloatBuffer::readAt(idx+size-1);
   float y1 = CircularFloatBuffer::readAt(idx);
   float y2 = CircularFloatBuffer::readAt(idx+1);
   float y3 = CircularFloatBuffer::readAt(idx+2);
@@ -173,7 +190,7 @@ float InterpolatingCircularFloatBuffer<CUBIC_4P_SMOOTH_INTERPOLATION>::readAt(fl
 template<>
 float InterpolatingCircularFloatBuffer<HERMITE_INTERPOLATION>::readAt(float index){
   size_t idx = (size_t)index;
-  float y0 = CircularFloatBuffer::readAt(idx-1);
+  float y0 = CircularFloatBuffer::readAt(idx+size-1);
   float y1 = CircularFloatBuffer::readAt(idx);
   float y2 = CircularFloatBuffer::readAt(idx+1);
   float y3 = CircularFloatBuffer::readAt(idx+2);

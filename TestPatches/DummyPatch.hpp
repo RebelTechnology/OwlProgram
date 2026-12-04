@@ -211,6 +211,7 @@ void AudioBuffer::destroy(AudioBuffer* buffer){
 Patch::Patch(){}
 Patch::~Patch(){}
 PatchProcessor::PatchProcessor(){
+  parameterCount = 0;
   fast_log_set_table(fast_log_table, fast_log_table_size);
   fast_pow_set_table(fast_pow_table, fast_pow_table_size);
 }
@@ -282,4 +283,43 @@ void Patch::setButton(PatchButtonId bid, uint16_t value, uint16_t samples){
 
 bool Patch::isButtonPressed(PatchButtonId bid){
   return button_values & (1<<bid);
+}
+
+// The rest of the Patch API (Source/Patch.cpp, Source/PatchProcessor.cpp on the device)
+const float Patch::EXP = 0.5;
+const float Patch::LIN = 1.0;
+const float Patch::LOG = 2.0;
+const uint16_t Patch::ON = 4095;
+const uint16_t Patch::OFF = 0;
+
+int Patch::getSamplesSinceButtonPressed(PatchButtonId bid){
+  return 0;
+}
+
+AudioBuffer* Patch::createMemoryBuffer(int channels, int samples){
+  return AudioBuffer::create(channels, samples);
+}
+
+template<typename T>
+PatchParameter<T> PatchProcessor::getParameter(const char* name, T min, T max, T defaultValue, float lambda, float delta, float skew){
+  // a parameter that keeps its default value: the native runner has no parameter updates
+  PatchParameter<T> param(parameterCount++);
+  param.update(defaultValue);
+  return param;
+}
+template PatchParameter<float> PatchProcessor::getParameter(const char*, float, float, float, float, float, float);
+template PatchParameter<int> PatchProcessor::getParameter(const char*, int, int, int, float, float, float);
+
+PatchProcessor* getInitialisingPatchProcessor();
+
+FloatParameter Patch::getParameter(const char* name, float defaultValue){
+  return getFloatParameter(name, 0.0f, 1.0f, defaultValue, 0.0f, 0.0f, LIN);
+}
+
+FloatParameter Patch::getFloatParameter(const char* name, float min, float max, float defaultValue, float lambda, float delta, float skew){
+  return getInitialisingPatchProcessor()->getParameter(name, min, max, defaultValue, lambda, delta, skew);
+}
+
+IntParameter Patch::getIntParameter(const char* name, int min, int max, int defaultValue, float lambda, float delta, float skew){
+  return getInitialisingPatchProcessor()->getParameter(name, min, max, defaultValue, lambda, delta, skew);
 }

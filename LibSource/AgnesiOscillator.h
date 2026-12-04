@@ -30,10 +30,10 @@ public:
     return incr*sr/(2*N);
   }
   void setPhase(float phase){
-    x = N*(phase-M_PI)/M_PI;
+    x = N*(phase-float(M_PI))/float(M_PI);
   }
   float getPhase(){
-    return M_PI*x/N+M_PI;
+    return float(M_PI)*x/N+float(M_PI);
   }
   void reset(){
     x = -N;
@@ -44,7 +44,7 @@ public:
   void normalise(){
     offset = agnesi(N, a);
     gain = 2/(agnesi(0, a) - offset);
-    offset += 0.5;
+    offset += 0.5f;
   }
   float generate(){
     float y = agnesi(x, a);

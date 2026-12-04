@@ -3,3 +3,4 @@ Build/*
 !Build/.gitignore
 Libraries/**/*.a
 Libraries/**/*.o
+Libraries/lib

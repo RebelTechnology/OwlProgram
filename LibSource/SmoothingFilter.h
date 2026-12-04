@@ -3,6 +3,8 @@
 
 #include "FloatArray.h"
 #include "SignalProcessor.h"
+#include "AudioBuffer.h"
+#include "Patch.h"
 
 /**
  * AC Blocking IIR filter, the Leaky Integrator. Used for signal smoothing.
@@ -21,12 +23,15 @@ public:
   }
   
   void process(float* input, float* output, size_t size){
+    const float lambda = this->lambda;
+    float y = this->y;
     float x;
     while(size--){
       x = *input++;
       y = y*lambda + x*(1.0f - lambda);
       *output++ = y;
     }
+    this->y = y;
   }
   
   /* perform in-place processing */
