@@ -103,11 +103,14 @@ void WEB_setParameter(int pid, float value){
 }
 
 void WEB_setButton(int key, int value){
-  getInitialisingPatchProcessor()->patch->buttonChanged((PatchButtonId)key, value, 0);
   if(value)
     buttons |= (1<<key);
   else
     buttons &= ~(1<<key);
+  // as the firmware does: update the button state before the callback, which
+  // may read it with isButtonPressed()
+  getProgramVector()->buttons = buttons;
+  getInitialisingPatchProcessor()->patch->buttonChanged((PatchButtonId)key, value, 0);
 }
 
 int WEB_getButtons(){
