@@ -211,7 +211,7 @@ public:
     //  But I think I don't need cheap rounding because the equation 
     //  from Kaiser and Schafer has a +1 that appears to be a cheap
     //  ceiling function.
-    return long(1.0f + (2.f * sqrtf((M_PI_F*M_PI_F) + (alpha*alpha)) / (M_PI_F * width)) /* + 0.5f */);
+    return long(1.0f + (2.f * sqrtf((float(M_PI)*float(M_PI)) + (alpha*alpha)) / (float(M_PI) * width)) /* + 0.5f */);
   }
 
 };

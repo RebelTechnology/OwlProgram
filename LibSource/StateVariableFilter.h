@@ -30,7 +30,7 @@ protected:
     return k;
   }
 public:
-  AbstractStateVariableFilter(float sr): pioversr(M_PI_F/sr) {}
+  AbstractStateVariableFilter(float sr): pioversr(float(M_PI)/sr) {}
 
   void setCutoff(float fc, float q){
     const float k = kvalue(fc, q);

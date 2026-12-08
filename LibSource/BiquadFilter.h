@@ -16,33 +16,33 @@ public:
   FilterStage(FloatArray co, FloatArray st) : coefficients(co), state(st){}
 
   void setLowPass(float fc, float q, float sr){
-    setLowPass(coefficients, fc*M_PI_F/sr, q);
+    setLowPass(coefficients, fc*float(M_PI)/sr, q);
   }
 
   void setHighPass(float fc, float q, float sr){
-    setHighPass(coefficients, fc*M_PI_F/sr, q);
+    setHighPass(coefficients, fc*float(M_PI)/sr, q);
   }
   
   void setBandPass(float fc, float q, float sr){
-    setBandPass(coefficients, fc*M_PI_F/sr, q);
+    setBandPass(coefficients, fc*float(M_PI)/sr, q);
   }
   
   void setAllPass(float fc, float q, float sr){
-    setAllPass(coefficients, fc*M_PI_F/sr, q);
+    setAllPass(coefficients, fc*float(M_PI)/sr, q);
   }
   
   void setNotch(float fc, float q, float sr){
-    setNotch(coefficients, fc*M_PI_F/sr, q);
+    setNotch(coefficients, fc*float(M_PI)/sr, q);
   }
   
   void setPeak(float fc, float q, float gain, float sr){
-    setPeak(coefficients, fc*M_PI_F/sr, q, gain);
+    setPeak(coefficients, fc*float(M_PI)/sr, q, gain);
   }
   void setLowShelf(float fc, float gain, float sr){
-    setLowShelf(coefficients, fc*M_PI_F/sr, gain);
+    setLowShelf(coefficients, fc*float(M_PI)/sr, gain);
   }
   void setHighShelf(float fc, float gain, float sr){
-    setHighShelf(coefficients, fc*M_PI_F/sr, gain);
+    setHighShelf(coefficients, fc*float(M_PI)/sr, gain);
   }
   void copyCoefficients(FloatArray newCoefficients){
     ASSERT(coefficients.getSize()==newCoefficients.getSize(), "wrong size");
@@ -133,17 +133,17 @@ public:
     float V = exp10f(fabsf(gain)/20);
     float norm;
     if(gain >= 0) {
-      norm = 1 / (1 + M_SQRT2_F * K + K * K);
+      norm = 1 / (1 + float(M_SQRT2) * K + K * K);
       coefficients[0] = (1 + sqrtf(2*V) * K + V * K * K) * norm;
       coefficients[1] = 2 * (V * K * K - 1) * norm;
       coefficients[2] = (1 - sqrtf(2*V) * K + V * K * K) * norm;
       coefficients[3] = - 2 * (K * K - 1) * norm;
-      coefficients[4] = - (1 - M_SQRT2_F * K + K * K) * norm;
+      coefficients[4] = - (1 - float(M_SQRT2) * K + K * K) * norm;
     } else {
       norm = 1 / (1 + sqrtf(2*V) * K + V * K * K);
-      coefficients[0] = (1 + M_SQRT2_F * K + K * K) * norm;
+      coefficients[0] = (1 + float(M_SQRT2) * K + K * K) * norm;
       coefficients[1] = 2 * (K * K - 1) * norm;
-      coefficients[2] = (1 - M_SQRT2_F * K + K * K) * norm;
+      coefficients[2] = (1 - float(M_SQRT2) * K + K * K) * norm;
       coefficients[3] = - 2 * (V * K * K - 1) * norm;
       coefficients[4] = - (1 - sqrtf(2*V) * K + V * K * K) * norm;
     }
@@ -154,17 +154,17 @@ public:
     float V = exp10f(fabsf(gain)/20);
     float norm;
     if(gain >= 0) {
-      norm = 1 / (1 + M_SQRT2_F * K + K * K);
+      norm = 1 / (1 + float(M_SQRT2) * K + K * K);
       coefficients[0] = (V + sqrtf(2*V) * K + K * K) * norm;
       coefficients[1] = 2 * (K * K - V) * norm;
       coefficients[2] = (V - sqrtf(2*V) * K + K * K) * norm;
       coefficients[3] = - 2 * (K * K - 1) * norm;
-      coefficients[4] = - (1 - M_SQRT2_F * K + K * K) * norm;
+      coefficients[4] = - (1 - float(M_SQRT2) * K + K * K) * norm;
     } else {
       norm = 1 / (V + sqrtf(2*V) * K + K * K);
-      coefficients[0] = (1 + M_SQRT2_F * K + K * K) * norm;
+      coefficients[0] = (1 + float(M_SQRT2) * K + K * K) * norm;
       coefficients[1] = 2 * (K * K - 1) * norm;
-      coefficients[2] = (1 - M_SQRT2_F * K + K * K) * norm;
+      coefficients[2] = (1 - float(M_SQRT2) * K + K * K) * norm;
       coefficients[3] = - 2 * (K * K - V) * norm;
       coefficients[4] = - (V - sqrtf(2*V) * K + K * K) * norm;
     }
@@ -216,17 +216,17 @@ public:
     : pioversr(0), coefficients(NULL), state(NULL), stages(0) {}
 
   BiquadFilter(float sr, float* coefs, float* ste, size_t sgs) :
-    pioversr(M_PI_F/sr), coefficients(coefs), state(ste), stages(sgs) {
+    pioversr(float(M_PI)/sr), coefficients(coefs), state(ste), stages(sgs) {
     init();
   }
   virtual ~BiquadFilter(){}
 
   void setSampleRate(float sr){
-    pioversr = M_PI_F/sr;
+    pioversr = float(M_PI)/sr;
   }
 
   float getSampleRate(){
-    return M_PI_F / pioversr;
+    return float(M_PI) / pioversr;
   }
 
   size_t getStages(){

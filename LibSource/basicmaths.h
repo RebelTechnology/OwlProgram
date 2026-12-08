@@ -54,12 +54,6 @@ using std::clamp;
 #ifndef M_SQRT2
 #define M_SQRT2 1.41421356237309504880
 #endif
-#ifndef M_SQRT2_F
-#define M_SQRT2_F 1.41421356237309504880f
-#endif
-#ifndef M_PI_F
-#define M_PI_F 3.14159265358979323846f
-#endif
 
 
 #ifdef __cplusplus

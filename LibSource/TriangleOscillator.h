@@ -27,7 +27,7 @@ public:
     sample += polyblep(phase, incr);
     sample -= polyblep(fmod(phase + 0.5f, 1), incr); // polyblep square wave
     // Leaky integrator: y[n] = A * x[n] + (1 - A) * y[n-1] = A * (x[n] - y[n-1]) + y[n-1]
-    float lambda = incr*2*M_PI_F;
+    float lambda = incr*2*float(M_PI);
     sample = lambda * (sample - previousSample) + previousSample;
     previousSample = sample;
     return sample;

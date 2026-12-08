@@ -30,10 +30,10 @@ public:
     return incr*sr/(2*N);
   }
   void setPhase(float phase){
-    x = N*(phase-M_PI_F)/M_PI_F;
+    x = N*(phase-float(M_PI))/float(M_PI);
   }
   float getPhase(){
-    return M_PI_F*x/N+M_PI_F;
+    return float(M_PI)*x/N+float(M_PI);
   }
   void reset(){
     x = -N;
