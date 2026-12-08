@@ -6,7 +6,7 @@ class VoiceAllocator : public MidiProcessor {
 protected:
   SynthVoice* voice[VOICES];
   float pb_range = 2/8192.0f;
-  float mod_range = 0.5/127.0f;
+  float mod_range = 0.5f/127.0f;
   bool dosustain = false;
   uint16_t rpn_id = 0;
   uint8_t rpn_msb = 0;

@@ -11,7 +11,7 @@ protected:
   uint8_t note = 60; // C4
   float pb = 0;
   float pb_range = 2/8192.0f;
-  float mod_range = 0.5/127.0f;
+  float mod_range = 0.5f/127.0f;
   float tuning = 440;
 public:
   virtual ~AbstractSynth(){}

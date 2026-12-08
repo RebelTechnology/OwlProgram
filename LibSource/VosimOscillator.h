@@ -26,11 +26,11 @@ public:
     float square = phase < 0 ? 0.0f : 1.0f;
     float saw = phase;
     float sample = saw + (square - saw) * waveshape;
-    return 1 - sample * (1 - waveshape*0.5);
+    return 1 - sample * (1 - waveshape*0.5f);
     // return 1 - (1-waveshape)*phase + waveshape*sinf(phase*2*M_PI);
   }
   void setWaveshape(float value){
-    waveshape = value*0.25;
+    waveshape = value*0.25f;
   }    
   float getFormant1(){
     return formant1->getFrequency();
@@ -74,7 +74,7 @@ public:
     const float waveshape = this->waveshape;
     float phase = this->phase;
     while(len--){
-      sample = getSample(phase, waveshape) * (1 - 0.4*waveshape);
+      sample = getSample(phase, waveshape) * (1 - 0.4f*waveshape);
       s1 = formant1->generate();
       s2 = formant2->generate();
       *out++ = (s1*s1 + s2*s2)*sample;
@@ -96,7 +96,7 @@ public:
     const float waveshape = this->waveshape;
     float phase = this->phase;
     while(len--){
-      sample = getSample(phase, waveshape) * (1 - 0.4*waveshape);
+      sample = getSample(phase, waveshape) * (1 - 0.4f*waveshape);
       s1 = formant1->generate();
       s2 = formant2->generate();
       *out++ = (s1*s1 + s2*s2)*sample;
