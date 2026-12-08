@@ -46,10 +46,10 @@ public:
   }
   float interpolate(float index, FloatArray data);
   void setPhase(float phase){
-    pos = size*phase/(2*M_PI_F);
+    pos = size*phase/(2*float(M_PI));
   }
   float getPhase(){
-    return pos*2*M_PI_F/size;
+    return pos*2*float(M_PI)/size;
   }
   float generate(float fm) {
     return generate();

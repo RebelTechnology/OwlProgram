@@ -9,7 +9,7 @@ public:
     return y1 + (y2 - y1) * mu;
   }
   static float cosine(float y1, float y2, float mu){
-    float mu2 = (1-cosf(mu*M_PI_F))/2;
+    float mu2 = (1-cosf(mu*float(M_PI)))/2;
     return y1*(1-mu2)+y2*mu2;
   }
   /** 

@@ -86,11 +86,11 @@ public:
   }
   static void hann(float *window, int size){
     for(int n=0; n<size; n++)
-      window[n] = 0.5f*(1-cosf((float)n/(size-1)*2*M_PI_F));
+      window[n] = 0.5f*(1-cosf((float)n/(size-1)*2*float(M_PI)));
   }
   static void hamming(float *window, int size){
     for(int n=0; n<size; n++)
-      window[n] = 0.54f-0.46f*cosf((float)n/(size-1)*2*M_PI_F);
+      window[n] = 0.54f-0.46f*cosf((float)n/(size-1)*2*float(M_PI));
   }
   static void welch(float *window, int size){
     for(int n=0; n<size; n++){
