@@ -6,7 +6,7 @@
 class FirFilterTestPatch : public Patch {
 public:
   FirFilter *filter;
-  int numTaps=64;
+  int numTaps=128;
   FloatArray temp;
   FloatArray coefficients;
   FirFilterTestPatch(){
