@@ -46,10 +46,10 @@ public:
   }
   float interpolate(float index, FloatArray data);
   void setPhase(float phase){
-    pos = size*phase/(2*M_PI);
+    pos = size*phase/(2*M_PI_F);
   }
   float getPhase(){
-    return pos*2*M_PI/size;
+    return pos*2*M_PI_F/size;
   }
   float generate(float fm) {
     return generate();
@@ -134,7 +134,7 @@ public:
     return i;
   }
   void setDuration(float duration) {
-    size_t samples = duration * getSampleLength()+sr*0.025; // min 25 mS
+    size_t samples = duration * getSampleLength()+sr*0.025f; // min 25 mS
     size = findZeroCrossing(samples);
   }
   /* @return the audio length in samples */

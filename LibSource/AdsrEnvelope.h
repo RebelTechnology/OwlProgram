@@ -88,7 +88,7 @@ public:
     case kAttack:
       // attack ramp
       level = increment(level, attackIncrement);
-      if(level >= 1.0){
+      if(level >= 1.0f){
 	level = 1.0;
 	stage = kDecay;
       }else if(gateState == false && trig == kGate){
@@ -181,7 +181,7 @@ protected:
     case kAttack:
       // attack ramp
       level = increment(level, attackIncrement);
-      if(level >= 1.0){
+      if(level >= 1.0f){
         level = 1.0;
         stage = kDecay;
       }else if(gateState == false && trig == kGate){
@@ -280,7 +280,7 @@ float AdsrEnvelope<true>::decrement(float level, float amount){
 
 template<>
 float AdsrEnvelope<false>::increment(float level, float amount){
-  return level + (1.01-level)*amount; // aim slightly higher to ensure we reach 1.0
+  return level + (1.01f-level)*amount; // aim slightly higher to ensure we reach 1.0
 }
 
 template<>

@@ -156,7 +156,7 @@ public:
     for(int i = 0; i < gn->noise.getSize(); i++){
       random = ((float)rand() / (float)RAND_MAX);
       gn->noise[i] = (2.f * ((random * c2) + (random * c2) + (random * c2)) - 3.f * (c2 - 1.f)) * c3;	  
-      if(fabs(gn->noise[i]) > max)
+      if(fabsf(gn->noise[i]) > max)
 	max = fabs(gn->noise[i]);
     }
     for (int i = 0; i < gn->noise.getSize(); i++){

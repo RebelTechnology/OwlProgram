@@ -123,7 +123,7 @@ void ShortArray::reverse(){//in place
 void ShortArray::reciprocal(ShortArray& destination){
   int16_t* data = getData();
   for(size_t n=0; n<getSize(); n++)
-    destination[n] = (int16_t)(0.5 + 1.0f/data[n]);
+    destination[n] = (int16_t)(0.5f + 1.0f/data[n]);
 }
 
 void ShortArray::reciprocal(){//in place

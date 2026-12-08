@@ -14,7 +14,7 @@ public:
   ChirpOscillator(float sr=48000)
     : sr(sr), phase(0), incr(0), basefreq(0), rate(0) {}
   void setFrequency(float freq){
-    incr = freq*2*M_PI/sr;
+    incr = freq*2*M_PI_F/sr;
     basefreq = freq;
   }
   float getFrequency(){
@@ -35,7 +35,7 @@ public:
     rate = 1 + r/sr;
   }
   void trigger(){
-    incr = basefreq*2*M_PI/sr;
+    incr = basefreq*2*M_PI_F/sr;
     reset();
   }
   void reset(){
@@ -51,8 +51,8 @@ public:
     float sample = sinf(phase);
     phase += incr;
     incr *= rate;
-    if(phase >= 2*M_PI)
-      phase -= 2*M_PI;
+    if(phase >= 2*M_PI_F)
+      phase -= 2*M_PI_F;
     return sample;
   }
   float generate(float fm){

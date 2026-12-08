@@ -72,13 +72,13 @@ public:
   //
   static void buildWindow(FloatArray win, float shape){   
     //  Pre-compute the shared denominator in the Kaiser equation. 
-    const float oneOverDenom = 1.0 / zeroethOrderBessel( shape );
+    const float oneOverDenom = 1.0f / zeroethOrderBessel( shape );
     const unsigned int N = win.getSize() - 1;
     const float oneOverN = 1.0 / N;
     float* data = win.getData();
     for(unsigned int n = 0; n <= N; ++n){
-      const float K = (2.0 * n * oneOverN) - 1.0;
-      const float arg = sqrtf( 1.0 - (K * K) );        
+      const float K = (2.0f * n * oneOverN) - 1.0f;
+      const float arg = sqrtf( 1.0f - (K * K) );        
       data[n] = zeroethOrderBessel(shape * arg) * oneOverDenom;
       // consider using std::cyl_bessel_jf(0, shape * arg) (c++17)
     }
@@ -105,13 +105,13 @@ public:
     //  Pre-compute the common factor that does not depend on n.
     const unsigned int N = win.getSize() - 1;
     const float oneOverN = 1.0 / N;
-    const float commonFac = - 2.0 * shape / (N * zeroethOrderBessel(shape) );
+    const float commonFac = - 2.0f * shape / (N * zeroethOrderBessel(shape) );
       //  w'[0] = w'[N] = 0
     win[0] = win[N] = 0.0;    
     float* data = win.getData();
     for(unsigned int n = 1; n < N; ++n){
-      const float K = (2.0 * n * oneOverN) - 1.0;
-      const float arg = sqrtf( 1.0 - (K * K) );
+      const float K = (2.0f * n * oneOverN) - 1.0f;
+      const float arg = sqrtf( 1.0f - (K * K) );
       data[n] = commonFac * firstOrderBessel(shape * arg) * K / arg;
       // consider using std::cyl_bessel_jf(1, shape * arg) (c++17)
     }
@@ -156,7 +156,7 @@ public:
     
     //  initialize the series term for m=0 and the result
     float besselValue = 0;
-    float term = .5*x;
+    float term = .5f*x;
     float m = 0;
     
     //  accumulate terms as long as they are significant
@@ -182,10 +182,10 @@ public:
   static float computeShape(float atten){
     ASSERT(atten >= 0, "Kaiser window shape must be > 0dB");
     float alpha;
-    if (atten > 60.0){
-      alpha = 0.12438 * (atten + 6.3);
-    }else if(atten > 13.26){
-      alpha = 0.76609L * ( powf((atten - 13.26), 0.4) ) + 
+    if (atten > 60.0f){
+      alpha = 0.12438f * (atten + 6.3f);
+    }else if(atten > 13.26f){
+      alpha = 0.76609L * ( powf((atten - 13.26f), 0.4f) ) + 
 	0.09834L * (atten - 13.26L);
     }else{
       //  can't have less than 13dB.
@@ -211,7 +211,7 @@ public:
     //  But I think I don't need cheap rounding because the equation 
     //  from Kaiser and Schafer has a +1 that appears to be a cheap
     //  ceiling function.
-    return long(1.0 + (2. * sqrtf((M_PI*M_PI) + (alpha*alpha)) / (M_PI * width)) /* + 0.5 */);
+    return long(1.0f + (2.f * sqrtf((M_PI_F*M_PI_F) + (alpha*alpha)) / (M_PI_F * width)) /* + 0.5f */);
   }
 
 };

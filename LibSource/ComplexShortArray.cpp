@@ -21,14 +21,14 @@ int16_t ComplexShort::getMagnitude(){
 }
 
 int16_t ComplexShort::getPhase(){
-  return FLOAT_TO_Q15(atan2(Q15_TO_FLOAT(im), Q15_TO_FLOAT(re)));
+  return FLOAT_TO_Q15(atan2f(Q15_TO_FLOAT(im), Q15_TO_FLOAT(re)));
 }
 
 void ComplexShort::setPolar(int16_t magnitude, int16_t phase){
   float fm = Q15_TO_FLOAT(magnitude);
   float fp = Q15_TO_FLOAT(phase);
-  re = FLOAT_TO_Q15(fm*cosf(fp) + 0.5);
-  im = FLOAT_TO_Q15(fm*sinf(fp) + 0.5);
+  re = FLOAT_TO_Q15(fm*cosf(fp) + 0.5f);
+  im = FLOAT_TO_Q15(fm*sinf(fp) + 0.5f);
 }
 
 int16_t ComplexShortArray::mag(const int i){

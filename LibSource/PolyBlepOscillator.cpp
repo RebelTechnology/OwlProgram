@@ -50,11 +50,11 @@ float PolyBlepOscillator::getPulseWidth(){
 }
 
 float PolyBlepOscillator::getPhase(){
-  return osc.getMasterPhase()*2*M_PI;
+  return osc.getMasterPhase()*2*M_PI_F;
 }
 
 void PolyBlepOscillator::setPhase(float phase){
-  osc.setMasterPhase(phase/(2*M_PI));
+  osc.setMasterPhase(phase/(2*M_PI_F));
 }
 
 float PolyBlepOscillator::generate(){
