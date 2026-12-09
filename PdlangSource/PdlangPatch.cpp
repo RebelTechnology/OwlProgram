@@ -89,8 +89,10 @@ static bool parseButton(const char* r, uint8_t* id){
 
 PdlangPatch* PdlangPatch::instance = NULL;
 
-PdlangPatch::PdlangPatch() : nmap(0), zeros(NULL), discard(NULL), inputs(NULL), nloaded(0), buttonsPending(0) {
+PdlangPatch::PdlangPatch() : nmap(0), zeros(NULL), discard(NULL), inputs(NULL), nloaded(0), buttonsPending(0), midiHead(0), midiTail(0) {
   instance = this;
+  for(int i = 0; i < MIDI_INPUTS; ++i)
+    midiEntry[i] = -1;
   addParameters();
   blocksize = getBlockSize();
   nin = pdlang_num_inputs();
@@ -186,6 +188,14 @@ void PdlangPatch::addParameters(){
     const char* raw = info.raw;
     Map m = {(int16_t)i, NONE, 0, info.min, info.max};
     bool isIn = info.type == 0 || info.type == 2;
+    if(info.type == 4 && info.name && strncmp(info.name, "__hv_", 5) == 0){
+      // the MIDI input receives of [notein] .. [pgmin]
+      static const char* const names[MIDI_INPUTS] = {"notein", "ctlin", "bendin", "touchin", "polytouchin", "pgmin"};
+      for(int k = 0; k < MIDI_INPUTS; ++k)
+        if(strcmp(info.name + 5, names[k]) == 0)
+          midiEntry[k] = i;
+      continue;
+    }
     if(info.type == 4){
       // a plain receive exposed with --host-receive (pdlang.mk): the OWL names [r Channel-A..E], [r Channel-Push], 0..1
       if(strncmp(info.name, "Channel-", 8) != 0)
@@ -241,7 +251,52 @@ void PdlangPatch::hostSend(int32_t send, const pdlang_atom* atoms, int32_t n){
   }
 }
 
+// queued, and sent at the start of the next block: pdlang_send must not run concurrently with process
+void PdlangPatch::processMidi(MidiMessage msg){
+  uint32_t head = midiHead;
+  if(head - midiTail >= PDLANG_MIDI_QUEUE)
+    return; // full: dropped
+  midiQueue[head & (PDLANG_MIDI_QUEUE - 1)] = msg.packed;
+  midiHead = head + 1;
+}
+
+// the values hvcc's OWL wrapper (c2owl) sends
+void PdlangPatch::deliverMidi(MidiMessage msg){
+  float v[3];
+  int n = 2, k;
+  float ch = msg.getChannel();
+  switch(msg.getStatus()){
+  case NOTE_ON:
+    k = NOTEIN; v[0] = msg.getNote(); v[1] = msg.getVelocity(); v[2] = ch; n = 3; break;
+  case NOTE_OFF:
+    k = NOTEIN; v[0] = msg.getNote(); v[1] = 0; v[2] = ch; n = 3; break;
+  case CONTROL_CHANGE:
+    k = CTLIN; v[0] = msg.getControllerValue(); v[1] = msg.getControllerNumber(); v[2] = ch; n = 3; break;
+  case PITCH_BEND_CHANGE:
+    k = BENDIN; v[0] = msg.getPitchBend(); v[1] = ch; break;
+  case CHANNEL_PRESSURE:
+    k = TOUCHIN; v[0] = msg.getChannelPressure(); v[1] = ch; break;
+  case POLY_KEY_PRESSURE:
+    k = POLYTOUCHIN; v[0] = msg.getPolyKeyPressure(); v[1] = msg.getNote(); v[2] = ch; n = 3; break;
+  case PROGRAM_CHANGE:
+    k = PGMIN; v[0] = msg.getProgramChange(); v[1] = ch; break;
+  default:
+    return;
+  }
+  if(midiEntry[k] < 0)
+    return;
+  pdlang_atom a[3];
+  for(int i = 0; i < n; ++i){
+    a[i].type = 1;
+    a[i].f = v[i];
+    a[i].s = NULL;
+  }
+  pdlang_send(ctx, midiEntry[k], 0.0, a, n);
+}
+
 void PdlangPatch::processAudio(AudioBuffer& buffer){
+  for(uint32_t tail = midiTail; tail != midiHead; midiTail = ++tail)
+    deliverMidi(MidiMessage(midiQueue[tail & (PDLANG_MIDI_QUEUE - 1)]));
   uint32_t pending = buttonsPending;
   buttonsPending &= ~pending;
   pdlang_atom a = {1, 0.0f, NULL};

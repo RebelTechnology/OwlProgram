@@ -182,7 +182,7 @@ Options: `PDLANGMODE=hvcc|pdlang|libpd` (default `hvcc`, the fastest on the devi
 vanilla Pd more closely), and `PDLANGARGS` for extra pdlang options such as `-I <dir>` (abstraction folders).
 
 OWL parameters and buttons are mapped from `@owl` receives and sends, and from `[r Channel-A]` .. `[r Channel-E]`
-and `[r Channel-Push]`.
+and `[r Channel-Push]`. MIDI input goes to `[notein]`, `[ctlin]`, `[bendin]`, `[touchin]`, `[polytouchin]` and `[pgmin]`.
 
 A load-time `[soundfiler]` read (`pdlang` and `libpd` mode) loads the OWL resource of that name: a WAV file of
 8 or 16 bit PCM or 32 bit float.
