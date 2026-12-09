@@ -41,7 +41,7 @@ public:
    * Running Moving Average RMA.
    */
   void setModifiedMovingAverage(size_t N){
-    lambda = 1/N;
+    lambda = 1.0f/N;
   }
   /**
    * Set lambda (time coefficient) as the -3dB cutoff frequency, in radians.
