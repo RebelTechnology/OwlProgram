@@ -88,6 +88,7 @@ Make sure to do a `make clean` before compiling a new patch, or add `clean` to y
 * SLOT: user program slot to store patch in, default 0, use with `store`
 * TARGET: changes the output prefix, default 'patch'
 * PLATFORM: changes the target platform: OWL1, OWL2 (default) or OWL3
+* TOOLCHAIN: `gcc` (default) or `llvm`, see [Building with LLVM](#building-with-llvm)
 
 All files for a patch must be copied to the `PATCHSOURCE` directory. Take care to put only files required by the patch you want to compile here.
 
@@ -171,6 +172,19 @@ The target platform can be selected with the `PLATFORM` option, which defaults t
 To verify that a patch will run on all devices you can compile with `PLATFORM=OWL1`. Patches over 64K in binary size will then fail with a link error.
 
 Alternatively, to target **exclusively** OWL3 devices you can specify `PLATFORM=OWL3`. This will primarily do two things: firstly link the binary against D1 memory allowing patches up to 512K, secondly enable double precision FPU. Both of these features are only available on the Cortex M7 microcontrollers used by OWL3 devices. Patches compiled with this option will not run on OWL1 or OWL2 devices.
+
+## Building with LLVM
+
+`TOOLCHAIN=llvm` compiles with clang and links with ld.lld instead of arm-none-eabi-gcc. The C and C++ runtime (newlib, libstdc++ and libgcc) still come from the GNU Arm toolchain, so arm-none-eabi-gcc must be installed as well. LLVM 23 or later with lld is needed; on macOS:
+
+    $ brew install llvm lld
+
+The keg-only Homebrew llvm is used if it is present; otherwise clang is taken from your path, or set `LLVMROOT` to the directory holding clang and the llvm tools (with a trailing slash):
+
+    $ make realclean
+    $ make TOOLCHAIN=llvm LLVMROOT=/usr/lib/llvm-23/bin/ libs patch
+
+The libraries in `Libraries/` are built by one toolchain at a time: run `make realclean` when switching `TOOLCHAIN` (or `PLATFORM`).
 
 # Examples
 

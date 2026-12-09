@@ -22,17 +22,40 @@ DSPLIB       = $(BUILDROOT)/Libraries/CMSIS/DSP/Source
 # TOOLROOT ?= Tools/gcc-arm-none-eabi-9-2020-q2-update/bin/
 
 # Tools
+# TOOLCHAIN=gcc (default): arm-none-eabi-gcc.
+# TOOLCHAIN=llvm: clang and ld.lld from LLVMROOT, with newlib, libstdc++ and
+# libgcc from the arm-none-eabi-gcc in TOOLROOT, which must also be installed.
+TOOLCHAIN ?= gcc
+ifeq ($(TOOLCHAIN),llvm)
+ifeq ($(origin LLVMROOT),undefined)
+# Homebrew's llvm is keg-only: use it if present, else clang from PATH
+LLVMROOT := $(if $(wildcard /opt/homebrew/opt/llvm/bin/clang),/opt/homebrew/opt/llvm/bin/)
+endif
+CC=$(LLVMROOT)clang
+LD=$(LLVMROOT)clang
+AR=$(LLVMROOT)llvm-ar
+AS=$(LLVMROOT)clang
+NM=$(LLVMROOT)llvm-nm
+CXX=$(LLVMROOT)clang++
+SIZE=$(LLVMROOT)llvm-size
+RANLIB=$(LLVMROOT)llvm-ranlib
+OBJCOPY=$(LLVMROOT)llvm-objcopy
+OBJDUMP=$(LLVMROOT)llvm-objdump
+else ifeq ($(TOOLCHAIN),gcc)
 CC=$(TOOLROOT)arm-none-eabi-gcc
 LD=$(TOOLROOT)arm-none-eabi-gcc
 AR=$(TOOLROOT)arm-none-eabi-gcc-ar
 AS=$(TOOLROOT)arm-none-eabi-as
 NM=$(TOOLROOT)arm-none-eabi-nm
 CXX=$(TOOLROOT)arm-none-eabi-g++
-GDB=$(TOOLROOT)arm-none-eabi-gdb
 SIZE=$(TOOLROOT)arm-none-eabi-size
 RANLIB=$(TOOLROOT)arm-none-eabi-ranlib
 OBJCOPY=$(TOOLROOT)arm-none-eabi-objcopy
 OBJDUMP=$(TOOLROOT)arm-none-eabi-objdump
+else
+$(error TOOLCHAIN="$(TOOLCHAIN)" not recognized. Known toolchains: gcc, llvm)
+endif
+GDB=$(TOOLROOT)arm-none-eabi-gdb
 
 # Compilation Flags
 LDLIBS   = -lm
@@ -81,7 +104,10 @@ else
 $(error PLATFORM="$(PLATFORM)" not recognized. Known platforms: OWL0, OWL1, OWL2, OWL3. See README)
 endif
 
-ARCH_FLAGS += -fsingle-precision-constant -mthumb
+ARCH_FLAGS += -mthumb
+ifeq ($(TOOLCHAIN),gcc)
+ARCH_FLAGS += -fsingle-precision-constant
+endif
 DEF_FLAGS +=  -DDSY_CORE_DSP -DDSY_CUSTOM_DSP -DARM_MATH_LOOPUNROLL
 DEF_FLAGS += "-DPATCHNAME=\"$(PATCHNAME)\""
 # DEF_FLAGS = -DSTM32F745xx -DARM_MATH_CM7 -D__FPU_PRESENT=1 -D__FPU_USED=1U
@@ -123,6 +149,33 @@ CPPFLAGS += -D_GLIBCXX_USE_STD_SPEC_FUNCS=0
 # CPPFLAGS += -munaligned-access
 # CPPFLAGS += -mlong-calls
 # CPPFLAGS += -mpic-data-is-text-relative
+
+ifeq ($(TOOLCHAIN),llvm)
+# The GNU Arm toolchain's C and C++ runtime for this platform's multilib
+GCC          = $(TOOLROOT)arm-none-eabi-gcc
+GCC_SYSROOT := $(shell $(GCC) -print-sysroot)
+GCC_VERSION := $(shell $(GCC) -dumpversion)
+GCC_MULTILIB := $(shell $(GCC) $(ARCH_FLAGS) -print-multi-directory)
+GCC_LIBDIR  := $(dir $(shell $(GCC) $(ARCH_FLAGS) -print-libgcc-file-name))
+GCC_CXXINC   = $(GCC_SYSROOT)/include/c++/$(GCC_VERSION)
+# arm-none-eabi-gcc's ABI: enums as small as their values (as in newlib and the firmware)
+LLVM_FLAGS   = --target=arm-none-eabi -fshort-enums
+CPPFLAGS    += $(LLVM_FLAGS)
+# libstdc++ (C++ only), clang's builtin headers, then newlib: libstdc++ and clang
+# include_next the newlib headers, so newlib must come last
+CPPFLAGS    += -nostdlibinc
+CPPFLAGS    += -cxx-isystem $(GCC_CXXINC) -cxx-isystem $(GCC_CXXINC)/arm-none-eabi/$(GCC_MULTILIB)
+CPPFLAGS    += -cxx-isystem $(GCC_CXXINC)/backward
+CPPFLAGS    += -idirafter $(GCC_SYSROOT)/include
+# -nostdlib / -nostartfiles only matter when linking
+CPPFLAGS    += -Wno-unused-command-line-argument
+# what arm-none-eabi-gcc links by default: crt and libc / libm / libgcc
+LDFLAGS     += $(LLVM_FLAGS) -fuse-ld=lld -nostdlib
+LDFLAGS     += -L$(GCC_SYSROOT)/lib/$(GCC_MULTILIB) -L$(GCC_LIBDIR)
+LDFLAGS     += $(GCC_LIBDIR)crti.o $(GCC_LIBDIR)crtbegin.o
+LDRUNTIME    = -Wl,--start-group -lm -lc -lgcc -Wl,--end-group
+LDRUNTIME   += $(GCC_LIBDIR)crtend.o $(GCC_LIBDIR)crtn.o
+endif
 
 # source files
 PATCH_S_SRC    = $(SOURCE)/startup.s
@@ -181,7 +234,7 @@ Libraries/libdaisysp.a: $(DAISYSP_OBJS)
 	@$(AR) rcs $@ $^
 
 $(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT)
-	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) Libraries/libdaisysp.a Libraries/libowlprg.a
+	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) Libraries/libdaisysp.a Libraries/libowlprg.a $(LDRUNTIME)
 
 libs: Libraries/libowlprg.a Libraries/libdaisysp.a
 
@@ -189,7 +242,7 @@ as: $(BUILD)/$(TARGET).elf
 	@$(OBJDUMP) -S $< > $(BUILD)/$(TARGET).s
 
 map: $(PATCH_OBJS) $(LDSCRIPT)
-	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) Libraries/libdaisysp.a Libraries/libowlprg.a
+	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) Libraries/libdaisysp.a Libraries/libowlprg.a $(LDRUNTIME)
 
 compile: $(BUILD)/$(TARGET).bin
 
