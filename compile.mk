@@ -139,14 +139,12 @@ CPPFLAGS += -fpic
 CPPFLAGS += -fpie
 CPPFLAGS += -fdata-sections
 CPPFLAGS += -ffunction-sections
-CPPFLAGS += -mno-unaligned-access
 CPPFLAGS += -fno-omit-frame-pointer
 CPPFLAGS += -flto
 # GCC 13: the tr1 special-function math templates reference
 # std::__throw_domain_error, absent under -fno-exceptions. Disable the C++
 # special math functions so <cmath> does not pull them in.
 CPPFLAGS += -D_GLIBCXX_USE_STD_SPEC_FUNCS=0
-# CPPFLAGS += -munaligned-access
 # CPPFLAGS += -mlong-calls
 # CPPFLAGS += -mpic-data-is-text-relative
 
