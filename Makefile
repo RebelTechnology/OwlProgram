@@ -89,12 +89,13 @@ DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/star
 
 all: libs patch web
 
-.PHONY: .FORCE patch libs faust gen heavy soul maximilian web minify map as native test run check tables resource size clean realclean sysex load store docs tests help
+.PHONY: .FORCE patch libs faust gen heavy soul maximilian web minify map as native test run sanitize sanitize-tests lint lint-libs check tables resource size clean realclean sysex load store docs tests help
 
 .FORCE:
 	@mkdir -p $(BUILD)/Source
 	@mkdir -p $(BUILD)/web
 	@mkdir -p $(BUILD)/Test
+	@mkdir -p $(BUILD)/Sanitize
 
 $(BUILD)/registerpatch.cpp: .FORCE
 	@echo "REGISTER_PATCH($(PATCHCLASS), \"$(PATCHNAME)\", $(PATCHIN), $(PATCHOUT));" > $@
@@ -187,6 +188,24 @@ test: $(DEPS) ## test patch natively
 
 run: $(DEPS) ## run patch natively
 	@$(MAKE) -s -f native.mk run
+
+sanitize: $(DEPS) ## run patch (or TEST) natively with address, leak and undefined behaviour sanitizers
+ifdef TEST
+	@$(MAKE) -s -f native.mk SANITIZE=1 test
+else
+	@$(MAKE) -s -f native.mk SANITIZE=1 RUN_BLOCKS=$(or $(RUN_BLOCKS),1000) run
+endif
+
+sanitize-tests: ## run all unit tests with sanitizers
+	@for nm in $(TESTS) ; do \
+		$(MAKE) -s TEST=$$nm sanitize || exit;\
+	done
+
+lint: $(DEPS) ## static analysis of the patch (clang analyzer, clang-tidy)
+	@$(MAKE) -s -f compile.mk TOOLCHAIN=llvm lint
+
+lint-libs: $(DEPS) ## static analysis of the patch libraries
+	@$(MAKE) -s -f compile.mk TOOLCHAIN=llvm lint-libs
 
 grind: $(DEPS) ## run valgrind on patch natively
 	@$(MAKE) -s -f native.mk grind
