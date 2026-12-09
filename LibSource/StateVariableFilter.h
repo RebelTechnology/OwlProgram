@@ -325,7 +325,9 @@ public:
   }
 
   static MultiStateVariableFilter* create(float sr, size_t channels){
-    return new MultiStateVariableFilter(sr, channels, new float[STATE_VARIABLES_PER_CHANNEL]);
+    MultiStateVariableFilter* svf = new MultiStateVariableFilter(sr, channels, new float[channels*STATE_VARIABLES_PER_CHANNEL]);
+    svf->reset();
+    return svf;
   }
 
   static void destroy(MultiStateVariableFilter* svf){
@@ -340,7 +342,9 @@ public:
   StereoStateVariableFilter(float sr, float* state) :
     MultiStateVariableFilter(sr, 2, state) {}
   static StereoStateVariableFilter* create(float sr){
-    return new StereoStateVariableFilter(sr, new float[STATE_VARIABLES_PER_CHANNEL]);
+    StereoStateVariableFilter* svf = new StereoStateVariableFilter(sr, new float[2*STATE_VARIABLES_PER_CHANNEL]);
+    svf->reset();
+    return svf;
   }
 
   static void destroy(StereoStateVariableFilter* svf){
