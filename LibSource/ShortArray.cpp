@@ -534,8 +534,11 @@ void ShortArray::shift(int shiftValue){
   arm_shift_q15(data, shiftValue, data, size);
 #else
   if(shiftValue >= 0){
-    for(size_t n=0; n<size; n++)
-      data[n] = data[n] << shiftValue;
+    // saturating, as arm_shift_q15(); multiply: a left shift of a negative value is undefined
+    for(size_t n=0; n<size; n++){
+      int32_t v = (int32_t)data[n] * (1 << shiftValue);
+      data[n] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v;
+    }
   }else{
     shiftValue = -shiftValue;
     for(size_t n=0; n<size; n++)

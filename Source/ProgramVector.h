@@ -78,7 +78,15 @@
 #define CONFIGURATION_ERROR_STATUS -30
 
   extern ProgramVector programVector;
-#define getProgramVector() (&programVector)
+  /* The firmware fills in programVector before it starts the patch, which the compiler
+     cannot see: with LTO, clang otherwise treats the fields the patch never writes as
+     their zero initialiser (and main() as a checksum error). The empty asm hides the
+     address, so every field is read from memory. */
+  static inline ProgramVector* getProgramVector(void){
+    ProgramVector* pv = &programVector;
+    __asm__("" : "+r"(pv));
+    return pv;
+  }
 
 #ifdef __cplusplus
 }

@@ -46,6 +46,28 @@ RANLIB=$(TOOLROOT)ranlib
 OBJCOPY=$(TOOLROOT)objcopy
 OBJDUMP=$(TOOLROOT)objdump
 
+# make sanitize: clang with AddressSanitizer (and LeakSanitizer) and UndefinedBehaviorSanitizer,
+# objects kept apart from plain native builds. Alignment is not checked: the 64-bit host aligns
+# 8-byte types (pointers) where the 32-bit device does not.
+ifdef SANITIZE
+ifeq ($(origin LLVMROOT),undefined)
+LLVMROOT := $(if $(wildcard /opt/homebrew/opt/llvm/bin/clang),/opt/homebrew/opt/llvm/bin/)
+endif
+CC=$(LLVMROOT)clang
+LD=$(LLVMROOT)clang
+CXX=$(LLVMROOT)clang++
+SANITIZERS  ?= address,undefined
+CPPFLAGS    += -fsanitize=$(SANITIZERS) -fno-sanitize=alignment -fno-sanitize-recover=undefined
+CPPFLAGS    += -fno-omit-frame-pointer -g -O1
+LEAKS       ?= 1
+RUNENV       = ASAN_OPTIONS=detect_leaks=$(LEAKS) UBSAN_OPTIONS=print_stacktrace=1
+TESTBUILD    = $(BUILD)/Sanitize
+else
+TESTBUILD    = $(BUILD)/Test
+endif
+RUN_BLOCKS  ?= 1
+CPPFLAGS    += -DRUN_BLOCKS=$(RUN_BLOCKS)
+
 # Uncomment lines below to build in 32-bit mode
 # include $(BUILDROOT)/libs.mk
 # CPPFLAGS += -ILibraries/CMSIS/Include
@@ -65,8 +87,8 @@ CPP_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(CPP_SRC))
 endif
 
 # Set up search path
-OBJS = $(addprefix $(BUILD)/Test/,$(notdir $(C_SRC:.c=.o)))
-OBJS += $(addprefix $(BUILD)/Test/,$(notdir $(CPP_SRC:.cpp=.o)))
+OBJS = $(addprefix $(TESTBUILD)/,$(notdir $(C_SRC:.c=.o)))
+OBJS += $(addprefix $(TESTBUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
 
 vpath %.c $(sort $(dir $(C_SRC)))
 vpath %.cpp $(sort $(dir $(CPP_SRC)))
@@ -76,25 +98,25 @@ vpath %.c $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 .PHONY: native run test
 
 native: $(TESTPATCHES)/PatchRun.cpp $(DEPS) $(OBJS)
-	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchRun.cpp -I$(BUILD) $(OBJS) -o $(BUILD)/Test/patch
-	echo Built $(PATCHNAME) native executable in $(BUILD)/Test/patch
+	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchRun.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/patch
+	echo Built $(PATCHNAME) native executable in $(TESTBUILD)/patch
 
 run: native
-	@$(BUILD)/Test/patch
+	@$(RUNENV) $(TESTBUILD)/patch $(INPUT)
 
 grind: native
-	valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes $(BUILD)/Test/patch
+	valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes $(TESTBUILD)/patch
 
 test: $(TESTPATCHES)/PatchTest.cpp $(DEPS) $(OBJS)
-	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchTest.cpp -I$(BUILD) $(OBJS) -o $(BUILD)/Test/$@
-	@$(BUILD)/Test/$@
+	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchTest.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/$@
+	@$(RUNENV) $(TESTBUILD)/$@
 
 # compile and generate dependency info
-$(BUILD)/Test/%.o: %.c
+$(TESTBUILD)/%.o: %.c
 	@$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
 	@$(CC) -MM -MT"$@" $(CPPFLAGS) $(CFLAGS) $< > $(@:.o=.d)
 
-$(BUILD)/Test/%.o: %.cpp
+$(TESTBUILD)/%.o: %.cpp
 	@$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 	@$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
 
