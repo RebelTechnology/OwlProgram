@@ -94,7 +94,7 @@ public:
   }
   static void welch(float *window, int size){
     for(int n=0; n<size; n++){
-      float x = (n - size/2)/(size/2);
+      float x = (n - size*0.5f)/(size*0.5f);
       window[n] = 1 - x*x;
     }
   }
@@ -121,7 +121,7 @@ public:
     applyTriangularWindow(signal, signal, size);
   }
   static void applyTriangularWindow(float *signalIn, float *signalOut, int size){
-    float rampStep = 1/(size/2);
+    float rampStep = 1.0f/(size/2);
     float ramp = 0;
     for(int n=0; n<size/2; n++){
       signalOut[n] = signalIn[n]*ramp;
