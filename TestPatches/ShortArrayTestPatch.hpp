@@ -406,8 +406,8 @@ public:
         for(size_t n = 0; n < ar.getSize(); ++n){
           int16_t value = ar[n];
           if(shiftValue > 0){
-            int32_t v = (int32_t)value << shiftValue;
-            value = (int16_t)v;
+            int32_t v = (int32_t)value * (1 << shiftValue);
+            value = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : v; // saturating
           } else {
             value = value >> -shiftValue;
           }
