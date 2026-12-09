@@ -177,6 +177,19 @@ LDRUNTIME    = -Wl,--start-group -lm -lc -lgcc -Wl,--end-group
 LDRUNTIME   += $(GCC_LIBDIR)crtend.o $(GCC_LIBDIR)crtn.o
 endif
 
+# make lint / lint-libs: clang static analyzer and clang-tidy, with the build's own flags
+LINT_FLAGS    = $(filter-out -flto,$(CPPFLAGS)) $(CXXFLAGS) -I$(BUILD)
+LINT_CHECKS  ?= -*,bugprone-*,-bugprone-easily-swappable-parameters,-bugprone-narrowing-conversions,\
+-bugprone-implicit-widening-of-multiplication-result,-bugprone-reserved-identifier,-bugprone-macro-parentheses,\
+-bugprone-signed-bitwise,-bugprone-switch-missing-default-case,performance-*,-performance-no-int-to-ptr,\
+-bugprone-suspicious-include,-bugprone-multi-level-implicit-pointer-conversion,\
+misc-redundant-expression,misc-misplaced-const,cert-oop54-cpp
+LINT_HEADERS ?= LibSource/|Source/|$(PATCHSOURCE)/
+ANALYZE       = $(CXX) --analyze -Xanalyzer -analyzer-output=text \
+                -Xanalyzer -analyzer-checker=optin.cplusplus.UninitializedObject $(LINT_FLAGS) -o /dev/null
+TIDY          = $(LLVMROOT)clang-tidy --quiet -checks='$(LINT_CHECKS)' \
+                --header-filter='$(LINT_HEADERS)' --exclude-header-filter='Libraries/'
+
 # source files
 PATCH_S_SRC    = $(SOURCE)/startup.s
 PATCH_C_SRC    = $(wildcard $(PATCHSOURCE)/*.c)
@@ -250,6 +263,18 @@ size:
 	$(NM) --print-size --size-sort $(BUILD)/$(TARGET).elf | tail -n 20
 	$(SIZE) $(BUILD)/$(TARGET).elf
 	ls -s $(BUILD)/$(TARGET).bin
+
+# the patch: PatchProgram.cpp includes the patch class, plus the patch's own C++ sources
+LINT_PATCH_SRC = $(SOURCE)/PatchProgram.cpp $(wildcard $(PATCHSOURCE)/*.cpp)
+LINT_LIB_SRC   = $(filter $(LIBSOURCE)/% $(SOURCE)/%,$(CPP_SRC))
+
+lint lint-libs: LINT_SRC = $(if $(filter lint-libs,$@),$(LINT_LIB_SRC),$(LINT_PATCH_SRC))
+lint lint-libs:
+ifneq ($(TOOLCHAIN),llvm)
+	$(error lint needs TOOLCHAIN=llvm)
+endif
+	@for f in $(LINT_SRC); do $(ANALYZE) $$f 2>&1 | grep -v "warnings\? generated" || true; done
+	@$(TIDY) $(LINT_SRC) -- --driver-mode=g++ $(LINT_FLAGS) 2>&1 | grep -v "warnings\? generated\|^Suppressed\|^Use -header-filter\|^Use -system-headers" || true
 
 # compile and generate dependency info
 $(BUILD)/%.o: %.c

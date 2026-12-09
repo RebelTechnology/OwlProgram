@@ -67,6 +67,10 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
 * make native: build a native format binary of your patch
 * make test: build and test a native format binary of your patch
 * make run: build and run a native format binary of your patch
+* make sanitize: run your patch natively with address, leak and undefined behaviour sanitizers (`TEST=...` for a unit test)
+* make sanitize-tests: run all unit tests with sanitizers
+* make lint: static analysis of your patch with the clang analyzer and clang-tidy
+* make lint-libs: static analysis of the patch libraries
 * make map: build map file (Build/patch.map)
 * make as: build assembly file (Build/patch.s)
 * make help: print target information
@@ -77,6 +81,10 @@ The archive files must be updated with `make libs` if you make any changes to th
 If you don't have emscripten installed, then the second part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
 
 Make sure to do a `make clean` before compiling a new patch, or add `clean` to your make target (e.g. `make clean patch`), otherwise the previous patch name will be retained.
+
+## Analysis
+
+`make lint` and `make sanitize` need LLVM (see [Building with LLVM](#building-with-llvm)). `make lint` compiles with the clang build flags, so it sees the code as it is built for the device; set `LINT_CHECKS` to choose the clang-tidy checks. `make sanitize` builds a native binary with clang and runs 1000 blocks of a 220 Hz sine through the patch (`RUN_BLOCKS=n` to change, `INPUT=file.wav` for 16-bit stereo input instead); it stops at the first error. `LEAKS=0` turns leak detection off.
 
 ## Make options
 * PATCHSOURCE: patch source directory, default `PatchSource`
