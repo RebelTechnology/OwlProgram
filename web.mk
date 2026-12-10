@@ -15,10 +15,9 @@ EMCC      ?= emcc
 EMAR      ?= emar
 CPPFLAGS += -fno-rtti -fno-exceptions
 # CPPFLAGS += -s ASSERTIONS=1 -Wall
-CPPFLAGS += -I$(SOURCE) -I$(PATCHSOURCE) -I$(LIBSOURCE) -I$(BUILDSOURCE) -I$(BUILD)
+CPPFLAGS += -I$(SOURCE) -I$(PATCHSOURCE) -I$(BUILDSOURCE) -I$(BUILD)
 CPPFLAGS += -I$(BUILD)/Source
-CPPFLAGS += -ILibraries -ILibraries/KissFFT -DHV_SIMD_NONE
-CPPFLAGS += -DDSY_CORE_DSP -DDSY_CUSTOM_DSP
+CPPFLAGS += -ILibraries -DHV_SIMD_NONE
 CPPFLAGS += -Wno-warn-absolute-paths
 CPPFLAGS += -Wno-unknown-warning-option
 # emscripten 6 / newer clang no longer leaks size_t transitively via <stdint.h>;
@@ -35,14 +34,12 @@ EMLDFLAGS += -s EXPORTED_FUNCTIONS="['_WEB_setup','_WEB_setParameter','_WEB_getP
 EMLDFLAGS += -s "EXPORTED_RUNTIME_METHODS=['cwrap','HEAPF32','HEAP32','HEAPU8']"
 CPPFLAGS += "-DPATCHNAME=\"$(PATCHNAME)\""
 
-include $(BUILDROOT)/sources.mk
+# OwlProgram's web runtime, libowlweb.a
+C_SRC   += Source/font.c
 CPP_SRC += Source/Patch.cpp
 CPP_SRC += Source/PatchProcessor.cpp
 CPP_SRC += Source/message.cpp
 CPP_SRC += WebSource/web.cpp
-C_SRC   += Libraries/KissFFT/kiss_fft.c
-
-include $(BUILDROOT)/daisysp.mk
 
 ifdef MAXIMILIAN
 EMCC_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(EMCC_SRC))
@@ -61,9 +58,19 @@ WEBLIBBUILD = $(WEBLIBDIR)/obj
 EMCC_OBJS = $(addprefix $(WEBLIBBUILD)/, $(notdir $(CPP_SRC:.cpp=.o)))
 EMCC_OBJS += $(addprefix $(WEBLIBBUILD)/, $(notdir $(C_SRC:.c=.o)))
 
-EMDAISYSP_CPP_SRC = $(wildcard $(DAISYSP)/*/*.cpp)
-EMDAISYSP_OBJS = $(addprefix $(WEBLIBBUILD)/, $(notdir $(EMDAISYSP_CPP_SRC:.cpp=.o)))
-WEBLIBS = $(WEBLIBDIR)/libowlweb.a $(WEBLIBDIR)/libdaisyspweb.a
+# the libraries (LIBS, Libraries/<name>.mk), each its own archive beside libowlweb.a
+LIBTARGET     = web
+CC            = $(EMCC)
+CXX           = $(EMCC)
+AR            = $(EMAR)
+LIBARCHIVEDIR = $(WEBLIBDIR)
+LIBOBJDIR     = $(WEBLIBBUILD)
+include $(BUILDROOT)/Libraries/libraries.mk
+WEBLIBS = $(WEBLIBDIR)/libowlweb.a $(LIBARCHIVES)
+# a library with <name>_WEB_WHOLE_ARCHIVE = yes is linked whole
+WHOLE_ARCHIVE    = -Wl,--whole-archive
+NO_WHOLE_ARCHIVE = -Wl,--no-whole-archive
+WEBLINKLIBS = $(WEBLIBDIR)/libowlweb.a $(foreach l,$(LIBS),$(if $(filter yes,$($(l)_WEB_WHOLE_ARCHIVE)),$(WHOLE_ARCHIVE) $(LIBARCHIVEDIR)/lib$(l).a $(NO_WHOLE_ARCHIVE),$(LIBARCHIVEDIR)/lib$(l).a))
 
 PATCH_C_SRC  = $(wildcard $(BUILDSOURCE)/*.c)
 PATCH_C_SRC  += $(wildcard $(PATCHSOURCE)/*.c)
@@ -83,14 +90,10 @@ vpath %.c $(sort $(dir $(C_SRC)))
 vpath %.cpp $(sort $(dir $(CPP_SRC)))
 vpath %.s $(sort $(dir $(S_SRC)))
 vpath %.S $(sort $(dir $(S_SRC)))
-vpath %.cpp $(sort $(dir $(EMDAISYSP_CPP_SRC)))
 
 vpath %.cpp $(SOURCE)
 vpath %.c $(SOURCE)
 vpath %.s $(SOURCE)
-vpath %.cpp $(LIBSOURCE)
-vpath %.c $(LIBSOURCE)
-vpath %.s $(LIBSOURCE)
 vpath %.cpp $(PATCHSOURCE)
 vpath %.c $(PATCHSOURCE)
 vpath %.s $(PATCHSOURCE)
@@ -98,7 +101,6 @@ vpath %.cpp $(BUILDSOURCE)
 vpath %.c $(BUILDSOURCE)
 vpath %.s $(BUILDSOURCE)
 vpath %.cpp WebSource
-vpath %.c Libraries/KissFFT
 
 ifeq ($(CONFIG),Debug)
 EMLDFLAGS += -s ASSERTIONS=1
@@ -114,7 +116,7 @@ UGLIFYJS = Tools/node_modules/uglify-js/bin/uglifyjs
 # (operator new/delete, __cxa_guard_*) is pulled in — emcc no longer links it by
 # default for C++ objects.
 $(WEBDIR)/$(TARGET).js: $(PATCH_OBJS) $(WEBLIBS)
-	em++ $(LDFLAGS) $(PATCH_OBJS) -o $(WEBDIR)/$(TARGET).js $(WEBLIBDIR)/libowlweb.a -Wl,--whole-archive $(WEBLIBDIR)/libdaisyspweb.a -Wl,--no-whole-archive
+	em++ $(LDFLAGS) $(PATCH_OBJS) -o $(WEBDIR)/$(TARGET).js $(WEBLINKLIBS)
 	@cp WebSource/*.js WebSource/*.html $(WEBDIR)
 
 $(WEBDIR)/%.min.js: $(WEBDIR)/%.js
@@ -123,10 +125,7 @@ $(WEBDIR)/%.min.js: $(WEBDIR)/%.js
 
 $(WEBLIBDIR)/libowlweb.a: $(EMCC_OBJS)
 	@mkdir -p $(@D)
-	$(EMAR) rcs $@ $^
-
-$(WEBLIBDIR)/libdaisyspweb.a: $(EMDAISYSP_OBJS)
-	@mkdir -p $(@D)
+	@rm -f $@
 	$(EMAR) rcs $@ $^
 
 libs: $(WEBLIBS)
@@ -156,4 +155,4 @@ web: $(WEBDIR)/$(TARGET).js ;
 minify: $(WEBDIR)/$(TARGET).min.js ;
 
 # pull in the libraries' dependencies
--include $(EMCC_OBJS:.o=.d) $(EMDAISYSP_OBJS:.o=.d)
+-include $(EMCC_OBJS:.o=.d)
