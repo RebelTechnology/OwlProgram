@@ -2,8 +2,9 @@
  *
  * This file defines the C library's sinf, expf, pow, ... itself. openware-dsp.mk links its object ahead of the C
  * library when FASTMATH=yes (the default), so every call to them, from the patch and from every library, resolves
- * here, and no header has to define macros over the C library's names. It is compiled with -fno-builtin, and with
- * link-time optimisation, so a patch keeps only the functions it calls (and the tables those use). This does not
+ * here, and no header has to define macros over the C library's names. It is compiled with -fno-builtin and without
+ * link-time optimisation (which would drop a definition only the C library's own objects call, such as newlib's j1f's
+ * cosf); --gc-sections still drops the functions a patch does not call. This does not
  * depend on -ffast-math: the substitution is the same with or without it. FASTMATH=no links the C library's own.
  *
  * sin, cos: CMSIS-DSP's table-based arm_sin_f32 / arm_cos_f32. exp, exp2, exp10, pow, log, log2, log10: the
