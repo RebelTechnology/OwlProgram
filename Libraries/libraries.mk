@@ -9,10 +9,13 @@
 #   <name>_SRC       its C, C++ and assembler (.S) sources, paths from $(BUILDROOT)
 #   <name>_INCLUDES  include directories, for the library and for the patches that use it
 #   <name>_DEFS      preprocessor flags, for the library and for the patches that use it
+#   <name>_LINK_SRC  those of its sources whose objects are linked as objects, ahead of the C library, not archived
+#                    (arm), and compiled without link-time optimisation: a definition there takes the place of the C
+#                    library's
 #   <name>_WEB_WHOLE_ARCHIVE  yes: link the whole web archive (--whole-archive)
 # and nothing else: no rules, no changes to the caller's variables.
 
-LIBS ?= openware-dsp daisysp
+LIBS ?= owl-dsp daisysp
 
 include $(foreach l,$(LIBS),$(BUILDROOT)/Libraries/$(l).mk)
 
@@ -21,13 +24,18 @@ CPPFLAGS += $(foreach l,$(LIBS),$(addprefix -I,$($(l)_INCLUDES)) $($(l)_DEFS))
 # every library's sources (native.mk compiles them with the patch)
 LIBS_SRC = $(foreach l,$(LIBS),$($(l)_SRC))
 
-# arm and web: one archive per library
+# arm and web: one archive per library, and the objects linked as objects (<name>_LINK_SRC)
 LIBARCHIVES = $(foreach l,$(LIBS),$(LIBARCHIVEDIR)/lib$(l).a)
+LIBS_LINKOBJS = $(foreach l,$(LIBS),$($(l)_LINKOBJS))
 
 define library_rules
 $(1)_OBJS := $$(addprefix $$(LIBOBJDIR)/$(1)/,$$(addsuffix .o,$$(basename $$(patsubst $$(BUILDROOT)/%,%,$$($(1)_SRC)))))
+$(1)_LINKOBJS := $$(addprefix $$(LIBOBJDIR)/$(1)/,$$(addsuffix .o,$$(basename $$(patsubst $$(BUILDROOT)/%,%,$$($(1)_LINK_SRC)))))
+# a definition of a C library function: not that builtin, and outside link-time optimisation, which would drop a
+# definition that only the C library's own objects (newlib's j1f calls cosf) reference
+$$($(1)_LINKOBJS): CPPFLAGS += -fno-builtin -fno-lto
 
-$$(LIBARCHIVEDIR)/lib$(1).a: $$($(1)_OBJS)
+$$(LIBARCHIVEDIR)/lib$(1).a: $$(filter-out $$($(1)_LINKOBJS),$$($(1)_OBJS))
 	@mkdir -p $$(@D)
 	@rm -f $$@
 	$$(AR) rcs $$@ $$^

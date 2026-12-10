@@ -254,16 +254,16 @@ $(LIBDIR)/libowlprg.a: $(OBJS)
 	$(AR) rcs $@ $^
 
 # a patch links its platform's libraries, (re)building them first when they are missing or out of date
-$(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS)
-	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) $(LINKLIBS) $(LDRUNTIME)
+$(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS) $(LIBS_LINKOBJS)
+	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LIBS_LINKOBJS) $(LDLIBS) $(LINKLIBS) $(LDRUNTIME)
 
-libs: $(OWLLIBS)
+libs: $(OWLLIBS) $(LIBS_LINKOBJS)
 
 as: $(BUILD)/$(TARGET).elf
 	@$(OBJDUMP) -S $< > $(BUILD)/$(TARGET).s
 
-map: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS)
-	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) $(LINKLIBS) $(LDRUNTIME)
+map: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS) $(LIBS_LINKOBJS)
+	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LIBS_LINKOBJS) $(LDLIBS) $(LINKLIBS) $(LDRUNTIME)
 
 compile: $(BUILD)/$(TARGET).bin
 
@@ -274,7 +274,7 @@ size:
 
 # the patch: PatchProgram.cpp includes the patch class, plus the patch's own C++ sources
 LINT_PATCH_SRC = $(SOURCE)/PatchProgram.cpp $(wildcard $(PATCHSOURCE)/*.cpp)
-LINT_LIB_SRC   = $(filter %.cpp,$(openware-dsp_SRC)) $(filter $(SOURCE)/%,$(CPP_SRC))
+LINT_LIB_SRC   = $(filter %.cpp,$(owl-dsp_SRC)) $(filter $(SOURCE)/%,$(CPP_SRC))
 
 lint lint-libs: LINT_SRC = $(if $(filter lint-libs,$@),$(LINT_LIB_SRC),$(LINT_PATCH_SRC))
 lint lint-libs:

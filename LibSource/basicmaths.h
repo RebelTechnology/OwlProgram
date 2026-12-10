@@ -48,43 +48,12 @@ using std::clamp;
 #endif
 #endif
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-#ifndef M_SQRT2
-#define M_SQRT2 1.41421356237309504880
-#endif
 
 
 #ifdef __cplusplus
  extern "C" {
 #endif
 
-   float arm_sqrtf(float in);
-   void arm_srand32(uint32_t s);
-   uint32_t arm_rand32();
-
-   // fast lookup-based exponentials
-   float fast_powf(float x, float y);
-   float fast_expf(float x);
-   float fast_exp2f(float x);
-   float fast_exp10f(float x);
-   void fast_pow_set_table(const uint32_t* table, int size);
-
-   // fast lookup-based logarithmics
-   float fast_logf(float x);
-   float fast_log2f(float x);
-   float fast_log10f(float x);
-   uint32_t fast_log2i(uint32_t x);
-   void fast_log_set_table(const float* table, int size);
-
-   // fast approximations
-   float fast_atan2f(float a, float b);
-
-   /** generate a random number between 0 and 1 */
-   float randf();
-
-   float fast_fmodf(float x, float y);
 
 #ifdef ARM_CORTEX
 #define malloc(x) pvPortMalloc(x)
@@ -99,48 +68,30 @@ void* pvPortRealloc(void *pv, size_t xWantedSize);
 }
 #endif
 
-#ifdef ARM_CORTEX
+/* OWL's fast maths (owlmath.h): the fast functions, and on Cortex-M the C library's float functions in their place.
+ * The macros below map the double-precision names to the fast float versions on Cortex-M, as OwlProgram has done. */
+#include "owlmath.h"
+
+#if defined(ARM_CORTEX) && !defined(OWL_EXACT_MATH)
 #define sin(x) arm_sin_f32(x)
-#define sinf(x) arm_sin_f32(x)
 #define cos(x) arm_cos_f32(x)
-#define cosf(x) arm_cos_f32(x)
 #define sqrt(x) sqrtf(x)
-/* #define sqrtf(x) arm_sqrtf(x) */
-#define rand() arm_rand32()
 
 #ifdef __FAST_MATH__ /* set by gcc option -ffast-math */
-
-// fast lookup-based exponentials
 #define pow(x, y) fast_powf(x, y)
-#define powf(x, y) fast_powf(x, y)
 #define exp(x) fast_expf(x)
-#define expf(x) fast_expf(x)
 #define exp2(x) fast_exp2f(x)
-#define exp2f(x) fast_exp2f(x)
 #define exp10(x) fast_exp10f(x)
-#define exp10f(x) fast_exp10f(x)
-
-// fast lookup-based logarithmics
 #ifdef log2
 #undef log2 /* defined in math.h */
 #endif
 #define log(x) fast_logf(x)
-#define logf(x) fast_logf(x)
 #define log2(x) fast_log2f(x)
-#define log2f(x) fast_log2f(x)
 #define log10(x) fast_log10f(x)
-#define log10f(x) fast_log10f(x)
-
 #else /* __FAST_MATH__ */
-
 #define exp10(x) powf(10, x)
-#define exp10f(x) powf(10, x)
-
 #endif /* __FAST_MATH__ */
-
-#undef RAND_MAX
-#define RAND_MAX UINT32_MAX
-#endif //ARM_CORTEX
+#endif /* ARM_CORTEX */
 
 #if defined(__APPLE__) && !defined(exp10f)
 /* macOS libm only provides exp10 and exp10f as __exp10 and __exp10f */
