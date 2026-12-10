@@ -54,6 +54,19 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
     $ cp build/FirmwareSender ../../../OwlProgram/Tools
     $ cd ../../../
 
+## Using the Docker image
+A prebuilt build environment (ARM toolchain, emscripten, FAUST, SOUL, hvcc and FirmwareSender, with the libraries
+of OWL1, OWL2 and OWL3 already built) is published as `ghcr.io/rebeltechnology/owlprogram` (`latest`; the tags `owl1`,
+`owl2` and `owl3` are the same image). Mount your patch folder as `PatchSource` and a folder for the output as
+`Build`, and choose the platform with `PLATFORM`:
+
+    $ docker run --rm -v $PWD/MyPatch:/owl/PatchSource -v $PWD/Build:/owl/Build \
+        ghcr.io/rebeltechnology/owlprogram make PLATFORM=OWL3 PATCHNAME=TestTone patch
+
+The patch is written to `Build/patch.bin`. Without `PLATFORM`, `make` builds for OWL2. The image is built for
+`linux/amd64`: on an ARM host (such as an Apple Silicon Mac) add `--platform linux/amd64`. pdlang is not included in
+the image.
+
 ## Make targets
 * make libs: build library archives
 * make patch: build patch binary
@@ -76,9 +89,8 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
 * make help: print target information
 * make docs: generate HTML documentation
 
-Before you compile a patch you must first call `make libs`. This will create archive files in the `Libraries` folder which will be reused each time you compile a patch.
-The archive files must be updated with `make libs` if you make any changes to the library source code (e.g. with a `git pull`), or to the compiler.
-If you don't have emscripten installed, then the second part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
+The library archives are built for each platform, in `Libraries/lib/<PLATFORM>/` (`<PLATFORM>-llvm` with `TOOLCHAIN=llvm`) (and `Libraries/lib/web/` for `make web`), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make PLATFORM=<platform> libs` builds them ahead. Switching `PLATFORM` needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
+If you don't have emscripten installed, then the web part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
 
 Make sure to do a `make clean` before compiling a new patch, or add `clean` to your make target (e.g. `make clean patch`), otherwise the previous patch name will be retained.
 

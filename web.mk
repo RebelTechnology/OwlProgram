@@ -55,11 +55,15 @@ CFLAGS   = -std=gnu11
 CXXFLAGS = -std=gnu++17
 LDFLAGS  = $(CPPFLAGS) $(EMLDFLAGS)
 
-EMCC_OBJS = $(addprefix $(WEBDIR)/, $(notdir $(CPP_SRC:.cpp=.o)))
-EMCC_OBJS += $(addprefix $(WEBDIR)/, $(notdir $(C_SRC:.c=.o)))
+# The web libraries and their objects: Libraries/lib/web/, objects in its obj/
+WEBLIBDIR ?= $(BUILDROOT)/Libraries/lib/web
+WEBLIBBUILD = $(WEBLIBDIR)/obj
+EMCC_OBJS = $(addprefix $(WEBLIBBUILD)/, $(notdir $(CPP_SRC:.cpp=.o)))
+EMCC_OBJS += $(addprefix $(WEBLIBBUILD)/, $(notdir $(C_SRC:.c=.o)))
 
 EMDAISYSP_CPP_SRC = $(wildcard $(DAISYSP)/*/*.cpp)
-EMDAISYSP_OBJS = $(addprefix $(WEBDIR)/, $(notdir $(EMDAISYSP_CPP_SRC:.cpp=.o)))
+EMDAISYSP_OBJS = $(addprefix $(WEBLIBBUILD)/, $(notdir $(EMDAISYSP_CPP_SRC:.cpp=.o)))
+WEBLIBS = $(WEBLIBDIR)/libowlweb.a $(WEBLIBDIR)/libdaisyspweb.a
 
 PATCH_C_SRC  = $(wildcard $(BUILDSOURCE)/*.c)
 PATCH_C_SRC  += $(wildcard $(PATCHSOURCE)/*.c)
@@ -109,21 +113,34 @@ UGLIFYJS = Tools/node_modules/uglify-js/bin/uglifyjs
 # emscripten 6: link the final module with em++ (not emcc) so the C++ runtime
 # (operator new/delete, __cxa_guard_*) is pulled in — emcc no longer links it by
 # default for C++ objects.
-$(WEBDIR)/$(TARGET).js: $(PATCH_OBJS)
-	em++ $(LDFLAGS) $(PATCH_OBJS) -o $(WEBDIR)/$(TARGET).js Libraries/libowlweb.a -Wl,--whole-archive Libraries/libdaisyspweb.a -Wl,--no-whole-archive
+$(WEBDIR)/$(TARGET).js: $(PATCH_OBJS) $(WEBLIBS)
+	em++ $(LDFLAGS) $(PATCH_OBJS) -o $(WEBDIR)/$(TARGET).js $(WEBLIBDIR)/libowlweb.a -Wl,--whole-archive $(WEBLIBDIR)/libdaisyspweb.a -Wl,--no-whole-archive
 	@cp WebSource/*.js WebSource/*.html $(WEBDIR)
 
 $(WEBDIR)/%.min.js: $(WEBDIR)/%.js
 	@$(UGLIFYJS) -o $@ $<
 #	@$(CLOSURE) --js_output_file=$@ $<
 
-Libraries/libowlweb.a: $(EMCC_OBJS)
+$(WEBLIBDIR)/libowlweb.a: $(EMCC_OBJS)
+	@mkdir -p $(@D)
 	$(EMAR) rcs $@ $^
 
-Libraries/libdaisyspweb.a: $(EMDAISYSP_OBJS)
+$(WEBLIBDIR)/libdaisyspweb.a: $(EMDAISYSP_OBJS)
+	@mkdir -p $(@D)
 	$(EMAR) rcs $@ $^
 
-libs: Libraries/libowlweb.a Libraries/libdaisyspweb.a
+libs: $(WEBLIBS)
+
+$(WEBLIBBUILD)/%.o: %.c | $(WEBLIBBUILD)
+	@$(EMCC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
+	@$(EMCC) -MM -MT"$@" $(CPPFLAGS) $(CFLAGS) $< > $(@:.o=.d)
+
+$(WEBLIBBUILD)/%.o: %.cpp | $(WEBLIBBUILD)
+	@$(EMCC) -c $(CPPFLAGS) $(CXXFLAGS) $< -o $@
+	@$(EMCC) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
+
+$(WEBLIBBUILD):
+	@mkdir -p $@
 
 # compile and generate dependency info
 $(WEBDIR)/%.o: %.c
@@ -137,3 +154,6 @@ $(WEBDIR)/%.o: %.cpp
 web: $(WEBDIR)/$(TARGET).js ;
 
 minify: $(WEBDIR)/$(TARGET).min.js ;
+
+# pull in the libraries' dependencies
+-include $(EMCC_OBJS:.o=.d) $(EMDAISYSP_OBJS:.o=.d)

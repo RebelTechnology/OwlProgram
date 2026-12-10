@@ -166,8 +166,9 @@ tables: ## compile tools and generate lookup tables
 clean: ## remove generated patch files
 	@rm -rf $(BUILD)/*
 
-realclean: clean ## remove all library object files
-	@find Libraries/ -maxdepth 1 -name '*.[a|o]' -delete
+realclean: clean ## remove the libraries of every platform
+	@rm -rf Libraries/lib
+	@find Libraries/ -maxdepth 1 -name '*.[a|o]' -delete # the libraries' old location
 
 size: patch ## show binary size metrics and large object summary
 	@$(MAKE) -s -f compile.mk size
