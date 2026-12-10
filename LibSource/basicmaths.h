@@ -68,9 +68,9 @@ void* pvPortRealloc(void *pv, size_t xWantedSize);
 }
 #endif
 
-/* OWL's fast maths (fastmath.h): the fast functions, and on Cortex-M the C library's float functions in their place.
+/* OWL's fast maths (owlmath.h): the fast functions, and on Cortex-M the C library's float functions in their place.
  * The macros below map the double-precision names to the fast float versions on Cortex-M, as OwlProgram has done. */
-#include "fastmath.h"
+#include "owlmath.h"
 
 #if defined(ARM_CORTEX) && !defined(OWL_EXACT_MATH)
 #define sin(x) arm_sin_f32(x)

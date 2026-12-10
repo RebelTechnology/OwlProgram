@@ -1,20 +1,20 @@
-/* fastmath.c: OWL's fast maths in place of the C library's float maths functions, on Cortex-M.
+/* owlmath.c: OWL's fast maths in place of the C library's float maths functions, on Cortex-M.
  *
  * This file defines the C library's sinf, cosf, sincosf, expf, exp2f, exp10f, powf, logf, log2f, log10f and rand /
- * srand itself. openware-dsp.mk links its object ahead of the C library when FASTMATH=yes (the default), so every call
+ * srand itself. owl-dsp.mk links its object ahead of the C library when OWLMATH=yes (the default), so every call
  * to them, from the patch, from every library and from the C library's own objects (newlib's j1f calls cosf),
- * resolves here, with or without -ffast-math; FASTMATH=no links the C library's own. It is compiled with -fno-builtin
+ * resolves here, with or without -ffast-math; OWLMATH=no links the C library's own. It is compiled with -fno-builtin
  * and without link-time optimisation, which would drop a definition that only the C library's own objects call;
- * fastmath.h gives the same functions inline definitions, so calls compiled with it still inline. --gc-sections drops
+ * owlmath.h gives the same functions inline definitions, so calls compiled with it still inline. --gc-sections drops
  * the functions a patch does not call.
  *
  * sinf, cosf: CMSIS-DSP's table-based arm_sin_f32 / arm_cos_f32. expf, exp2f, exp10f, powf, logf, log2f, log10f: the
  * lookup-table versions in basicmaths.c, whose tables the firmware provides. rand / srand: arm_rand32 / arm_srand32,
  * in rand's range (0 .. RAND_MAX). The double-precision functions are the C library's. */
 #ifdef ARM_CORTEX
-#define FASTMATH_IMPLEMENTATION
+#define OWLMATH_IMPLEMENTATION
 #include <stdlib.h>
-#include "fastmath.h"
+#include "owlmath.h"
 #include "arm_math.h"
 /* newlib defines these as macros over log / logf */
 #undef log2

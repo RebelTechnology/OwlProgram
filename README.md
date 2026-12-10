@@ -91,15 +91,17 @@ the image.
 
 The library archives are built for each platform, in `Libraries/lib/<PLATFORM>/` (`<PLATFORM>-llvm` with `TOOLCHAIN=llvm`) (and `Libraries/lib/web/` for `make web`), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make PLATFORM=<platform> libs` builds them ahead. Switching `PLATFORM` needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
 
-A patch is built with the libraries listed in `LIBS`, by default `openware-dsp daisysp`: OpenWare DSP (`LibSource`, and
+A patch is built with the libraries listed in `LIBS`, by default `owl-dsp daisysp`: OWL DSP (`LibSource`, and
 the CMSIS-DSP functions it uses on the device) and DaisySP. Each library is described by one makefile,
 `Libraries/<name>.mk`, which lists its sources, include directories and preprocessor flags; `Libraries/libraries.mk`
-builds each into its own archive, `lib<name>.a`. To build a patch without DaisySP: `make LIBS=openware-dsp patch`.
+builds each into its own archive, `lib<name>.a`. To build a patch without DaisySP: `make LIBS=owl-dsp patch`.
 
-On the device, OpenWare DSP's `LibSource/fastmath.c` takes the place of the C library's `sin`, `cos`, `exp`, `exp2`,
-`exp10`, `pow`, `log`, `log2`, `log10` (float and double), `sqrt` (double) and `rand` / `srand`, with OWL's fast
-table-based versions, for every call from the patch and its libraries, with or without `-ffast-math`.
-`make FASTMATH=no` uses the C library's own.
+On the device, OWL DSP's `LibSource/owlmath.c` takes the place of the C library's float functions `sinf`, `cosf`,
+`expf`, `exp2f`, `exp10f`, `powf`, `logf`, `log2f`, `log10f` and of `rand` / `srand`, with OWL's fast table-based
+versions, for every call from the patch and its libraries, with or without `-ffast-math`; `owlmath.h` lets them inline.
+`basicmaths.h` maps the double-precision names to the same fast float versions with macros, as before.
+`make OWLMATH=no` uses the C library's own.
+
 If you don't have emscripten installed, then the web part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
 
 Make sure to do a `make clean` before compiling a new patch, or add `clean` to your make target (e.g. `make clean patch`), otherwise the previous patch name will be retained.

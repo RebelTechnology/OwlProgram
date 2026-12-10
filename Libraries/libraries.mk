@@ -15,7 +15,7 @@
 #   <name>_WEB_WHOLE_ARCHIVE  yes: link the whole web archive (--whole-archive)
 # and nothing else: no rules, no changes to the caller's variables.
 
-LIBS ?= openware-dsp daisysp
+LIBS ?= owl-dsp daisysp
 
 include $(foreach l,$(LIBS),$(BUILDROOT)/Libraries/$(l).mk)
 

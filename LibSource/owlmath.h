@@ -1,13 +1,13 @@
-#ifndef __OpenWare_fastmath_h__
-#define __OpenWare_fastmath_h__
+#ifndef __owlmath_h__
+#define __owlmath_h__
 
 /* OWL's fast maths: the fast functions, and on Cortex-M the C library's float maths functions in their place.
  *
- * On Cortex-M, fastmath.c defines the C library's sinf, cosf, sincosf, expf, exp2f, exp10f, powf, logf, log2f, log10f
- * and rand / srand with the fast versions, linked ahead of the C library (openware-dsp.mk, FASTMATH=yes, the default),
+ * On Cortex-M, owlmath.c defines the C library's sinf, cosf, sincosf, expf, exp2f, exp10f, powf, logf, log2f, log10f
+ * and rand / srand with the fast versions, linked ahead of the C library (owl-dsp.mk, OWLMATH=yes, the default),
  * so every call to them resolves there. This header also gives them inline definitions, so that a call compiled with
  * it inlines (GNU inline semantics: no out-of-line copy is emitted here; a call that is not inlined goes to
- * fastmath.c's). The double-precision functions are the C library's: basicmaths.h maps their names to the fast float
+ * owlmath.c's). The double-precision functions are the C library's: basicmaths.h maps their names to the fast float
  * versions with macros. */
 
 #include <stdint.h>
@@ -56,24 +56,24 @@ extern "C" {
   double exp10(double x);
 #endif
 
-#if defined(ARM_CORTEX) && !defined(FASTMATH_IMPLEMENTATION) && !defined(OWL_EXACT_MATH)
+#if defined(ARM_CORTEX) && !defined(OWLMATH_IMPLEMENTATION) && !defined(OWL_EXACT_MATH)
   float arm_sin_f32(float x);
   float arm_cos_f32(float x);
-#define FASTMATH_INLINE extern inline __attribute__((gnu_inline, always_inline))
-  FASTMATH_INLINE float sinf(float x){ return arm_sin_f32(x); }
-  FASTMATH_INLINE float cosf(float x){ return arm_cos_f32(x); }
-  FASTMATH_INLINE float expf(float x){ return fast_expf(x); }
-  FASTMATH_INLINE float exp2f(float x){ return fast_exp2f(x); }
-  FASTMATH_INLINE float exp10f(float x){ return fast_exp10f(x); }
-  FASTMATH_INLINE float powf(float x, float y){ return fast_powf(x, y); }
-  FASTMATH_INLINE float logf(float x){ return fast_logf(x); }
-  FASTMATH_INLINE float log2f(float x){ return fast_log2f(x); }
-  FASTMATH_INLINE float log10f(float x){ return fast_log10f(x); }
-  FASTMATH_INLINE int rand(void){ return (int)(arm_rand32() >> 1); } /* 0 .. RAND_MAX */
+#define OWLMATH_INLINE extern inline __attribute__((gnu_inline, always_inline))
+  OWLMATH_INLINE float sinf(float x){ return arm_sin_f32(x); }
+  OWLMATH_INLINE float cosf(float x){ return arm_cos_f32(x); }
+  OWLMATH_INLINE float expf(float x){ return fast_expf(x); }
+  OWLMATH_INLINE float exp2f(float x){ return fast_exp2f(x); }
+  OWLMATH_INLINE float exp10f(float x){ return fast_exp10f(x); }
+  OWLMATH_INLINE float powf(float x, float y){ return fast_powf(x, y); }
+  OWLMATH_INLINE float logf(float x){ return fast_logf(x); }
+  OWLMATH_INLINE float log2f(float x){ return fast_log2f(x); }
+  OWLMATH_INLINE float log10f(float x){ return fast_log10f(x); }
+  OWLMATH_INLINE int rand(void){ return (int)(arm_rand32() >> 1); } /* 0 .. RAND_MAX */
 #endif
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* __OpenWare_fastmath_h__ */
+#endif /* __owlmath_h__ */

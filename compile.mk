@@ -274,7 +274,7 @@ size:
 
 # the patch: PatchProgram.cpp includes the patch class, plus the patch's own C++ sources
 LINT_PATCH_SRC = $(SOURCE)/PatchProgram.cpp $(wildcard $(PATCHSOURCE)/*.cpp)
-LINT_LIB_SRC   = $(filter %.cpp,$(openware-dsp_SRC)) $(filter $(SOURCE)/%,$(CPP_SRC))
+LINT_LIB_SRC   = $(filter %.cpp,$(owl-dsp_SRC)) $(filter $(SOURCE)/%,$(CPP_SRC))
 
 lint lint-libs: LINT_SRC = $(if $(filter lint-libs,$@),$(LINT_LIB_SRC),$(LINT_PATCH_SRC))
 lint lint-libs:
