@@ -214,13 +214,23 @@ CPP_SRC += $(SOURCE)/operators.cpp
 CPP_SRC += $(SOURCE)/message.cpp
 CPP_SRC += $(SOURCE)/system_tables.cpp
 
-OBJS = $(addprefix $(BUILD)/,$(notdir $(C_SRC:.c=.o)))
-OBJS += $(addprefix $(BUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
-OBJS += $(addprefix $(BUILD)/,$(notdir $(S_SRC:.S=.o)))
+# The libraries and their objects are per platform and toolchain: Libraries/lib/<PLATFORM>/ (gcc) or
+# Libraries/lib/<PLATFORM>-llvm/, objects in its obj/
+ifeq ($(TOOLCHAIN),gcc)
+LIBDIR      ?= $(BUILDROOT)/Libraries/lib/$(PLATFORM)
+else
+LIBDIR      ?= $(BUILDROOT)/Libraries/lib/$(PLATFORM)-$(TOOLCHAIN)
+endif
+LIBBUILD     = $(LIBDIR)/obj
+OBJS = $(addprefix $(LIBBUILD)/,$(notdir $(C_SRC:.c=.o)))
+OBJS += $(addprefix $(LIBBUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
+OBJS += $(addprefix $(LIBBUILD)/,$(notdir $(S_SRC:.S=.o)))
 
 include $(BUILDROOT)/daisysp.mk
 DAISYSP_CPP_SRC = $(wildcard $(DAISYSP)/*/*.cpp)
-DAISYSP_OBJS = $(addprefix $(BUILD)/, $(notdir $(DAISYSP_CPP_SRC:.cpp=.o)))
+DAISYSP_OBJS = $(addprefix $(LIBBUILD)/, $(notdir $(DAISYSP_CPP_SRC:.cpp=.o)))
+
+OWLLIBS = $(LIBDIR)/libdaisysp.a $(LIBDIR)/libowlprg.a
 
 # Set up search path
 vpath %.S $(sort $(dir $(S_SRC)))
@@ -238,22 +248,25 @@ $(BUILD)/PatchProgram.o: $(SOURCE)/PatchProgram.cpp $(DEPS)
 	$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/PatchProgram.cpp -o $@
 	$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/PatchProgram.cpp > $(@:.o=.d)
 
-Libraries/libowlprg.a: $(OBJS)
+$(LIBDIR)/libowlprg.a: $(OBJS)
+	@mkdir -p $(@D)
 	$(AR) rcs $@ $^
 
-Libraries/libdaisysp.a: $(DAISYSP_OBJS)
+$(LIBDIR)/libdaisysp.a: $(DAISYSP_OBJS)
+	@mkdir -p $(@D)
 	@$(AR) rcs $@ $^
 
-$(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT)
-	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) Libraries/libdaisysp.a Libraries/libowlprg.a $(LDRUNTIME)
+# a patch links its platform's libraries, (re)building them first when they are missing or out of date
+$(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS)
+	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) $(OWLLIBS) $(LDRUNTIME)
 
-libs: Libraries/libowlprg.a Libraries/libdaisysp.a
+libs: $(OWLLIBS)
 
 as: $(BUILD)/$(TARGET).elf
 	@$(OBJDUMP) -S $< > $(BUILD)/$(TARGET).s
 
-map: $(PATCH_OBJS) $(LDSCRIPT)
-	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) Libraries/libdaisysp.a Libraries/libowlprg.a $(LDRUNTIME)
+map: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS)
+	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) $(OWLLIBS) $(LDRUNTIME)
 
 compile: $(BUILD)/$(TARGET).bin
 
@@ -290,6 +303,21 @@ $(BUILD)/%.o: %.cc
 $(BUILD)/%.o: %.s
 	$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
 
+# the libraries' objects
+$(LIBBUILD)/%.o: %.c | $(LIBBUILD)
+	$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
+	$(CC) -MM -MT"$@" $(CPPFLAGS) $(CFLAGS) $< > $(@:.o=.d)
+
+$(LIBBUILD)/%.o: %.cpp | $(LIBBUILD)
+	$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) $< -o $@
+	$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
+
+$(LIBBUILD)/%.o: %.S | $(LIBBUILD)
+	$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
+
+$(LIBBUILD):
+	@mkdir -p $@
+
 $(BUILD)/%.o: %.S
 	$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
 
@@ -312,4 +340,4 @@ $(BUILD)/%.map: $(BUILD)/%.elf
 	@$(OBJDUMP) -S $< > $@
 
 # pull in dependencies
--include $(OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(DAISYSP_OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)

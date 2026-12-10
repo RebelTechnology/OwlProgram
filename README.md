@@ -76,9 +76,8 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
 * make help: print target information
 * make docs: generate HTML documentation
 
-Before you compile a patch you must first call `make libs`. This will create archive files in the `Libraries` folder which will be reused each time you compile a patch.
-The archive files must be updated with `make libs` if you make any changes to the library source code (e.g. with a `git pull`), or to the compiler.
-If you don't have emscripten installed, then the second part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
+The library archives are built for each platform, in `Libraries/lib/<PLATFORM>/` (`<PLATFORM>-llvm` with `TOOLCHAIN=llvm`) (and `Libraries/lib/web/` for `make web`), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make PLATFORM=<platform> libs` builds them ahead. Switching `PLATFORM` needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
+If you don't have emscripten installed, then the web part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
 
 Make sure to do a `make clean` before compiling a new patch, or add `clean` to your make target (e.g. `make clean patch`), otherwise the previous patch name will be retained.
 

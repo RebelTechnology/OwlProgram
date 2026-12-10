@@ -38,3 +38,6 @@ Source/progname.s
 
 # project knowledge base — kept locally, not committed
 kb/
+
+# per-platform libraries (make libs)
+Libraries/lib/
