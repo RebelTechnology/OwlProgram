@@ -110,6 +110,14 @@ the CMSIS-DSP functions it uses on the device) and DaisySP. Each library is desc
 `Libraries/<name>.mk`, which lists its sources, include directories and preprocessor flags; `Libraries/libraries.mk`
 builds each into its own archive, `lib<name>.a`. To build a patch without DaisySP: `make LIBS=owl-dsp patch`.
 
+`Libraries/cyclone.mk` and `Libraries/else.mk` add the cyclone and ELSE externals to a pdlang patch, from checkouts of the
+pdlang-cyclone and pdlang-else repositories (`cyclone_DIR`, `else_DIR`):
+
+    make PDLANG=Foo PDLANGMODE=pdlang LIBS="owl-dsp daisysp else" else_DIR=<pdlang-else> patch
+
+pdlang.mk compiles the patch with the library's descriptors, builds the library with its repository's Makefile and
+pdlang's externals runtime with the pdlang checkout's `externals/build.sh`, and links both (device and native builds).
+
 On the device, OWL DSP's `LibSource/owlmath.c` takes the place of the C library's float functions `sinf`, `cosf`,
 `expf`, `exp2f`, `exp10f`, `powf`, `logf`, `log2f`, `log10f` and of `rand` / `srand`, with OWL's fast table-based
 versions, for every call from the patch and its libraries, with or without `-ffast-math`; `owlmath.h` lets them inline.

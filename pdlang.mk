@@ -64,6 +64,49 @@ ifneq ($(PDLANGCPU),)
 PDLANGFLAGS += -mcpu=$(PDLANGCPU)
 endif
 
+# pdlang externals libraries (Libraries/<name>.mk with <name>_EXT_PATH, e.g. LIBS="owl-dsp daisysp cyclone"): the patch
+# is compiled with their descriptors, and linked with each library, built by its own repository's Makefile, and with
+# pdlang's externals runtime, built by the pdlang checkout's externals/build.sh. The device's (arm) build serves every
+# platform: the Cortex-M4 code runs on the M7.
+PDLANG_SRC     ?= $(abspath $(PDLANG_INCLUDE)/..)
+PDLANG_EXTLIBNAMES = $(foreach l,$(LIBS),$(if $($(l)_EXT_PATH),$(l)))
+ifneq ($(PDLANG_EXTLIBNAMES),)
+PDLANGFLAGS += $(addprefix --ext-path=,$(foreach l,$(PDLANG_EXTLIBNAMES),$($(l)_EXT_PATH)))
+ifeq ($(PDLANGTARGET),thumbv7em-none-eabihf)
+PDLANG_EXTTARGET = arm
+else ifeq ($(PDLANGTARGET),)
+PDLANG_EXTTARGET = native
+else
+$(error pdlang externals libraries ($(PDLANG_EXTLIBNAMES)) are built for the device and native builds only)
+endif
+PDLANG_EXTDIR  ?= $(BUILDROOT)/Libraries/lib/pdlang-ext-$(PDLANG_EXTTARGET)
+# a library's shared helpers that call what the runtime does not define (a Pd array's) drop out at a link that removes
+# unused sections (the device's link does; a native one is told to)
+ifeq ($(PDLANG_EXTTARGET),native)
+ifeq ($(shell uname -s),Darwin)
+PDLANG_EXTLDFLAGS = -Wl,-dead_strip
+else
+PDLANG_EXTLDFLAGS = -Wl,--gc-sections
+endif
+endif
+PDLANG_EXTLIBS  = $(foreach l,$(PDLANG_EXTLIBNAMES),$(PDLANG_EXTDIR)/lib$(l).a) $(PDLANG_EXTDIR)/libpdlang_extrt.a
+
+define pdlang_extlib
+$$(PDLANG_EXTDIR)/lib$(1).a:
+	@mkdir -p $$(@D)
+	@$$(MAKE) -s -C $$($(1)_DIR) lib TARGET=$$(PDLANG_EXTTARGET) PDLANG=$$(PDLANG_SRC) O=$$(abspath $$(PDLANG_EXTDIR)/$(1)) > $$(PDLANG_EXTDIR)/$(1).log 2>&1 \
+	  || { tail -3 $$(PDLANG_EXTDIR)/$(1).log; exit 1; }
+	@cp $$(PDLANG_EXTDIR)/$(1)/lib/$$(PDLANG_EXTTARGET)/lib*.a $$@
+endef
+$(foreach l,$(PDLANG_EXTLIBNAMES),$(eval $(call pdlang_extlib,$(l))))
+
+$(PDLANG_EXTDIR)/libpdlang_extrt.a:
+	@mkdir -p $(@D)
+	@sh $(PDLANG_SRC)/externals/build.sh $(PDLANG_EXTTARGET) $(PDLANG_EXTDIR)/extrt --extrt-only > $(PDLANG_EXTDIR)/extrt.log 2>&1 \
+	  || { tail -3 $(PDLANG_EXTDIR)/extrt.log; exit 1; }
+	@cp $(PDLANG_EXTDIR)/extrt/libpdlang_extrt.a $@
+endif
+
 $(PDLANGOBJ): $(PATCHSOURCE)/$(PDLANGFILE) .FORCE
 	@mkdir -p $(dir $@)
 	@$(PDLANG_BIN) $(PDLANGFLAGS) $(PDLANGARGS) $< -o $@

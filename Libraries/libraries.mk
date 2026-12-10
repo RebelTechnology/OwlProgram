@@ -13,6 +13,9 @@
 #                    (arm), and compiled without link-time optimisation: a definition there takes the place of the C
 #                    library's
 #   <name>_WEB_WHOLE_ARCHIVE  yes: link the whole web archive (--whole-archive)
+# A pdlang externals library (cyclone.mk, else.mk) sets instead:
+#   <name>_DIR       a checkout of its repository, whose Makefile builds it (make lib TARGET=... PDLANG=... O=...)
+#   <name>_EXT_PATH  its descriptors, for pdlang's --ext-path (pdlang.mk builds and links it)
 # and nothing else: no rules, no changes to the caller's variables.
 
 LIBS ?= owl-dsp daisysp
@@ -24,8 +27,9 @@ CPPFLAGS += $(foreach l,$(LIBS),$(addprefix -I,$($(l)_INCLUDES)) $($(l)_DEFS))
 # every library's sources (native.mk compiles them with the patch)
 LIBS_SRC = $(foreach l,$(LIBS),$($(l)_SRC))
 
-# arm and web: one archive per library, and the objects linked as objects (<name>_LINK_SRC)
-LIBARCHIVES = $(foreach l,$(LIBS),$(LIBARCHIVEDIR)/lib$(l).a)
+# arm and web: one archive per library with sources, and the objects linked as objects (<name>_LINK_SRC)
+LIBS_WITH_SRC = $(foreach l,$(LIBS),$(if $($(l)_SRC),$(l)))
+LIBARCHIVES = $(foreach l,$(LIBS_WITH_SRC),$(LIBARCHIVEDIR)/lib$(l).a)
 LIBS_LINKOBJS = $(foreach l,$(LIBS),$($(l)_LINKOBJS))
 
 define library_rules
@@ -56,5 +60,5 @@ $$(LIBOBJDIR)/$(1)/%.o: $$(BUILDROOT)/%.S
 endef
 
 ifneq ($(LIBTARGET),native)
-$(foreach l,$(LIBS),$(eval $(call library_rules,$(l))))
+$(foreach l,$(LIBS_WITH_SRC),$(eval $(call library_rules,$(l))))
 endif

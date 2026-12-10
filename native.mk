@@ -107,8 +107,8 @@ vpath %.c $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 
 .PHONY: native run test
 
-native: $(TESTPATCHES)/PatchRun.cpp $(DEPS) $(OBJS)
-	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchRun.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/patch
+native: $(TESTPATCHES)/PatchRun.cpp $(DEPS) $(OBJS) $(PDLANG_EXTLIBS)
+	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchRun.cpp -I$(BUILD) $(OBJS) $(PDLANG_EXTLIBS) $(PDLANG_EXTLDFLAGS) -o $(TESTBUILD)/patch
 	echo Built $(PATCHNAME) native executable in $(TESTBUILD)/patch
 
 run: native
@@ -134,4 +134,6 @@ $(TESTBUILD)/%.o: %.cpp
 
 ifdef PDLANG
 include $(BUILDROOT)/pdlang.mk
+# a patch with pdlang externals links their libraries and the runtime
+native: $(PDLANG_EXTLIBS)
 endif

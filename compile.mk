@@ -243,7 +243,7 @@ include $(BUILDROOT)/Libraries/libraries.mk
 
 OWLLIBS = $(LIBARCHIVES) $(LIBDIR)/libowlprg.a
 # the libraries and the runtime call each other
-LINKLIBS = -Wl,--start-group $(OWLLIBS) -Wl,--end-group
+LINKLIBS = -Wl,--start-group $(OWLLIBS) $(PDLANG_EXTLIBS) -Wl,--end-group
 
 # Set up search path
 vpath %.S $(sort $(dir $(S_SRC)))
@@ -354,4 +354,6 @@ $(BUILD)/%.map: $(BUILD)/%.elf
 
 ifdef PDLANG
 include $(BUILDROOT)/pdlang.mk
+# a patch with pdlang externals links their libraries and the runtime
+$(BUILD)/$(TARGET).elf: $(PDLANG_EXTLIBS)
 endif
