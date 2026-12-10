@@ -1,8 +1,8 @@
 name: Publish Docker image
 
-# Publishes ghcr.io/<owner>/owlprogram, one image per OWL platform:
-#   :owl1 :owl2 :owl3 and :latest (= owl2) on every run,
-#   plus :vX.Y.Z-owlN and :vX.Y.Z (= owl2) when run for a version tag.
+# Publishes ghcr.io/<owner>/owlprogram: one image with the libraries of every OWL platform.
+# Tags: :latest, and :owl1 :owl2 :owl3 for the commands that used the per-platform images, on every run;
+# plus :vX.Y.Z and :vX.Y.Z-owl1 .. -owl3 when run for a version tag. All tags are the same image.
 
 on:
   push:
@@ -16,35 +16,20 @@ on:
   workflow_dispatch:
     inputs:
       platforms:
-        description: 'Space-separated OWL platforms to build (e.g. "OWL2 OWL3")'
+        description: 'Space-separated OWL platforms whose libraries the image holds'
         required: false
-        default: 'OWL2 OWL3'
+        default: 'OWL1 OWL2 OWL3'
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
-  platforms:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.list.outputs.matrix }}
-    steps:
-      - id: list
-        env:
-          PLATFORMS: ${{ inputs.platforms || 'OWL1 OWL2 OWL3' }}
-        run: echo "matrix=$(jq -nc --arg p "$PLATFORMS" '$p | split(" ") | map(select(. != ""))')" >> "$GITHUB_OUTPUT"
-
   build-and-push:
-    needs: platforms
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: ${{ fromJSON(needs.platforms.outputs.matrix) }}
 
     steps:
       - uses: actions/checkout@v7
@@ -61,32 +46,30 @@ jobs:
       - name: Compute tags
         id: meta
         run: |
-          P="${{ matrix.platform }}"
-          plc=$(echo "$P" | tr '[:upper:]' '[:lower:]')
           base="${{ env.REGISTRY }}/${IMAGE_NAME,,}"
-          tags="${base}:${plc}"
-          if [ "$P" = "OWL2" ]; then
-            tags="${tags},${base}:latest"
-          fi
+          tags="${base}:latest"
+          for p in owl1 owl2 owl3; do
+            tags="${tags},${base}:${p}"
+          done
           if [ "${{ github.ref_type }}" = "tag" ]; then
             v="${{ github.ref_name }}"
-            tags="${tags},${base}:${v}-${plc}"
-            if [ "$P" = "OWL2" ]; then
-              tags="${tags},${base}:${v}"
-            fi
+            tags="${tags},${base}:${v}"
+            for p in owl1 owl2 owl3; do
+              tags="${tags},${base}:${v}-${p}"
+            done
           fi
           echo "tags=${tags}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
 
-      - name: Build and push ${{ matrix.platform }} image
+      - name: Build and push the image
         uses: docker/build-push-action@v7
         with:
           context: .
           push: true
           platforms: linux/amd64
           build-args: |
-            PLATFORM=${{ matrix.platform }}
+            PLATFORMS=${{ inputs.platforms || 'OWL1 OWL2 OWL3' }}
           tags: ${{ steps.meta.outputs.tags }}
-          cache-from: type=gha,scope=${{ matrix.platform }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+          cache-from: type=gha,scope=owlprogram
+          cache-to: type=gha,mode=max,scope=owlprogram
