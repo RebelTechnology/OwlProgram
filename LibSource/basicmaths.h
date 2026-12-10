@@ -86,6 +86,12 @@ using std::clamp;
 
    float fast_fmodf(float x, float y);
 
+#if defined(ARM_CORTEX) && !defined(exp10f)
+   /* GNU extensions newlib declares only with _GNU_SOURCE */
+   float exp10f(float x);
+   double exp10(double x);
+#endif
+
 #ifdef ARM_CORTEX
 #define malloc(x) pvPortMalloc(x)
 #define calloc(x, y) pvPortCalloc(x, y)
@@ -99,48 +105,9 @@ void* pvPortRealloc(void *pv, size_t xWantedSize);
 }
 #endif
 
-#ifdef ARM_CORTEX
-#define sin(x) arm_sin_f32(x)
-#define sinf(x) arm_sin_f32(x)
-#define cos(x) arm_cos_f32(x)
-#define cosf(x) arm_cos_f32(x)
-#define sqrt(x) sqrtf(x)
-/* #define sqrtf(x) arm_sqrtf(x) */
-#define rand() arm_rand32()
-
-#ifdef __FAST_MATH__ /* set by gcc option -ffast-math */
-
-// fast lookup-based exponentials
-#define pow(x, y) fast_powf(x, y)
-#define powf(x, y) fast_powf(x, y)
-#define exp(x) fast_expf(x)
-#define expf(x) fast_expf(x)
-#define exp2(x) fast_exp2f(x)
-#define exp2f(x) fast_exp2f(x)
-#define exp10(x) fast_exp10f(x)
-#define exp10f(x) fast_exp10f(x)
-
-// fast lookup-based logarithmics
-#ifdef log2
-#undef log2 /* defined in math.h */
-#endif
-#define log(x) fast_logf(x)
-#define logf(x) fast_logf(x)
-#define log2(x) fast_log2f(x)
-#define log2f(x) fast_log2f(x)
-#define log10(x) fast_log10f(x)
-#define log10f(x) fast_log10f(x)
-
-#else /* __FAST_MATH__ */
-
-#define exp10(x) powf(10, x)
-#define exp10f(x) powf(10, x)
-
-#endif /* __FAST_MATH__ */
-
-#undef RAND_MAX
-#define RAND_MAX UINT32_MAX
-#endif //ARM_CORTEX
+/* On Cortex-M, the C library's sin, cos, exp, exp2, exp10, pow, log, log2, log10 (float and double), sqrt (double)
+ * and rand / srand are OWL's fast versions: fastmath.c defines them, linked ahead of the C library (openware-dsp.mk,
+ * FASTMATH=yes, the default). */
 
 #if defined(__APPLE__) && !defined(exp10f)
 /* macOS libm only provides exp10 and exp10f as __exp10 and __exp10f */

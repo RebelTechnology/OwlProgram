@@ -95,6 +95,11 @@ A patch is built with the libraries listed in `LIBS`, by default `openware-dsp d
 the CMSIS-DSP functions it uses on the device) and DaisySP. Each library is described by one makefile,
 `Libraries/<name>.mk`, which lists its sources, include directories and preprocessor flags; `Libraries/libraries.mk`
 builds each into its own archive, `lib<name>.a`. To build a patch without DaisySP: `make LIBS=openware-dsp patch`.
+
+On the device, OpenWare DSP's `LibSource/fastmath.c` takes the place of the C library's `sin`, `cos`, `exp`, `exp2`,
+`exp10`, `pow`, `log`, `log2`, `log10` (float and double), `sqrt` (double) and `rand` / `srand`, with OWL's fast
+table-based versions, for every call from the patch and its libraries, with or without `-ffast-math`.
+`make FASTMATH=no` uses the C library's own.
 If you don't have emscripten installed, then the web part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
 
 Make sure to do a `make clean` before compiling a new patch, or add `clean` to your make target (e.g. `make clean patch`), otherwise the previous patch name will be retained.

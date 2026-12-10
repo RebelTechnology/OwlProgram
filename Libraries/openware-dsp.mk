@@ -105,6 +105,14 @@ openware-dsp_SRC += $(BUILDROOT)/Libraries/CMSIS/DSP/Source/BasicMathFunctions/a
 openware-dsp_SRC += $(BUILDROOT)/Libraries/CMSIS/DSP/Source/MatrixFunctions/arm_mat_init_f32.c
 openware-dsp_SRC += $(BUILDROOT)/Libraries/CMSIS/DSP/Source/MatrixFunctions/arm_mat_add_f32.c
 openware-dsp_SRC += $(BUILDROOT)/Libraries/CMSIS/DSP/Source/MatrixFunctions/arm_mat_mult_f32.c
+# OWL's fast maths in place of the C library's: LibSource/fastmath.c defines sinf, expf, ..., linked ahead of the C
+# library, so every call to them resolves there. FASTMATH=no keeps the C library's.
+FASTMATH ?= yes
+ifeq ($(FASTMATH),yes)
+openware-dsp_LINK_SRC = $(BUILDROOT)/LibSource/fastmath.c
+else
+openware-dsp_SRC := $(filter-out %/fastmath.c,$(openware-dsp_SRC))
+endif
 else
 # the FFT of the native and web builds
 openware-dsp_SRC += $(BUILDROOT)/Libraries/KissFFT/kiss_fft.c
