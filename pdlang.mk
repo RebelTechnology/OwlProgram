@@ -80,6 +80,8 @@ else
 $(error pdlang externals libraries ($(PDLANG_EXTLIBNAMES)) are built for the device and native builds only)
 endif
 PDLANG_EXTDIR  ?= $(BUILDROOT)/Libraries/lib/pdlang-ext-$(PDLANG_EXTTARGET)
+# PDLANG_EXTRTFLAGS: the runtime's pool sizes, e.g. "-DEXTRT_HEAP_BYTES=4096 -DEXTRT_OBJ_BYTES=2048" (build.sh
+# --extrt-flags; set PDLANG_EXTDIR too, to keep that runtime apart)
 # a library's shared helpers that call what the runtime does not define (a Pd array's) drop out at a link that removes
 # unused sections (the device's link does; a native one is told to)
 ifeq ($(PDLANG_EXTTARGET),native)
@@ -102,7 +104,7 @@ $(foreach l,$(PDLANG_EXTLIBNAMES),$(eval $(call pdlang_extlib,$(l))))
 
 $(PDLANG_EXTDIR)/libpdlang_extrt.a:
 	@mkdir -p $(@D)
-	@sh $(PDLANG_SRC)/externals/build.sh $(PDLANG_EXTTARGET) $(PDLANG_EXTDIR)/extrt --extrt-only > $(PDLANG_EXTDIR)/extrt.log 2>&1 \
+	@sh $(PDLANG_SRC)/externals/build.sh $(PDLANG_EXTTARGET) $(PDLANG_EXTDIR)/extrt --extrt-only $(if $(PDLANG_EXTRTFLAGS),--extrt-flags "$(PDLANG_EXTRTFLAGS)") > $(PDLANG_EXTDIR)/extrt.log 2>&1 \
 	  || { tail -3 $(PDLANG_EXTDIR)/extrt.log; exit 1; }
 	@cp $(PDLANG_EXTDIR)/extrt/libpdlang_extrt.a $@
 endif
