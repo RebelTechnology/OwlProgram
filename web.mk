@@ -154,3 +154,6 @@ $(WEBDIR)/%.o: %.cpp
 web: $(WEBDIR)/$(TARGET).js ;
 
 minify: $(WEBDIR)/$(TARGET).min.js ;
+
+# pull in the libraries' dependencies
+-include $(EMCC_OBJS:.o=.d) $(EMDAISYSP_OBJS:.o=.d)

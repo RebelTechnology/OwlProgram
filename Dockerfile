@@ -95,6 +95,8 @@ COPY . /owl
 RUN ln -sf /usr/local/bin/soul /owl/Tools/soul \
  && ln -sf /usr/local/bin/FirmwareSender /owl/Tools/FirmwareSender
 
+# the default for make in the container: the platform the image's libraries are built for
+ENV PLATFORM=${PLATFORM}
 RUN make PLATFORM=${PLATFORM} libs
 
 RUN echo "=== toolchain versions (PLATFORM=${PLATFORM}) ===" \
