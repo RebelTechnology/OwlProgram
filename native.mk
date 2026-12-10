@@ -18,11 +18,10 @@ DSPINC       = $(BUILDROOT)/Libraries/CMSIS/DSP/Include
 DSPLIB       = $(BUILDROOT)/Libraries/CMSIS/DSP/Source
 CPPFLAGS    += -I$(SOURCE)
 CPPFLAGS    += -I$(PATCHSOURCE)
-CPPFLAGS    += -I$(LIBSOURCE)
 CPPFLAGS    += -I$(BUILDSOURCE)
 CPPFLAGS    += -I$(TESTPATCHES)
 CPPFLAGS    += -I$(DSPINC)
-CPPFLAGS    += -ILibraries -ILibraries/KissFFT
+CPPFLAGS    += -ILibraries
 # DaisySP headers use bare size_t, which newer clang no longer provides transitively
 CPPFLAGS    += -include stddef.h
 CPPFLAGS    += -D__PROGRAM_START=1 # prevent compilation of __cmsis_start function
@@ -31,7 +30,9 @@ CXXFLAGS     = -std=gnu++17
 LDLIBS       = -lm
 LDFLAGS      = -Wl,--gc-sections
 
-include $(BUILDROOT)/daisysp.mk
+# the libraries (LIBS, Libraries/<name>.mk): native builds compile their sources with the patch
+LIBTARGET    = native
+include $(BUILDROOT)/Libraries/libraries.mk
 
 # Tools
 CC=$(TOOLROOT)gcc
@@ -69,19 +70,18 @@ RUN_BLOCKS  ?= 1
 CPPFLAGS    += -DRUN_BLOCKS=$(RUN_BLOCKS)
 
 # Uncomment lines below to build in 32-bit mode
-# include $(BUILDROOT)/libs.mk
 # CPPFLAGS += -ILibraries/CMSIS/Include
 # CPPFLAGS += -DARM_MATH_CM0
 # CPPFLAGS += -fno-builtin -ffreestanding -m32
 # C_SRC += $(DSPLIB)/TransformFunctions/arm_bitreversal.c
 
-include $(BUILDROOT)/sources.mk
-C_SRC   += Libraries/KissFFT/kiss_fft.c
+C_SRC   += Source/font.c
+C_SRC   += $(filter %.c,$(LIBS_SRC))
+CPP_SRC += $(filter %.cpp,$(LIBS_SRC))
 C_SRC   += $(wildcard $(BUILDSOURCE)/*.c)
 CPP_SRC += $(wildcard $(BUILDSOURCE)/*.cpp)
 C_SRC   += $(wildcard $(PATCHSOURCE)/*.c)
 CPP_SRC += $(wildcard $(PATCHSOURCE)/*.cpp)
-CPP_SRC += $(wildcard $(DAISYSP)/*/*.cpp)
 ifdef MAXIMILIAN
 CPP_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(CPP_SRC))
 endif

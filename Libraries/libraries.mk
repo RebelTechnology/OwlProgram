@@ -1,0 +1,52 @@
+# The libraries a patch is built with: LIBS, one Libraries/<name>.mk each. Included by compile.mk, web.mk and
+# native.mk, which set first:
+#   LIBTARGET      arm, web or native
+#   CC, CXX, AR, CPPFLAGS, CFLAGS, CXXFLAGS   the compilers and flags of the target, used for the libraries too
+#   LIBARCHIVEDIR  where the archives go (arm and web): lib<name>.a
+#   LIBOBJDIR      where their objects go, in <name>/<source path>.o
+#
+# A Libraries/<name>.mk sets, for the LIBTARGET being built:
+#   <name>_SRC       its C, C++ and assembler (.S) sources, paths from $(BUILDROOT)
+#   <name>_INCLUDES  include directories, for the library and for the patches that use it
+#   <name>_DEFS      preprocessor flags, for the library and for the patches that use it
+#   <name>_WEB_WHOLE_ARCHIVE  yes: link the whole web archive (--whole-archive)
+# and nothing else: no rules, no changes to the caller's variables.
+
+LIBS ?= openware-dsp daisysp
+
+include $(foreach l,$(LIBS),$(BUILDROOT)/Libraries/$(l).mk)
+
+CPPFLAGS += $(foreach l,$(LIBS),$(addprefix -I,$($(l)_INCLUDES)) $($(l)_DEFS))
+
+# every library's sources (native.mk compiles them with the patch)
+LIBS_SRC = $(foreach l,$(LIBS),$($(l)_SRC))
+
+# arm and web: one archive per library
+LIBARCHIVES = $(foreach l,$(LIBS),$(LIBARCHIVEDIR)/lib$(l).a)
+
+define library_rules
+$(1)_OBJS := $$(addprefix $$(LIBOBJDIR)/$(1)/,$$(addsuffix .o,$$(basename $$(patsubst $$(BUILDROOT)/%,%,$$($(1)_SRC)))))
+
+$$(LIBARCHIVEDIR)/lib$(1).a: $$($(1)_OBJS)
+	@mkdir -p $$(@D)
+	@rm -f $$@
+	$$(AR) rcs $$@ $$^
+
+$$(LIBOBJDIR)/$(1)/%.o: $$(BUILDROOT)/%.cpp
+	@mkdir -p $$(@D)
+	$$(CXX) -c $$(CPPFLAGS) $$(CXXFLAGS) -MMD -MP $$< -o $$@
+
+$$(LIBOBJDIR)/$(1)/%.o: $$(BUILDROOT)/%.c
+	@mkdir -p $$(@D)
+	$$(CC) -c $$(CPPFLAGS) $$(CFLAGS) -MMD -MP $$< -o $$@
+
+$$(LIBOBJDIR)/$(1)/%.o: $$(BUILDROOT)/%.S
+	@mkdir -p $$(@D)
+	$$(CC) -c $$(CPPFLAGS) $$(CFLAGS) $$< -o $$@
+
+-include $$($(1)_OBJS:.o=.d)
+endef
+
+ifneq ($(LIBTARGET),native)
+$(foreach l,$(LIBS),$(eval $(call library_rules,$(l))))
+endif

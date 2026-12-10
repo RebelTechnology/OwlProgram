@@ -90,6 +90,11 @@ the image.
 * make docs: generate HTML documentation
 
 The library archives are built for each platform, in `Libraries/lib/<PLATFORM>/` (`<PLATFORM>-llvm` with `TOOLCHAIN=llvm`) (and `Libraries/lib/web/` for `make web`), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make PLATFORM=<platform> libs` builds them ahead. Switching `PLATFORM` needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
+
+A patch is built with the libraries listed in `LIBS`, by default `openware-dsp daisysp`: OpenWare DSP (`LibSource`, and
+the CMSIS-DSP functions it uses on the device) and DaisySP. Each library is described by one makefile,
+`Libraries/<name>.mk`, which lists its sources, include directories and preprocessor flags; `Libraries/libraries.mk`
+builds each into its own archive, `lib<name>.a`. To build a patch without DaisySP: `make LIBS=openware-dsp patch`.
 If you don't have emscripten installed, then the web part of `make libs` will fail. You will still be able to compile normal patches, but compiling to Javascript with `make web` will fail.
 
 Make sure to do a `make clean` before compiling a new patch, or add `clean` to your make target (e.g. `make clean patch`), otherwise the previous patch name will be retained.

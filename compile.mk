@@ -108,18 +108,16 @@ ARCH_FLAGS += -mthumb
 ifeq ($(TOOLCHAIN),gcc)
 ARCH_FLAGS += -fsingle-precision-constant
 endif
-DEF_FLAGS +=  -DDSY_CORE_DSP -DDSY_CUSTOM_DSP -DARM_MATH_LOOPUNROLL
 DEF_FLAGS += "-DPATCHNAME=\"$(PATCHNAME)\""
 # DEF_FLAGS = -DSTM32F745xx -DARM_MATH_CM7 -D__FPU_PRESENT=1 -D__FPU_USED=1U
 INC_FLAGS = -I$(BUILDROOT)/Libraries -I$(PERIPH_FILE)/inc -I$(SOURCE)
-INC_FLAGS += -I$(CMSIS)/Include -I$(CMSIS)/Core/Include -I$(CMSIS)/DSP/Include -I$(CMSIS)/DSP/PrivateInclude
+INC_FLAGS += -I$(CMSIS)/Include -I$(CMSIS)/Core/Include
 CPPFLAGS += $(ARCH_FLAGS) $(INC_FLAGS) $(DEF_FLAGS)
 CPPFLAGS += -D__PROGRAM_START=1 # prevent compilation of __cmsis_start function
 CFLAGS   += -std=gnu11
 CXXFLAGS += -std=gnu++17
 LDFLAGS  += -T$(LDSCRIPT) $(ARCH_FLAGS)
 CPPFLAGS += -I$(PATCHSOURCE)
-CPPFLAGS += -I$(LIBSOURCE)
 CPPFLAGS += -I$(BUILDSOURCE)
 CPPFLAGS += -I$(TESTPATCHES)
 CPPFLAGS += -DARM_CORTEX
@@ -202,10 +200,8 @@ PATCH_OBJS += $(addprefix $(BUILD)/, $(notdir $(PATCH_S_SRC:.s=.o)))
 PATCH_OBJS += $(addprefix $(BUILD)/, $(notdir $(PATCH_C_SRC:.c=.o)))
 PATCH_OBJS += $(addprefix $(BUILD)/, $(notdir $(PATCH_CPP_SRC:.cpp=.o)))
 
-# include common make files
-include $(BUILDROOT)/libs.mk
-include $(BUILDROOT)/sources.mk
-
+# OwlProgram's runtime, libowlprg.a: the patch's entry, memory, messages and the OWL interfaces
+C_SRC   += $(SOURCE)/font.c
 C_SRC   += $(SOURCE)/heap_5.c
 CPP_SRC += $(SOURCE)/Patch.cpp
 CPP_SRC += $(SOURCE)/PatchProcessor.cpp
@@ -226,17 +222,21 @@ OBJS = $(addprefix $(LIBBUILD)/,$(notdir $(C_SRC:.c=.o)))
 OBJS += $(addprefix $(LIBBUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
 OBJS += $(addprefix $(LIBBUILD)/,$(notdir $(S_SRC:.S=.o)))
 
-include $(BUILDROOT)/daisysp.mk
-DAISYSP_CPP_SRC = $(wildcard $(DAISYSP)/*/*.cpp)
-DAISYSP_OBJS = $(addprefix $(LIBBUILD)/, $(notdir $(DAISYSP_CPP_SRC:.cpp=.o)))
+# the libraries (LIBS, Libraries/<name>.mk), each its own archive beside libowlprg.a
+LIBTARGET     = arm
+LIBARCHIVEDIR = $(LIBDIR)
+LIBOBJDIR     = $(LIBBUILD)
+include $(BUILDROOT)/Libraries/libraries.mk
 
-OWLLIBS = $(LIBDIR)/libdaisysp.a $(LIBDIR)/libowlprg.a
+OWLLIBS = $(LIBARCHIVES) $(LIBDIR)/libowlprg.a
+# the libraries and the runtime call each other
+LINKLIBS = -Wl,--start-group $(OWLLIBS) -Wl,--end-group
 
 # Set up search path
 vpath %.S $(sort $(dir $(S_SRC)))
 vpath %.s $(sort $(dir $(S_SRC) $(PATCH_S_SRC)))
 vpath %.c $(sort $(dir $(C_SRC) $(PATCH_C_SRC)))
-vpath %.cpp $(sort $(dir $(CPP_SRC) $(PATCH_CPP_SRC) $(DAISYSP_CPP_SRC)))
+vpath %.cpp $(sort $(dir $(CPP_SRC) $(PATCH_CPP_SRC)))
 
 .PHONY: libs as map compile size
 
@@ -250,15 +250,12 @@ $(BUILD)/PatchProgram.o: $(SOURCE)/PatchProgram.cpp $(DEPS)
 
 $(LIBDIR)/libowlprg.a: $(OBJS)
 	@mkdir -p $(@D)
+	@rm -f $@
 	$(AR) rcs $@ $^
-
-$(LIBDIR)/libdaisysp.a: $(DAISYSP_OBJS)
-	@mkdir -p $(@D)
-	@$(AR) rcs $@ $^
 
 # a patch links its platform's libraries, (re)building them first when they are missing or out of date
 $(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS)
-	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) $(OWLLIBS) $(LDRUNTIME)
+	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LDLIBS) $(LINKLIBS) $(LDRUNTIME)
 
 libs: $(OWLLIBS)
 
@@ -266,7 +263,7 @@ as: $(BUILD)/$(TARGET).elf
 	@$(OBJDUMP) -S $< > $(BUILD)/$(TARGET).s
 
 map: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS)
-	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) $(OWLLIBS) $(LDRUNTIME)
+	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LDLIBS) $(LINKLIBS) $(LDRUNTIME)
 
 compile: $(BUILD)/$(TARGET).bin
 
@@ -277,7 +274,7 @@ size:
 
 # the patch: PatchProgram.cpp includes the patch class, plus the patch's own C++ sources
 LINT_PATCH_SRC = $(SOURCE)/PatchProgram.cpp $(wildcard $(PATCHSOURCE)/*.cpp)
-LINT_LIB_SRC   = $(filter $(LIBSOURCE)/% $(SOURCE)/%,$(CPP_SRC))
+LINT_LIB_SRC   = $(filter %.cpp,$(openware-dsp_SRC)) $(filter $(SOURCE)/%,$(CPP_SRC))
 
 lint lint-libs: LINT_SRC = $(if $(filter lint-libs,$@),$(LINT_LIB_SRC),$(LINT_PATCH_SRC))
 lint lint-libs:
@@ -340,4 +337,4 @@ $(BUILD)/%.map: $(BUILD)/%.elf
 	@$(OBJDUMP) -S $< > $@
 
 # pull in dependencies
--include $(OBJS:.o=.d) $(DAISYSP_OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
