@@ -109,6 +109,28 @@ void* pvPortRealloc(void *pv, size_t xWantedSize);
  * and rand / srand are OWL's fast versions: fastmath.c defines them, linked ahead of the C library (openware-dsp.mk,
  * FASTMATH=yes, the default). */
 
+#if defined(ARM_CORTEX) && !defined(FASTMATH_IMPLEMENTATION) && !defined(OWL_EXACT_MATH)
+/* Inline definitions of the float functions fastmath.c defines, so that a call compiled with this header inlines
+ * (GNU inline semantics: no out-of-line copy is emitted here; a call that is not inlined goes to fastmath.c's). */
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define FASTMATH_INLINE extern inline __attribute__((gnu_inline, always_inline))
+FASTMATH_INLINE float sinf(float x){ return arm_sin_f32(x); }
+FASTMATH_INLINE float cosf(float x){ return arm_cos_f32(x); }
+FASTMATH_INLINE float expf(float x){ return fast_expf(x); }
+FASTMATH_INLINE float exp2f(float x){ return fast_exp2f(x); }
+FASTMATH_INLINE float exp10f(float x){ return fast_exp10f(x); }
+FASTMATH_INLINE float powf(float x, float y){ return fast_powf(x, y); }
+FASTMATH_INLINE float logf(float x){ return fast_logf(x); }
+FASTMATH_INLINE float log2f(float x){ return fast_log2f(x); }
+FASTMATH_INLINE float log10f(float x){ return fast_log10f(x); }
+FASTMATH_INLINE int rand(void){ return (int)(arm_rand32() >> 1); }
+#ifdef __cplusplus
+}
+#endif
+#endif
+
 #if defined(__APPLE__) && !defined(exp10f)
 /* macOS libm only provides exp10 and exp10f as __exp10 and __exp10f */
 #define exp10(x) __exp10(x)

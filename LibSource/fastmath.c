@@ -2,9 +2,10 @@
  *
  * This file defines the C library's sinf, expf, pow, ... itself. openware-dsp.mk links its object ahead of the C
  * library when FASTMATH=yes (the default), so every call to them, from the patch and from every library, resolves
- * here, and no header has to define macros over the C library's names. It is compiled with -fno-builtin and without
- * link-time optimisation (which would drop a definition only the C library's own objects call, such as newlib's j1f's
- * cosf); --gc-sections still drops the functions a patch does not call. This does not
+ * here, and no header has to define macros over the C library's names. It is compiled with -fno-builtin, and with
+ * link-time optimisation, so its functions inline into their callers. Link-time optimisation would drop a definition
+ * only the C library's own objects call (newlib's j1f calls cosf), so the link marks each one as used (ld -u,
+ * openware-dsp.mk). This does not
  * depend on -ffast-math: the substitution is the same with or without it. FASTMATH=no links the C library's own.
  *
  * sin, cos: CMSIS-DSP's table-based arm_sin_f32 / arm_cos_f32. exp, exp2, exp10, pow, log, log2, log10: the
@@ -12,6 +13,7 @@
  * square root. rand / srand: arm_rand32 / arm_srand32, in rand's range (0 .. RAND_MAX). The double-precision functions
  * compute in single precision: the Cortex-M4's FPU has no double precision. */
 #ifdef ARM_CORTEX
+#define FASTMATH_IMPLEMENTATION
 #include <stdlib.h>
 #include "basicmaths.h"
 #include "arm_math.h"
