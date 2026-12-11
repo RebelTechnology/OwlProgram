@@ -65,9 +65,11 @@ PDLANGFLAGS += -mcpu=$(PDLANGCPU)
 endif
 
 # pdlang externals libraries (Libraries/<name>.mk with <name>_EXT_PATH, e.g. LIBS="owl-dsp daisysp cyclone"): the patch
-# is compiled with their descriptors, and linked with each library, built by its own repository's Makefile, and with
-# pdlang's externals runtime, built by the pdlang checkout's externals/build.sh. The device's (arm) build serves every
-# platform: the Cortex-M4 code runs on the M7.
+# is compiled with their descriptors, and linked with each library, built by its own repository's Makefile. The device's
+# (arm) build serves every platform: the Cortex-M4 code runs on the M7.
+# pdlang's externals runtime: the device's object carries it (-fextrt=embed, which needs a pdlang built with clang and
+# the Arm GNU toolchain's headers); a native object imports it (-fextrt=external: a macOS object cannot carry it), and the
+# native link adds libpdlang_extrt.a, built by the pdlang checkout's externals/build.sh. PDLANG_EXTRT overrides either.
 PDLANG_SRC     ?= $(abspath $(PDLANG_INCLUDE)/..)
 PDLANG_EXTLIBNAMES = $(foreach l,$(LIBS),$(if $($(l)_EXT_PATH),$(l)))
 ifneq ($(PDLANG_EXTLIBNAMES),)
@@ -80,8 +82,14 @@ else
 $(error pdlang externals libraries ($(PDLANG_EXTLIBNAMES)) are built for the device and native builds only)
 endif
 PDLANG_EXTDIR  ?= $(BUILDROOT)/Libraries/lib/pdlang-ext-$(PDLANG_EXTTARGET)
-# PDLANG_EXTRTFLAGS: the runtime's pool sizes, e.g. "-DEXTRT_HEAP_BYTES=4096 -DEXTRT_OBJ_BYTES=2048" (build.sh
-# --extrt-flags; set PDLANG_EXTDIR too, to keep that runtime apart)
+ifeq ($(PDLANG_EXTTARGET),arm)
+PDLANG_EXTRT   ?= embed
+else
+PDLANG_EXTRT   ?= external
+endif
+PDLANGFLAGS += -fextrt=$(PDLANG_EXTRT)
+# PDLANG_EXTRTFLAGS: C flags for libpdlang_extrt.a (build.sh --extrt-flags; set PDLANG_EXTDIR too, to keep that
+# runtime apart)
 # a library's shared helpers that call what the runtime does not define (a Pd array's) drop out at a link that removes
 # unused sections (the device's link does; a native one is told to)
 ifeq ($(PDLANG_EXTTARGET),native)
@@ -91,7 +99,10 @@ else
 PDLANG_EXTLDFLAGS = -Wl,--gc-sections
 endif
 endif
-PDLANG_EXTLIBS  = $(foreach l,$(PDLANG_EXTLIBNAMES),$(PDLANG_EXTDIR)/lib$(l).a) $(PDLANG_EXTDIR)/libpdlang_extrt.a
+PDLANG_EXTLIBS  = $(foreach l,$(PDLANG_EXTLIBNAMES),$(PDLANG_EXTDIR)/lib$(l).a)
+ifeq ($(PDLANG_EXTRT),external)
+PDLANG_EXTLIBS += $(PDLANG_EXTDIR)/libpdlang_extrt.a
+endif
 
 define pdlang_extlib
 $$(PDLANG_EXTDIR)/lib$(1).a:
