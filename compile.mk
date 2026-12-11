@@ -284,6 +284,37 @@ endif
 	@for f in $(LINT_SRC); do $(ANALYZE) $$f 2>&1 | grep -v "warnings\? generated" || true; done
 	@$(TIDY) $(LINT_SRC) -- --driver-mode=g++ $(LINT_FLAGS) 2>&1 | grep -v "warnings\? generated\|^Suppressed\|^Use -header-filter\|^Use -system-headers" || true
 
+# make cppcheck / cppcheck-libs: cppcheck (optional, https://cppcheck.sourceforge.io) with the build's defines and include
+# paths. Its checks complement clang-tidy's: out-of-bounds indexes from loop conditions, uninitialised reads, missing
+# returns. CPPCHECK_SUPPRESS: checks left out by default, as noise on this code base (members set outside constructors,
+# bit casts in the fast maths, the Rule of Three, shadowed base methods). CPPCHECK_ARGS: more options, e.g.
+# --enable=style or --error-exitcode=1.
+CPPCHECK          ?= cppcheck
+CPPCHECK_SUPPRESS ?= missingIncludeSystem missingInclude uninitMemberVar duplInheritedMember noCopyConstructor \
+                     noOperatorEq dangerousTypeCast invalidPointerCast
+CPPCHECK_FLAGS     = -q --std=c++17 --enable=warning,performance,portability --inline-suppr -j 8 \
+                     --platform=arm32-wchar_t4 -D__GNUC__=14 -D__arm__ $(filter-out %/CMSIS/Core/Include,$(filter -D% -I%,$(CPPFLAGS))) -I$(BUILD) \
+                     $(addprefix --suppress=,$(CPPCHECK_SUPPRESS)) --suppress='*:*Libraries/*' \
+                     --template='{file}:{line}: {severity}: {message} [{id}]' $(CPPCHECK_ARGS)
+# cppcheck predefines no compiler: CMSIS stops at #error without __GNUC__, and its core headers (CMSIS/Core/Include,
+# the device's registers and intrinsics) at others: a configuration that meets an #error is dropped, with no findings
+# the patch (through PatchProgram.cpp, which includes the patch class) and its own sources; the libraries' findings are
+# cppcheck-libs'
+CPPCHECK_PATCH_SRC = $(SOURCE)/PatchProgram.cpp $(wildcard $(PATCHSOURCE)/*.cpp $(PATCHSOURCE)/*.c)
+CPPCHECK_LIB_SRC   = $(LIBSOURCE) $(SOURCE)
+
+CPPCHECK_FOUND     = command -v $(CPPCHECK) > /dev/null || { echo "cppcheck not found (e.g. brew install cppcheck, apt install cppcheck)"; exit 1; }
+# the start-up code's pointer arithmetic on linker symbols is meant
+CPPCHECK_LIB_SUPPRESS = --suppress='subtractPointers:*Source/main.cpp' --suppress='comparePointers:*Source/sbrk.c' \
+                        --suppress='preprocessorErrorDirective:*Source/ShortBuffer.hpp'
+
+cppcheck:
+	@$(CPPCHECK_FOUND)
+	@$(CPPCHECK) $(CPPCHECK_FLAGS) --language=c++ --suppress='*:*LibSource/*' --suppress='*:*/Source/*' --suppress='*:Source/*' $(CPPCHECK_PATCH_SRC)
+cppcheck-libs:
+	@$(CPPCHECK_FOUND)
+	@$(CPPCHECK) $(CPPCHECK_FLAGS) $(CPPCHECK_LIB_SUPPRESS) $(CPPCHECK_LIB_SRC)
+
 # compile and generate dependency info
 $(BUILD)/%.o: %.c
 	$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@

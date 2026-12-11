@@ -84,6 +84,8 @@ the image.
 * make sanitize-tests: run all unit tests with sanitizers
 * make lint: static analysis of your patch with the clang analyzer and clang-tidy
 * make lint-libs: static analysis of the patch libraries
+* make cppcheck: static analysis of your patch with [cppcheck](https://cppcheck.sourceforge.io) (optional)
+* make cppcheck-libs: the same for the patch libraries
 * make map: build map file (Build/patch.map)
 * make as: build assembly file (Build/patch.s)
 * make help: print target information
@@ -109,6 +111,8 @@ Make sure to do a `make clean` before compiling a new patch, or add `clean` to y
 ## Analysis
 
 `make lint` and `make sanitize` need LLVM (see [Building with LLVM](#building-with-llvm)). `make lint` compiles with the clang build flags, so it sees the code as it is built for the device; set `LINT_CHECKS` to choose the clang-tidy checks. `make sanitize` builds a native binary with clang and runs 1000 blocks of a 220 Hz sine through the patch (`RUN_BLOCKS=n` to change, `INPUT=file.wav` for 16-bit stereo input instead); it stops at the first error. `LEAKS=0` turns leak detection off.
+
+`make cppcheck` needs cppcheck (`brew install cppcheck`, `apt install cppcheck`). It analyses the patch with the build's defines and include paths, and complements `make lint`: it finds out-of-bounds indexes, reads of uninitialised variables and missing returns that clang-tidy's checks leave. `CPPCHECK_ARGS` adds options (`--enable=style`; `--error-exitcode=1` to fail a CI job on a finding), and `CPPCHECK_SUPPRESS` lists the checks left out as noise on this code base.
 
 ## Make options
 * PATCHSOURCE: patch source directory, default `PatchSource`

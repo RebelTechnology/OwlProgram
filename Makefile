@@ -89,7 +89,7 @@ DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/star
 
 all: libs patch web
 
-.PHONY: .FORCE patch libs faust gen heavy soul maximilian web minify map as native test run sanitize sanitize-tests lint lint-libs check tables resource size clean realclean sysex load store docs tests help
+.PHONY: .FORCE patch libs faust gen heavy soul maximilian web minify map as native test run sanitize sanitize-tests lint lint-libs cppcheck cppcheck-libs check tables resource size clean realclean sysex load store docs tests help
 
 .FORCE:
 	@mkdir -p $(BUILD)/Source
@@ -207,6 +207,12 @@ lint: $(DEPS) ## static analysis of the patch (clang analyzer, clang-tidy)
 
 lint-libs: $(DEPS) ## static analysis of the patch libraries
 	@$(MAKE) -s -f compile.mk TOOLCHAIN=llvm lint-libs
+
+cppcheck: $(DEPS) ## static analysis of the patch with cppcheck (optional)
+	@$(MAKE) -s -f compile.mk cppcheck
+
+cppcheck-libs: $(DEPS) ## static analysis of the patch libraries with cppcheck (optional)
+	@$(MAKE) -s -f compile.mk cppcheck-libs
 
 grind: $(DEPS) ## run valgrind on patch natively
 	@$(MAKE) -s -f native.mk grind

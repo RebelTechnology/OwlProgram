@@ -180,7 +180,7 @@ ComplexFloatArray ComplexFloatArray::subArray(int offset, size_t length){
 }
 
 float ComplexFloatArray::getMaxMagnitudeValue(){ //this is probably slower than getMagnitudeSquaredValues() and getMaxValue() on it
-  float maxMag=-1;
+  float maxMag=0; // and 0 for an empty array
   for(size_t n=0; n<size; n++){
     float mag=this->mag2(n);
     if(mag>maxMag){
