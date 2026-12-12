@@ -65,8 +65,12 @@ PDLANGFLAGS += -mcpu=$(PDLANGCPU)
 endif
 
 # pdlang externals libraries (Libraries/<name>.mk with <name>_EXT_PATH, e.g. LIBS="owl-dsp daisysp cyclone"): the patch
-# is compiled with their descriptors, and linked with each library, built by its own repository's Makefile. The device's
-# (arm) build serves every platform: the Cortex-M4 code runs on the M7.
+# is compiled with their descriptors, and linked with each library, built by its own repository's Makefile. A device
+# build compiles the libraries for the platform's core: pdlang's externals/build.sh compiles them for the Cortex-M4,
+# with no double-precision FPU, so on OWL3 (the M7's FPv5-D16) a library's double arithmetic would be software calls
+# (ELSE's pluck~: one string 32% of a Genius in the M4 build, 18% in the M7 build). The platform's flags come last on
+# the compiler's line (an arm-none-eabi-gcc in PDLANG_EXTDIR/bin, build.sh's ARM_GNU_BIN), after build.sh's and the
+# library's own.
 # pdlang's externals runtime: the device's object carries it (-fextrt=embed, which needs a pdlang built with clang and
 # the Arm GNU toolchain's headers); a native object imports it (-fextrt=external: a macOS object cannot carry it), and the
 # native link adds libpdlang_extrt.a, built by the pdlang checkout's externals/build.sh. PDLANG_EXTRT overrides either.
@@ -81,7 +85,11 @@ PDLANG_EXTTARGET = native
 else
 $(error pdlang externals libraries ($(PDLANG_EXTLIBNAMES)) are built for the device and native builds only)
 endif
+ifeq ($(PDLANG_EXTTARGET),arm)
+PDLANG_EXTDIR  ?= $(BUILDROOT)/Libraries/lib/pdlang-ext-arm-$(ARCH_CPU)
+else
 PDLANG_EXTDIR  ?= $(BUILDROOT)/Libraries/lib/pdlang-ext-$(PDLANG_EXTTARGET)
+endif
 ifeq ($(PDLANG_EXTTARGET),arm)
 PDLANG_EXTRT   ?= embed
 else
@@ -104,10 +112,24 @@ ifeq ($(PDLANG_EXTRT),external)
 PDLANG_EXTLIBS += $(PDLANG_EXTDIR)/libpdlang_extrt.a
 endif
 
+ifeq ($(PDLANG_EXTTARGET),arm)
+# the Arm GNU compiler with the platform's core flags after the caller's, and its archiver
+PDLANG_EXTBIN   = $(abspath $(PDLANG_EXTDIR))/bin
+PDLANG_EXTTOOLS = $(PDLANG_EXTBIN)/arm-none-eabi-gcc $(PDLANG_EXTBIN)/arm-none-eabi-ar
+PDLANG_EXTENV   = ARM_GNU_BIN=$(PDLANG_EXTBIN)
+$(PDLANG_EXTBIN)/arm-none-eabi-gcc:
+	@mkdir -p $(@D)
+	@printf '#!/bin/sh\nexec "%s" "$$@" %s\n' "$(shell command -v $(TOOLROOT)arm-none-eabi-gcc)" "$(filter -mcpu=% -mfpu=% -mfloat-abi=%,$(ARCH_FLAGS))" > $@
+	@chmod +x $@
+$(PDLANG_EXTBIN)/arm-none-eabi-ar:
+	@mkdir -p $(@D)
+	@ln -sf "$(shell command -v $(TOOLROOT)arm-none-eabi-ar)" $@
+endif
+
 define pdlang_extlib
-$$(PDLANG_EXTDIR)/lib$(1).a:
+$$(PDLANG_EXTDIR)/lib$(1).a: $$(PDLANG_EXTTOOLS)
 	@mkdir -p $$(@D)
-	@$$(MAKE) -s -C $$($(1)_DIR) lib TARGET=$$(PDLANG_EXTTARGET) PDLANG=$$(PDLANG_SRC) O=$$(abspath $$(PDLANG_EXTDIR)/$(1)) > $$(PDLANG_EXTDIR)/$(1).log 2>&1 \
+	@$$(PDLANG_EXTENV) $$(MAKE) -s -C $$($(1)_DIR) lib TARGET=$$(PDLANG_EXTTARGET) PDLANG=$$(PDLANG_SRC) O=$$(abspath $$(PDLANG_EXTDIR)/$(1)) > $$(PDLANG_EXTDIR)/$(1).log 2>&1 \
 	  || { tail -3 $$(PDLANG_EXTDIR)/$(1).log; exit 1; }
 	@cp $$(PDLANG_EXTDIR)/$(1)/lib/$$(PDLANG_EXTTARGET)/lib*.a $$@
 endef
