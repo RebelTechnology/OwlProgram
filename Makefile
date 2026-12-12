@@ -69,7 +69,7 @@ endif
 PATCHIN     ?= 2
 PATCHOUT    ?= 2
 SLOT        ?= 0
-OWLDEVICE   ?= OWL-*
+OWLDEVICE   ?= OWL*
 BUILD       ?= $(BUILDROOT)/Build
 PATCHSOURCE ?= $(BUILDROOT)/PatchSource
 FIRMWARESENDER ?= Tools/FirmwareSender
