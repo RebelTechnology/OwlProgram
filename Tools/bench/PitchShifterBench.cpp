@@ -3,10 +3,11 @@
  * crossfades, 3 and 4 heads), interpolations and shifts, plain and with
  * pitch-synchronous jumps, against one ramped DelayLine read (a single
  * moving head with no gains). Prints ns and cycles per sample at block 32
- * with a grain of 2400 (50 ms). The synchronous search runs all at once in
- * the block of each jump: its rows also give its cost per jump (the extra
- * time over the plain layout's, times the samples between jumps) and that
- * cost spread over one block. Cycles are the x86
+ * with a grain of 2400 (50 ms). The synchronous rows time each block (the
+ * least of several runs) and give the plain and synchronous layouts' mean
+ * block and worst block, and the synchronous worst over the plain mean: how
+ * far above the steady figure the jump searches, spread over the blocks
+ * before each jump, take a block. Cycles are the x86
  * time-stamp counter's (nominal clock, not the core's boosted one);
  * elsewhere the column is 0. Relative figures for one machine only: device
  * CPU comes from HIL.
@@ -83,16 +84,62 @@ static Cost row(const char* name, size_t heads, float shift, float crossfade,
   return c;
 }
 
-/** A synchronous layout (two heads, crossfade 1, or four) and its search's cost per jump */
-static void syncRow(const char* name, size_t heads, float shift, int32_t sync){
-  char plain[64];
-  snprintf(plain, sizeof(plain), "  as plain");
-  Cost p = row<DELAY_LINEAR>(plain, heads, shift, 1);
-  Cost c = row<DELAY_LINEAR>(name, heads, shift, 1, XFADE_EQUAL_POWER, sync);
-  // the heads jump grain/|1 - ratio| samples apart
-  double between = 2400 / fabs(1 - pow(2, shift / 12));
-  double perJump = (c.ns - p.ns) * between;
-  printf("  search per jump: %.2f us, %.1f ns per sample of its block\n", perJump * 1e-3, perJump / BLOCK);
+struct Blocks {
+  double mean, worst;
+};
+
+/**
+ * Each block's time over 0.4 s (several jumps of every head) after 0.5 s
+ * of warm-up, the least of 25 runs from a new shifter (so a block's figure
+ * is its own cost, not the host's noise): their mean and the worst
+ */
+static Blocks perBlock(size_t heads, float shift, int32_t sync, int32_t grain, int block){
+  static const int WARM = 24000, TIMED = 19200, REPS = 25;
+  static float in[WARM + TIMED], out[64];
+  for(int n = 0; n < WARM + TIMED; ++n)
+    in[n] = 0.5f*sinf(0.0631f*n) + 0.3f*sinf(0.211f*n);
+  const int blocks = TIMED / block;
+  double* best = new double[blocks];
+  for(int b = 0; b < blocks; ++b)
+    best[b] = 1e30;
+  for(int rep = 0; rep < REPS; ++rep){
+    PitchShifter<DELAY_LINEAR>* s = PitchShifter<DELAY_LINEAR>::create(4800, block, heads, sync);
+    s->setGrainSize(grain);
+    s->setSyncRange(sync);
+    s->setShift(shift);
+    for(int n = 0; n < WARM; n += block)
+      s->process(in + n, out, block);
+    for(int b = 0; b < blocks; ++b){
+      auto start = std::chrono::steady_clock::now();
+      s->process(in + WARM + b*block, out, block);
+      std::chrono::duration<double, std::nano> dt = std::chrono::steady_clock::now() - start;
+      sink = out[0];
+      if(dt.count() < best[b])
+        best[b] = dt.count();
+    }
+    PitchShifter<DELAY_LINEAR>::destroy(s);
+  }
+  Blocks r = {0, 0};
+  for(int b = 0; b < blocks; ++b){
+    r.mean += best[b] / blocks;
+    r.worst = best[b] > r.worst ? best[b] : r.worst;
+  }
+  delete[] best;
+  return r;
+}
+
+/**
+ * A synchronous layout (two heads, crossfade 1, or four) against the plain
+ * one: per sample, then per block, the worst block over the plain layout's
+ * mean (the steady figure)
+ */
+static void syncRow(const char* name, size_t heads, float shift, int32_t sync, int32_t grain = 2400,
+                    int block = BLOCK){
+  printf("%s\n", name);
+  Blocks p = perBlock(heads, shift, 0, grain, block);
+  Blocks c = perBlock(heads, shift, sync, grain, block);
+  printf("  per block of %d, ns: plain mean %.0f, worst %.0f; synchronous mean %.0f, worst %.0f"
+         " (%.2f x the plain mean)\n", block, p.mean, p.worst, c.mean, c.worst, c.worst / p.mean);
 }
 
 template<DelayInterpolation im>
@@ -130,5 +177,8 @@ int main(){
   syncRow("2 heads linear, +7, crossfade 1, sync 480", 2, 7, 480);
   syncRow("2 heads linear, +12, crossfade 1, sync 240", 2, 12, 240);
   syncRow("4 heads linear, +12, sync 480", 4, 12, 480);
+  syncRow("2 heads linear, -12, sync 480, grain 2048, block 16", 2, -12, 480, 2048, 16);
+  syncRow("2 heads linear, +12, sync 480, grain 480", 2, 12, 480, 480);
+  syncRow("2 heads linear, +19, sync 480, grain 480", 2, 19, 480, 480);
   return 0;
 }

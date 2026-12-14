@@ -389,6 +389,44 @@ public:
       Shifter::destroy(b);
     }
     {
+      TEST("pitch sync spread over calls of any length");
+      // the searches run ahead of the jumps on the same input whatever the
+      // calls' lengths, so calls of 1 to 64 samples match blocks of 64
+      for(float st : {12.0f, -12.0f, 7.0f, -5.0f}){
+        Shifter* a = Shifter::create(2400, 64, 2, 480);
+        Shifter* b = Shifter::create(2400, 64, 2, 480);
+        for(Shifter* s : {a, b}){
+          s->setFadeLaw(XFADE_EQUAL_GAIN);
+          s->setShift(st);
+          s->setSyncRange(480);
+        }
+        float* yb = new float[LEN];
+        const float w = 2*M_PI*1234/48000;
+        for(size_t n=0; n<LEN; ++n)
+          buffer[n] = yb[n] = sinf(w*(float)(n % 48000));
+        for(size_t n=0; n<LEN; n+=64)
+          a->process(buffer + n, buffer + n, 64);
+        uint32_t r = 7;
+        for(size_t n=0; n<LEN;){
+          r = r*1664525u + 1013904223u;
+          size_t m = min((size_t)(1 + (r >> 26)), LEN - n);
+          b->process(yb + n, yb + n, m);
+          n += m;
+        }
+        float worst = 0;
+        for(size_t n=0; n<LEN; ++n)
+          worst = max(worst, fabsf(buffer[n] - yb[n]));
+        if(!CHECK_CLOSE(worst, 0.0f, 1e-3f))
+          debugMessage("shift, worst", st, worst);
+        float measured = frequency(yb, 24000, LEN);
+        if(!CHECK_CLOSE(cents(measured, 1234*powf(2, st/12)), 0.0f, 0.2f))
+          debugMessage("shift, Hz", st, measured);
+        delete[] yb;
+        Shifter::destroy(a);
+        Shifter::destroy(b);
+      }
+    }
+    {
       TEST("quantised");
       Shifter* s = Shifter::create(2400, 32);
       s->setShift(6.4f);
