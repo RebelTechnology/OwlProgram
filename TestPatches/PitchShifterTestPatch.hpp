@@ -6,7 +6,9 @@
  * past an octave), the heads' gains sum to exactly one for every layout and
  * law, the output stays continuous while the heads jump and while the grain
  * changes, the block size doesn't matter, and quantised shifts snap to
- * semitones with hysteresis.
+ * semitones with hysteresis. With pitch-synchronous jumps, tones that slip
+ * or cancel with plain jumps come out in tune at a steady level, and the
+ * gains, continuity and block-size independence still hold.
  */
 class PitchShifterTestPatch : public TestPatch {
 public:
@@ -246,6 +248,145 @@ public:
         s->process(in, out, 32);
       CHECK_CLOSE(out[31], 1.0f, 1e-6f);
       Shifter::destroy(s);
+    }
+    {
+      TEST("pitch sync create");
+      Shifter* s = Shifter::create(4800, 32, 2, 480);
+      CHECK_EQUAL(s->getMaxSyncRange(), 480);
+      CHECK_EQUAL(s->getSyncRange(), 0);
+      CHECK_CLOSE(s->getLatency(), 2400.0f, 1e-3f);
+      s->setSyncRange(1000);
+      CHECK_EQUAL(s->getSyncRange(), 480);
+      CHECK_CLOSE(s->getLatency(), 2640.0f, 1e-3f);
+      s->setSyncRange(-3);
+      CHECK_EQUAL(s->getSyncRange(), 0);
+      Shifter::destroy(s);
+      Shifter* t = Shifter::create(4800, 32);
+      t->setSyncRange(100);
+      CHECK_EQUAL(t->getSyncRange(), 0);
+      Shifter::destroy(t);
+    }
+    {
+      TEST("pitch sync in tune");
+      // 523 Hz slips 0.15 period per handoff with plain jumps; 1234 Hz is
+      // 96.1 periods in the grain, 1010 Hz meets the heads in antiphase.
+      // Synchronous jumps put each head in phase with the one before it:
+      // the output is f*ratio for every layout
+      const float shifts[] = {12, 7, -5, -12, 19, -24};
+      for(size_t heads : {(size_t)2, (size_t)3, (size_t)4}){
+        for(float st : shifts){
+          for(float f : {523.0f, 1234.0f, 1010.0f}){
+            Shifter* s = Shifter::create(4800, 32, heads, 480);
+            s->setSyncRange(480);
+            s->setShift(st);
+            renderSine(s, buffer, 96000, f);
+            float measured = frequency(buffer, 24000, 96000);
+            if(!CHECK_CLOSE(cents(measured, f*powf(2, st/12)), 0.0f, 0.2f))
+              debugMessage("heads, shift, f", (float)heads, st, f);
+            Shifter::destroy(s);
+          }
+        }
+      }
+    }
+    {
+      TEST("pitch sync keeps the envelope");
+      // the heads in antiphase cancel with plain jumps; in phase, equal gain
+      // windows sum a sine to a constant amplitude
+      for(bool synced : {false, true}){
+        Shifter* s = Shifter::create(4800, 32, 2, 480);
+        s->setFadeLaw(XFADE_EQUAL_GAIN);
+        s->setSyncRange(synced ? 480 : 0);
+        s->setShift(12);
+        renderSine(s, buffer, LEN, 1010);
+        // the envelope: the largest |y| over each output period (2020 Hz, 23.8 samples)
+        float lowest = 1, highest = 0;
+        for(size_t n=24000; n+24<LEN; n+=24){
+          float e = 0;
+          for(size_t i=0; i<24; ++i)
+            e = max(e, fabsf(buffer[n+i]));
+          lowest = min(lowest, e);
+          highest = max(highest, e);
+        }
+        float db = 20*log10f(highest/max(lowest, 1e-6f));
+        bool ok = synced ? db < 0.3f : db > 20;
+        CHECK(ok);
+        if(!ok)
+          debugMessage("synced, envelope dB", (float)synced, db);
+        Shifter::destroy(s);
+      }
+    }
+    {
+      TEST("pitch sync continuous and unit gain");
+      for(float st : {12.0f, -12.0f, 7.0f}){
+        Shifter* s = Shifter::create(4800, 32, 2, 480);
+        s->setSyncRange(480);
+        s->setFadeLaw(XFADE_EQUAL_GAIN);
+        s->setCrossfade(0.5f);
+        const float f = 997;
+        float w = 2*M_PI*f/48000;
+        s->setShift(st);
+        for(size_t n=0; n<LEN; n+=32){
+          if(n == 24000)
+            s->setGrainSize(900);
+          if(n == 48000)
+            s->setGrainSize(4100);
+          if(n == 72000)
+            s->setShift(st > 0 ? -st : st + 3);
+          for(size_t i=0; i<32; ++i)
+            buffer[n+i] = sinf(w*(float)((n + i) % 48000));
+          s->process(buffer + n, buffer + n, 32);
+        }
+        float limit = 1.1f*w*max(s->getRatio(), powf(2, st/12)) + 0.01f;
+        float step = largestStep(buffer, 6000, LEN);
+        CHECK(step < limit);
+        if(!(step < limit))
+          debugMessage("shift, step, limit", st, step, limit);
+        Shifter::destroy(s);
+      }
+      // DC through the line, the search reading it as perfectly correlated everywhere
+      for(size_t heads : {(size_t)2, (size_t)4}){
+        Shifter* s = Shifter::create(1200, 32, heads, 240);
+        s->setGrainSize(1000);
+        s->setFadeLaw(XFADE_EQUAL_GAIN);
+        s->setSyncRange(240);
+        s->setShift(-7);
+        float worst = 0;
+        float in[32], out[32];
+        for(size_t i=0; i<32; ++i)
+          in[i] = 1;
+        for(int k=0; k<1500; ++k){
+          s->process(in, out, 32);
+          if(k > 200)
+            for(size_t i=0; i<32; ++i)
+              worst = max(worst, fabsf(out[i] - 1));
+        }
+        CHECK_CLOSE(worst, 0.0f, 1e-5f);
+        Shifter::destroy(s);
+      }
+    }
+    {
+      TEST("pitch sync block size independent");
+      Shifter* a = Shifter::create(2400, 64, 2, 300);
+      Shifter* b = Shifter::create(2400, 64, 2, 300);
+      for(Shifter* s : {a, b}){
+        s->setShift(7);
+        s->setSyncRange(300);
+      }
+      float x[64], ya[64], yb[64];
+      int n = 0;
+      float worst = 0;
+      for(int k=0; k<1000; ++k){
+        for(size_t i=0; i<64; ++i)
+          x[i] = sinf(0.05f*n++);
+        a->process(x, ya, 64);
+        b->process(x, yb, 32);
+        b->process(x + 32, yb + 32, 32);
+        for(size_t i=0; i<64; ++i)
+          worst = max(worst, fabsf(ya[i] - yb[i]));
+      }
+      CHECK_CLOSE(worst, 0.0f, 1e-3f);
+      Shifter::destroy(a);
+      Shifter::destroy(b);
     }
     {
       TEST("quantised");
