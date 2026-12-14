@@ -8,8 +8,10 @@
  *
  *   OnePoleT60Filter, ShelfT60Filter  DC and Nyquist within 0.1%; the shelf's
  *                                     lowest and highest bands within 8%
- *   TwoStageT60Filter                 every band within 6%, 99% of bands within 3%,
- *                                     95% within 1.5%
+ *   TwoStageT60Filter                 every band within 0.5% where no band needs
+ *                                     more than 30 dB per pass (T60 >= 2 delays);
+ *                                     over all profiles, 99% of bands within 1%,
+ *                                     all within 10%
  *
  * with |H| < 1 everywhere. The rendered impulse response must match the
  * design, and output must stay continuous while the coefficients ramp to a
@@ -154,28 +156,31 @@ public:
       float delay, t60[BANDS];
       randomProfile(rng, delay, t60);
       TwoStageT60Filter* f = TwoStageT60Filter::create(SR, delay, t60);
-      double worst = 0, peak = 0;
-      int within = 0, within3 = 0;
+      double worst = 0, worst30 = 0, peak = 0;
+      int within = 0;
       for(int t = 0; t < TRIALS; ++t){
         randomProfile(rng, delay, t60);
         f->setT60(t60, delay);
+        bool moderate = true;
+        for(size_t k = 0; k < BANDS; ++k)
+          moderate = moderate && T60Filter::gainDb(t60[k], delay, SR) >= -30;
         for(size_t k = 0; k < BANDS; ++k){
           double e = t60Error(magTwoStage(f, T60Filter::getBandFrequency(k)), t60[k], delay);
           worst = max(worst, e);
-          within += e <= 1.5;
-          within3 += e <= 3;
+          if(moderate)
+            worst30 = max(worst30, e);
+          within += e <= 1;
         }
         if(t % 4 == 0)
           for(double hz = 1; hz < SR / 2; hz *= 1.0136) // 512 log points
             peak = max(peak, magTwoStage(f, hz));
       }
       double fraction = within / (double)(TRIALS * BANDS);
-      double fraction3 = within3 / (double)(TRIALS * BANDS);
-      debugMessage("worst %, within 1.5%, within 3%", (float)worst, (float)fraction, (float)fraction3);
+      debugMessage("worst % (<= 30 dB), worst %, within 1%", (float)worst30, (float)worst, (float)fraction);
       debugMessage("max |H|", (float)peak);
-      CHECK(worst < 6);
-      CHECK(fraction >= 0.95);
-      CHECK(fraction3 >= 0.99);
+      CHECK(worst30 < 0.5);
+      CHECK(worst < 10);
+      CHECK(fraction >= 0.99);
       CHECK(peak < 1 - 1e-6);
       // the single-precision magnitude agrees with the double one
       CHECK_CLOSE(f->getMagnitude(500), (float)magTwoStage(f, 500), 1e-4f);

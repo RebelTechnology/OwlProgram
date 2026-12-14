@@ -22,20 +22,22 @@
  * The two-stage design (Valimaki, Prawda & Schlecht 2024) is a first-order
  * low shelf that sets the DC and Nyquist gains exactly, followed by an octave
  * graphic EQ, ten peaking biquads (Q 1), fitted to the remaining error at the
- * band centres and the geometric midpoints between them by least squares on
- * an interaction matrix (after Valimaki & Liski 2017, two passes). Over 1000
+ * band centres through their interaction matrix (after Valimaki & Liski
+ * 2017), re-evaluated at the fitted gains for up to four passes. Over 1000
  * random octave T60 profiles (0.2-20 s, each octave 22% shorter to 10%
- * longer) with delays of 0.01-0.3 s at 48 kHz, the T60 error is within 1.5%
- * at 99% of the bands and within 6% at all (TestPatches/T60FilterTestPatch.hpp);
- * the largest errors come with short T60s on long delays, where the EQ gains
- * reach tens of dB.
+ * longer) with delays of 0.01-0.3 s at 48 kHz, the T60 error is within 0.5%
+ * at every band where no band needs more than 30 dB per pass, and within 1%
+ * at 99% of all bands (TestPatches/T60FilterTestPatch.hpp). The fit
+ * loosens, to about 10%, only for loops losing 40-60 dB per pass, where the
+ * EQ gains reach tens of dB. Between band centres the response follows the
+ * peaking filters' shape, not the log-frequency interpolation of the targets.
  *
  * The one-pole and shelf designs take the lowest and highest octave band
  * targets as their DC and Nyquist targets (as the two-stage prefilter does),
  * so setT60(const float*) is common to all three.
  *
  * Every setter redesigns the filter (closed form for the one-pole and shelf;
- * for the two-stage, about 200 log10f and a 10 x 10 solve) and the
+ * for the two-stage, about 400 log10f and three 10 x 10 solves) and the
  * coefficients then move linearly, sample by sample, to the new design over
  * the ramp length (default 1024 samples), starting from wherever they are.
  * Direct-form coefficients interpolated linearly stay stable: first- and
@@ -45,8 +47,8 @@
  * T60 of INFINITY gives unity gain (freeze); target gains are limited to
  * MIN_GAIN_DB. The sample rate must exceed 32 kHz (the 16 kHz band).
  *
- * Memory: about 3 kB per TwoStageT60Filter, mostly the interaction tables;
- * a few words for the others. Any placement.
+ * Memory: 1.8 kB per TwoStageT60Filter, mostly the interaction tables; under
+ * 100 bytes for the others. Any placement.
  */
 class T60Filter : public SignalProcessor {
 public:
@@ -344,11 +346,9 @@ class TwoStageT60Filter : public T60Filter {
 public:
   using T60Filter::process;
   static constexpr float Q = 1.0f;
-  /** Fit points: the band centres and the geometric midpoints between them */
-  static constexpr size_t POINTS = 2 * BANDS - 1;
   static constexpr size_t STAGE = BIQUAD_COEFFICIENTS_PER_STAGE;
-  /** Fit passes; more do not converge for large residuals */
-  static constexpr size_t PASSES = 2;
+  /** Fit passes, of which the design keeps the best */
+  static constexpr size_t PASSES = 4;
 private:
   static constexpr float PROTOTYPE_DB = 6.0f;
   float t60s[BANDS];
@@ -358,14 +358,10 @@ private:
   BiquadFilter* geq;
   float geqTgt[BANDS * STAGE], geqInc[BANDS * STAGE];
   float bandGains[BANDS];
-  float phis[POINTS];
-  float omega2[POINTS * BANDS];  // warped frequency ratios of the fit points to the bands
-  float protoDb[POINTS * BANDS]; // prototype interaction, dB per dB of band gain
-  float pinv[BANDS * POINTS];    // its least-squares inverse
-
-  static float pointFrequency(size_t i){
-    return 31.25f * exp2f(0.5f * i);
-  }
+  float phis[BANDS];
+  float omega2[BANDS * BANDS];  // warped frequency ratios of the band centres (rows) to the bands
+  float protoDb[BANDS * BANDS]; // prototype interaction, dB per dB of band gain
+  float protoInv[BANDS * BANDS];
 
   /**
    * The peaking response in dB at a warped frequency ratio o2 =
@@ -435,48 +431,70 @@ private:
     }
   }
 
-  /** The least-squares gains for residual r over interaction matrix x (POINTS x BANDS) */
-  static void leastSquares(const float* x, const float* r, float* gains){
-    float ata[BANDS * BANDS];
-    for(size_t i = 0; i < BANDS; ++i){
-      for(size_t j = 0; j < BANDS; ++j){
-        float s = 0;
-        for(size_t p = 0; p < POINTS; ++p)
-          s += x[p * BANDS + i] * x[p * BANDS + j];
-        ata[i * BANDS + j] = s;
+  /** The interaction at the gains g: x[i][k], dB at band i per dB of band k */
+  void interaction(const float* g, float* x) const {
+    for(size_t k = 0; k < BANDS; ++k){
+      if(fabsf(g[k]) < 1e-3f){
+        for(size_t i = 0; i < BANDS; ++i)
+          x[i * BANDS + k] = protoDb[i * BANDS + k];
+      }else{
+        const float v = v2(g[k]);
+        const float scale = 1.0f / g[k];
+        for(size_t i = 0; i < BANDS; ++i)
+          x[i * BANDS + k] = peakDb(omega2[i * BANDS + k], v, g[k] < 0) * scale;
       }
-      float s = 0;
-      for(size_t p = 0; p < POINTS; ++p)
-        s += x[p * BANDS + i] * r[p];
-      gains[i] = s;
     }
-    solve(ata, gains, BANDS, 1);
   }
 
   void init(){
-    for(size_t i = 0; i < POINTS; ++i){
-      phis[i] = phi(2.0f * float(M_PI) * pointFrequency(i) / sr);
-    }
     const float pv = v2(PROTOTYPE_DB);
-    for(size_t i = 0; i < POINTS; ++i){
-      for(size_t k = 0; k < BANDS; ++k){
-        omega2[i * BANDS + k] = warped(pointFrequency(i), k);
-        protoDb[i * BANDS + k] = peakDb(omega2[i * BANDS + k], pv, false) / PROTOTYPE_DB;
-      }
-    }
-    // pinv = (B'B)^-1 B'
-    float ata[BANDS * BANDS];
     for(size_t i = 0; i < BANDS; ++i){
-      for(size_t j = 0; j < BANDS; ++j){
-        float s = 0;
-        for(size_t p = 0; p < POINTS; ++p)
-          s += protoDb[p * BANDS + i] * protoDb[p * BANDS + j];
-        ata[i * BANDS + j] = s;
+      phis[i] = phi(2.0f * float(M_PI) * getBandFrequency(i) / sr);
+      for(size_t k = 0; k < BANDS; ++k){
+        omega2[i * BANDS + k] = warped(getBandFrequency(i), k);
+        protoDb[i * BANDS + k] = peakDb(omega2[i * BANDS + k], pv, false) / PROTOTYPE_DB;
+        protoInv[i * BANDS + k] = i == k ? 1.0f : 0.0f;
       }
-      for(size_t p = 0; p < POINTS; ++p)
-        pinv[i * POINTS + p] = protoDb[p * BANDS + i];
     }
-    solve(ata, pinv, BANDS, POINTS);
+    float a[BANDS * BANDS];
+    memcpy(a, protoDb, sizeof(a));
+    solve(a, protoInv, BANDS, BANDS);
+  }
+
+  /**
+   * The EQ gains that put the cascade on the residual r at the band centres:
+   * the prototype interaction first, then the interaction at the previous
+   * pass's gains (it is not linear in them). The passes need not converge
+   * when the gains reach tens of dB, so the best is kept.
+   */
+  void fit(const float* r){
+    float g[BANDS], x[BANDS * BANDS], next[BANDS];
+    for(size_t i = 0; i < BANDS; ++i){
+      float s = 0;
+      for(size_t k = 0; k < BANDS; ++k)
+        s += protoInv[i * BANDS + k] * r[k];
+      g[i] = s;
+    }
+    float best = INFINITY;
+    for(size_t pass = 0; pass < PASSES; ++pass){
+      interaction(g, x);
+      float err = 0;
+      for(size_t i = 0; i < BANDS; ++i){
+        float s = 0;
+        for(size_t k = 0; k < BANDS; ++k)
+          s += x[i * BANDS + k] * g[k];
+        err = max(err, fabsf(s - r[i]));
+        next[i] = r[i];
+      }
+      if(err < best){
+        best = err;
+        memcpy(bandGains, g, sizeof(g));
+      }
+      if(pass + 1 < PASSES){
+        solve(x, next, BANDS, 1);
+        memcpy(g, next, sizeof(g));
+      }
+    }
   }
 
   void design(bool snap){
@@ -485,36 +503,10 @@ private:
       target[k] = gainDb(t60s[k], delay, sr);
     ShelfT60Filter::designShelf(shelfTgt, exp10f(target[0] / 20.0f),
                                 exp10f(target[BANDS - 1] / 20.0f), crossover, sr);
-    // residual at the fit points; targets are linear in log frequency between bands
-    float r[POINTS];
-    for(size_t i = 0; i < POINTS; ++i){
-      float t = (i & 1) ? 0.5f * (target[i / 2] + target[i / 2 + 1]) : target[i / 2];
-      r[i] = t - 20.0f * log10f(firstOrderMagnitude(shelfTgt, phis[i]));
-    }
-    // first pass: the prototype interaction
-    for(size_t k = 0; k < BANDS; ++k){
-      float s = 0;
-      for(size_t i = 0; i < POINTS; ++i)
-        s += pinv[k * POINTS + i] * r[i];
-      bandGains[k] = s;
-    }
-    // later passes: the interaction at the previous pass's gains
-    float x[POINTS * BANDS];
-    for(size_t pass = 1; pass < PASSES; ++pass){
-    for(size_t k = 0; k < BANDS; ++k){
-      float g = bandGains[k];
-      if(fabsf(g) < 1e-3f){
-        for(size_t i = 0; i < POINTS; ++i)
-          x[i * BANDS + k] = protoDb[i * BANDS + k];
-      }else{
-        const float v = v2(g);
-        const float scale = 1.0f / g;
-        for(size_t i = 0; i < POINTS; ++i)
-          x[i * BANDS + k] = peakDb(omega2[i * BANDS + k], v, g < 0) * scale;
-      }
-    }
-    leastSquares(x, r, bandGains);
-    }
+    float r[BANDS];
+    for(size_t i = 0; i < BANDS; ++i)
+      r[i] = target[i] - 20.0f * log10f(firstOrderMagnitude(shelfTgt, phis[i]));
+    fit(r);
     for(size_t k = 0; k < BANDS; ++k)
       peak(geqTgt + k * STAGE, k, bandGains[k]);
     if(snap || ramp == 0){
