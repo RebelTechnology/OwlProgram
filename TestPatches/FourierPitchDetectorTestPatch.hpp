@@ -47,6 +47,9 @@ public:
     fftOccurrency=fftSize/getBlockSize();
     aux=FloatArray::create(getBlockSize());
   }
+  ~FourierPitchDetectorTestPatch(){
+    FloatArray::destroy(aux);
+  }
   void processAudio(AudioBuffer &buffer){
     static int count=0;
     static int prevRet=0;
