@@ -293,7 +293,7 @@ private:
     const int32_t hi = (int32_t)floorf(from + sync);
     // the newest sample the reference reads, one before its next one
     const size_t c = line->getWriteIndex() - len + o - 1 - dr.samples;
-    const int32_t step = max(1, sync/64);
+    const int32_t step = max((int32_t)1, sync/64);
     int32_t best = lo;
     float peak = -1;
     for(int32_t lag=lo; lag<=hi; lag+=step){
