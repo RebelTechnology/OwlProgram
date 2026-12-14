@@ -96,7 +96,7 @@ public:
   T read(){
     size_t idx = (size_t)readpos;
     float fraction = readpos-idx;
-    T value = fromFloat(data[idx] - fraction*delta[(idx+1) % size]);
+    T value = data[idx] - fraction*delta[(idx+1) % size];
     readpos += 1;
     if(readpos >= size)
       readpos -= size;
@@ -108,27 +108,23 @@ public:
    */
   void read(T* dst, size_t len){
     size_t idx = (size_t)readpos;
-    float fraction = readpos-idx;
+    float fraction = 1 - (readpos-idx);
+    idx = (idx+1) % size;
     readpos += len;
     if(readpos >= size)
       readpos -= size;
-    // data and delta are read one slot apart, so they wrap at different samples:
-    // runs up to the last slot, which pairs with delta[0]
-    while(len){
-      size_t run = size-1-idx;
-      if(run > len)
-	run = len;
-      len -= run;
-      T* pdata = data+idx;
-      T* pdelta = delta+idx+1;
-      while(run--)
-	*dst++ = fromFloat(*pdata++ - fraction*(*pdelta++));
-      if(len){
-	*dst++ = fromFloat(data[size-1] - fraction*delta[0]);
-	len--;
-	idx = 0;
-      }
+    size_t rem = size-idx;
+    T* pdata = data+idx;
+    T* pdelta = delta+idx;
+    if(len > rem){
+      len -= rem;
+      while(rem--)
+	*dst++ = *pdata++ + fraction*(*pdelta++);
+      pdata = data;
+      pdelta = delta;
     }
+    while(len--)
+      *dst++ = *pdata++ + fraction*(*pdelta++);
   }
 
   /**
