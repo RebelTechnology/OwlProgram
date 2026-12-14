@@ -8,6 +8,8 @@
  *  - low-pass passes a low tone and attenuates a high tone;
  *  - high-pass does the opposite;
  *  - band-pass passes a tone at the centre frequency and attenuates far tones;
+ *  - all-pass has unity gain (within 0.01 dB) below, at and above the cutoff,
+ *    and a gain of -1 at the cutoff;
  *  - reset() clears the filter state.
  * Exact coefficient values are implementation detail and are not asserted.
  */
@@ -89,6 +91,44 @@ public:
       CHECK(centre > below); // centre passes more than either side
       CHECK(centre > above);
       StateVariableFilter::destroy(svf);
+    }
+    {
+      TEST("all pass has unity gain and inverts at the cutoff");
+      // Single-bin DFT of input and output over the settled window; the test
+      // frequencies complete a whole number of cycles in it, so there is no leakage.
+      const size_t n = len - skip;
+      auto bin = [&](FloatArray a, float freq, float& re, float& im){
+        const size_t k = (size_t)(freq * n / sr + 0.5f);
+        re = 0; im = 0;
+        for(size_t i=0; i<n; ++i){
+          const float w = 2*M_PI*((k*i) % n)/n;
+          re += a[skip+i]*cosf(w);
+          im -= a[skip+i]*sinf(w);
+        }
+      };
+      const float fc = 1000;
+      const float qs[] = {0.5f, 0.7071f, 2.0f};
+      const float freqs[] = {250, fc, 4000};
+      for(float q : qs){
+        for(float f : freqs){
+          StateVariableFilter* svf = StateVariableFilter::create(sr);
+          svf->setAllPass(fc, q);
+          fillSine(in, f, sr);
+          svf->process(in, out);
+          float xr, xi, yr, yi;
+          bin(in, f, xr, xi);
+          bin(out, f, yr, yi);
+          const float x2 = xr*xr + xi*xi;
+          const float gainDb = 10*log10f((yr*yr + yi*yi)/x2);
+          CHECK_CLOSE(gainDb, 0.0f, 0.01f);
+          if(f == fc){
+            // H = Y/X; at the cutoff a second-order allpass is -1
+            CHECK_CLOSE((yr*xr + yi*xi)/x2, -1.0f, 0.001f);
+            CHECK_CLOSE((yi*xr - yr*xi)/x2, 0.0f, 0.001f);
+          }
+          StateVariableFilter::destroy(svf);
+        }
+      }
     }
     {
       TEST("reset clears state");

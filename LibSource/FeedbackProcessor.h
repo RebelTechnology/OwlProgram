@@ -47,7 +47,7 @@ public:
   template <typename... Args>
   StereoFeedbackProcessor(SignalProcessor* left, SignalProcessor* right,
 			  FloatArray fbl, FloatArray fbr) :
-    processor_left(left), processor_right(right), feedback_left(fbl), feedback_right(fbr) {}
+    processor_left(left), processor_right(right), feedback_left(fbl), feedback_right(fbr), feedback_amount(0) {}
   void setFeedback(float amount){
     feedback_amount = amount;
   }
@@ -91,7 +91,7 @@ public:
   template <typename... Args>
   PingPongFeedbackProcessor(SignalProcessor* left, SignalProcessor* right,
 				  FloatArray fbl, FloatArray fbr) :
-    processor_left(left), processor_right(right), feedback_left(fbl), feedback_right(fbr) {}
+    processor_left(left), processor_right(right), feedback_left(fbl), feedback_right(fbr), feedback_amount(0) {}
   void setFeedback(float amount){
     feedback_amount = amount;
   }

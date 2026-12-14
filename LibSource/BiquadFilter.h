@@ -3,6 +3,7 @@
 
 #include <string.h> // for memcpy
 #include "FloatArray.h"
+#include "AudioBuffer.h"
 #include "SignalProcessor.h"
 
 class FilterStage {
@@ -92,8 +93,8 @@ public:
     coefficients[0] = (1 - K / q + K * K) * norm;
     coefficients[1] = 2 * (K * K - 1) * norm;
     coefficients[2] = 1;
-    coefficients[3] = coefficients[1];
-    coefficients[4] = coefficients[0];
+    coefficients[3] = -coefficients[1];
+    coefficients[4] = -coefficients[0];
   }
 
   static void setNotch(float* coefficients, float omega, float q){
@@ -279,6 +280,8 @@ public:
     arm_biquad_cascade_df2T_f32(&df2, input, output, size);
 #else
     for(size_t k=0; k<stages; k++){
+      // later stages filter the previous stage's output, in place
+      float* in = k == 0 ? input : output;
       float* coeffs = getFilterStage(k).getCoefficients();
       float b0 = *coeffs++;
       float b1 = *coeffs++;
@@ -288,9 +291,9 @@ public:
       float d1 = state[k*BIQUAD_STATE_VARIABLES_PER_STAGE];
       float d2 = state[k*BIQUAD_STATE_VARIABLES_PER_STAGE+1];
       for(size_t n=0; n<size; n++){ //manually apply filter, one stage
-        float out=b0 * input[n] + d1; 
-        d1 = b1 * input[n] + a1 * out + d2;
-        d2 = b2 * input[n] + a2 * out;
+        float out=b0 * in[n] + d1; 
+        d1 = b1 * in[n] + a1 * out + d2;
+        d2 = b2 * in[n] + a2 * out;
         output[n]=out;
         state[k*BIQUAD_STATE_VARIABLES_PER_STAGE]=d1;
         state[k*BIQUAD_STATE_VARIABLES_PER_STAGE+1]=d2;
