@@ -95,7 +95,7 @@ vpath %.cpp $(sort $(dir $(CPP_SRC)))
 vpath %.cpp $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 vpath %.c $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 
-.PHONY: native run test
+.PHONY: native run test header-tests
 
 native: $(TESTPATCHES)/PatchRun.cpp $(DEPS) $(OBJS)
 	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchRun.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/patch
@@ -110,6 +110,13 @@ grind: native
 test: $(TESTPATCHES)/PatchTest.cpp $(DEPS) $(OBJS)
 	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchTest.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/$@
 	@$(RUNENV) $(TESTBUILD)/$@
+
+# each TestPatches/HeaderTests/*.cpp is a translation unit that includes one header first
+HEADER_TESTS = $(wildcard $(TESTPATCHES)/HeaderTests/*.cpp)
+header-tests:
+	@for src in $(HEADER_TESTS) ; do \
+		$(CXX) -fsyntax-only $(CPPFLAGS) $(CXXFLAGS) $$src || exit 1;\
+	done
 
 # compile and generate dependency info
 $(TESTBUILD)/%.o: %.c
