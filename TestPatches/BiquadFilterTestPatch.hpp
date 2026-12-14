@@ -94,9 +94,13 @@ public:
       BiquadFilter* filter = BiquadFilter::create(sr, stages);
       filter->setLowPass(1200, 2);
       stage.setLowPass(1200, 2, sr);
+      // every stage is a copy of the first; the first matches FilterStage to rounding
+      // (BiquadFilter computes omega as fc*(pi/sr), FilterStage as (fc*pi)/sr)
       for(size_t k=0; k<stages; k++)
-        for(size_t n=0; n<BIQUAD_COEFFICIENTS_PER_STAGE; n++)
-          CHECK_EQUAL(filter->getFilterStage(k).getCoefficients()[n], stage.getCoefficients()[n]);
+        for(size_t n=0; n<BIQUAD_COEFFICIENTS_PER_STAGE; n++){
+          CHECK_EQUAL(filter->getFilterStage(k).getCoefficients()[n], filter->getFilterStage(0).getCoefficients()[n]);
+          CHECK_CLOSE(filter->getFilterStage(k).getCoefficients()[n], stage.getCoefficients()[n], 1e-6f);
+        }
       BiquadFilter::destroy(filter);
     }
     for(size_t stages=1; stages<=3; ++stages){
