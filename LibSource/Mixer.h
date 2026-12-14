@@ -23,7 +23,7 @@
  * it mixes less as N grows (at N = 4 it is the Hadamard-like +-1/2 matrix).
  * A circulant matrix commutes with channel rotation: its DFT phases set the
  * mixing. A dense matrix is any N x N matrix, such as one trained for a
- * flat modal excitation (Dal Santo et al. 2024); it is orthogonal only if
+ * flat modal excitation (Dal Santo et al. 2023); it is orthogonal only if
  * the one loaded is.
  */
 enum MixerType {
