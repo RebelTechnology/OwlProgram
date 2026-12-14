@@ -39,9 +39,9 @@ class WhiteNoiseGenerator : public SignalGenerator {
 #ifdef ARM_CORTEX
 #define CTZ(x) (__builtin_ctz(x))
 #else
-int inline CTZ(int num){
+inline int CTZ(unsigned int num){
   int i=0;
-  while (((num>>i)&1)==0 && i<sizeof(int)) i++;
+  while (i<32 && ((num>>i)&1)==0) i++;
   return i;
 }
 #endif

@@ -64,6 +64,16 @@ public:
       BrownNoiseGenerator::destroy(ng);
     }
     {
+      TEST("CTZ matches __builtin_ctz");
+      // The device build defines CTZ as __builtin_ctz; the native one must agree.
+      for(int b=0; b<32; ++b){
+	CHECK_EQUAL(CTZ(1u << b), __builtin_ctz(1u << b));
+	CHECK_EQUAL(CTZ(0xffffffffu << b), __builtin_ctz(0xffffffffu << b));
+      }
+      for(unsigned int n=1; n<5000; ++n)
+	CHECK_EQUAL(CTZ(n), __builtin_ctz(n)); // the pink noise counter sequence
+    }
+    {
       TEST("randf below 1 at extreme rand32 values");
       const uint32_t extremes[] = {1, 0xffffff7fu, 0xffffff80u, 0xfffffffeu, 0xffffffffu};
       for(uint32_t r : extremes){
