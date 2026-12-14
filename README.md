@@ -195,6 +195,18 @@ Specify your patch name (and optionally the PATCHSOURCE directory) as usual, but
 * `make SOUL=Foo clean patch`
 
 
+## Patches with their own controls
+
+A host patch can contain several patch objects ("boxes") that each read their own parameters, buttons and MIDI.
+Compile with `-DUSE_PATCH_CONTROLS` (for example `CPPFLAGS=-DUSE_PATCH_CONTROLS make ...`) and give each box a `PatchControls` object
+(`LibSource/PatchControls.h`) with `setControls()`, or with `Patch::setInitialControls()` before constructing it.
+The box then reads from the controls, and whatever it sets with `setParameterValue()` is ignored.
+`MappedPatchControls` (`LibSource/MappedPatchControls.h`) assigns each box parameter a hardware parameter with scale and offset,
+and each box button a hardware button. The host calls `update()` on it once per block, forwards button changes with
+`buttonChanged()` and MIDI by calling the box's `processMidi()`. Without `USE_PATCH_CONTROLS` the built patch is unchanged.
+`make patchcontrolstest` runs the host-side test.
+
+
 ## Target Platform
 
 Most patches will compile to run on all OWL devices by default. However there are some platform differences, notably the maximum binary size (in kilobytes):
