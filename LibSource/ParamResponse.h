@@ -4,8 +4,6 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "basicmaths.h"
-// SmoothValue.h uses ASSERT without including it
-#include "message.h"
 #include "SmoothValue.h"
 #include "TakeoverValue.h"
 #include "TimeChange.h"
