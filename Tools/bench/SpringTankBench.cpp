@@ -3,7 +3,8 @@
  * for the full model (100 low-chirp and 200 wide-band sections), the
  * low-chirp branch alone (an OWL2 candidate) and a 50-section lite tank, at
  * a fractional stretch (fc 4300 Hz, Thiran) and an integer one (fc 4000 Hz,
- * k = 6). Prints ns and timestamp counter cycles (x86 only; the TSC runs at
+ * k = 6), and the same with the downsampled low branch (createDownsampled():
+ * k = 2 at fi = 4 fc; the k column is fi / fs). Prints ns and timestamp counter cycles (x86 only; the TSC runs at
  * the nominal clock, not the boosted one) per sample and per section.
  * Relative figures for one machine only: device CPU comes from HIL.
  *
@@ -58,8 +59,8 @@ static Cost best(long count, F f){
   return c;
 }
 
-static void run(const char* name, size_t low, size_t high, float fc){
-  SpringTank* t = SpringTank::create(SR, low, high);
+static void run(const char* name, size_t low, size_t high, float fc, bool downsampled = false){
+  SpringTank* t = downsampled ? SpringTank::createDownsampled(SR, low, high) : SpringTank::create(SR, low, high);
   t->setFc(fc);
   t->setDecay(3);
   t->setDrip(0.5f);
@@ -73,7 +74,7 @@ static void run(const char* name, size_t low, size_t high, float fc){
     }
   });
   printf("%-34s %4zu %4zu %7.4g %10.2f %10.1f %9.2f\n", name, low, high,
-         t->getCascade()->getStretch(), c.ns, c.cycles, c.cycles / (low + high));
+         downsampled ? t->getRatio() : t->getCascade()->getStretch(), c.ns, c.cycles, c.cycles / (low + high));
   SpringTank::destroy(t);
 }
 
@@ -85,5 +86,10 @@ int main(){
   run("low chirps only, fc 4300", 100, 0, 4300);
   run("low chirps only, fc 4000", 100, 0, 4000);
   run("lite, fc 4300", 50, 0, 4300);
+  run("downsampled full, fc 4300", 100, 200, 4300, true);
+  run("downsampled full, fc 3000", 100, 200, 3000, true);
+  run("downsampled low chirps only, fc 4300", 100, 0, 4300, true);
+  run("downsampled low chirps only, fc 3000", 100, 0, 3000, true);
+  run("downsampled lite, fc 4300", 50, 0, 4300, true);
   return 0;
 }
