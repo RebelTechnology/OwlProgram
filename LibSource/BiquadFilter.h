@@ -3,6 +3,7 @@
 
 #include <string.h> // for memcpy
 #include "FloatArray.h"
+#include "AudioBuffer.h"
 #include "SignalProcessor.h"
 
 class FilterStage {
