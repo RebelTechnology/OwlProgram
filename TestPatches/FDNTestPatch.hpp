@@ -35,6 +35,27 @@
  *                unchanged
  *   stable       20 s T60 with TVMatrix, 10 s of noise: finite and bounded
  *
+ * ModulatedFDN's reads:
+ *
+ *   off          at depth 0 a ModulatedFDN renders as the FDN, to the bit,
+ *                through a fade
+ *   pitch        the offsets keep within the depth; their spread doubles
+ *                with the depth, their peak slope (the pitch deviation)
+ *                with the depth and with the rate; 0.3 ms at 2.5 Hz stays
+ *                under 4 cents; a 1 cent limit holds; lines wander apart;
+ *                depth 0 glides back to the integer reads
+ *   decay        a 1 and a 4 kHz burst decay at the unmodulated T60
+ *                within 2% (Hermite and Lagrange-3); crossfaded moves of
+ *                that size cost RandomHall480 22% of its 1 kHz T60
+ *   lossless     a 1 kHz burst's stored energy rises by at most 0.05 dB
+ *                (0.2 dB at 1 ms and 8 Hz) and falls by at most 0.5 dB over
+ *                2 s; 5-35 sample lines stay within 1 dB above; 40 fades
+ *                stay within 5%
+ *   blocks       block size and a fade leave the render unchanged; reset
+ *                renders it again
+ *   keep design  setDelays(d, false) fades without a redesign; a change
+ *                waiting behind a redesigning one still redesigns
+ *
  * and the grouped FDN (G > 1):
  *
  *   coupling     setCoupling() gives an orthogonal Phi (the rotation at
@@ -65,8 +86,8 @@ public:
 
   // energy in the lines: the last m_i samples of line i, the ones still to be read
   // lines first .. first + count - 1 only, with count > 0
-  template<size_t N, class A, size_t G>
-  static double stored(FDN<N, A, G>* f, size_t first = 0, size_t count = 0){
+  template<size_t N, class A, size_t G, bool M>
+  static double stored(FDN<N, A, G, M>* f, size_t first = 0, size_t count = 0){
     double e = 0;
     for(size_t i = first; i < (count ? first + count : N); ++i){
       DelayLine<DELAY_INTEGER>* d = f->getDelayLine(i);
@@ -81,8 +102,8 @@ public:
   }
 
   // len samples in blocks of 32: a unit impulse first if kick, else silence
-  template<size_t N, class A, size_t G>
-  static void impulse(FDN<N, A, G>* f, size_t len, float* out = NULL, bool kick = true){
+  template<size_t N, class A, size_t G, bool M>
+  static void impulse(FDN<N, A, G, M>* f, size_t len, float* out = NULL, bool kick = true){
     float x[32], y[32];
     for(size_t n = 0; n < len; n += 32){
       memset(x, 0, sizeof(x));
@@ -783,7 +804,351 @@ public:
     FDN<N>::destroy(f);
   }
 
+  // len samples in blocks of 32: a Hann-windowed 20 ms sine burst at hz first, then silence
+  template<size_t N, class A, size_t G, bool M>
+  static void burst(FDN<N, A, G, M>* f, float hz, size_t len){
+    const size_t width = 960;
+    float x[32], y[32];
+    for(size_t n = 0; n < len; n += 32){
+      for(size_t i = 0; i < 32; ++i){
+        const size_t t = n + i;
+        x[i] = t < width ? sinf(2 * (float)M_PI * hz * t / SR) * 0.5f * (1 - cosf(2 * (float)M_PI * t / width)) : 0;
+      }
+      f->process(x, y, 32);
+    }
+  }
+
+  // the T60 of the stored energy after a burst at hz, fitted from 0.1 s to 0.9 s
+  template<class F>
+  static double burstT60(F* f, float hz){
+    burst(f, hz, 4800);
+    double e1 = stored(f);
+    impulse(f, 38400, NULL, false);
+    double e2 = stored(f);
+    return 60 / (-10 * log10(e2 / e1) / (38400 / SR));
+  }
+
+  // a ModulatedFDN at depth 0 renders as the FDN, to the bit
+  template<size_t N>
+  void testModulationOff(){
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    const size_t n = 9600;
+    float* x = new float[n];
+    float* a = new float[n];
+    float* b = new float[n];
+    Rng rng(3);
+    for(size_t i = 0; i < n; ++i)
+      x[i] = i < 2000 ? rng.uniform(-1, 1) : 0;
+    FDN<N>* f = FDN<N>::create(SR, t60, 2 * 2909 + 1);
+    ModulatedFDN<N>* g = ModulatedFDN<N>::create(SR, t60, 2 * 2909 + 1);
+    g->setModulation(0, 2.5f);
+    g->setModulationInterpolation(DELAY_LAGRANGE3);
+    CHECK(!g->isModulated());
+    int big[N];
+    scaled<N>(1.2f, big);
+    for(size_t i = 0; i < n; i += 32){
+      if(i == 3200){
+        f->setDelays(big);
+        g->setDelays(big);
+      }
+      f->process(x + i, a + i, 32);
+      g->process(x + i, b + i, 32);
+    }
+    CHECK(memcmp(a, b, n * sizeof(float)) == 0);
+    FDN<N>::destroy(f);
+    ModulatedFDN<N>::destroy(g);
+    delete[] x;
+    delete[] a;
+    delete[] b;
+  }
+
+  // the offsets stay within the depth; their peak slope, the pitch deviation,
+  // scales with depth times rate and keeps to the rate limit; their spread
+  // scales with the depth; depth 0 glides back to the integer reads
+  template<size_t N>
+  void testModulationPitch(){
+    struct Run {
+      float depth, rate, cents;
+      double peak, slope, rms;
+    };
+    Run runs[] = {
+      {14.4f, 2.5f, 100, 0, 0, 0},
+      {28.8f, 2.5f, 100, 0, 0, 0},
+      {14.4f, 5.0f, 100, 0, 0, 0},
+      {28.8f, 5.0f, 1, 0, 0, 0},
+    };
+    const size_t len = (size_t)(20 * SR);
+    for(Run& r : runs){
+      ModulatedFDN<N>* f = ModulatedFDN<N>::create(SR);
+      f->setModulation(r.depth, r.rate);
+      f->setModulationMaxCents(r.cents);
+      float x[32] = {}, y[32];
+      float last[N] = {};
+      double sum = 0;
+      size_t count = 0;
+      for(size_t n = 0; n < len; n += 32){
+        f->process(x, y, 32);
+        for(size_t i = 0; i < N; ++i){
+          const float o = f->getModulationOffset(i);
+          r.peak = max(r.peak, (double)fabsf(o));
+          // past the glide from 0 at the start, at the limit
+          if(n >= SR)
+            r.slope = max(r.slope, (double)fabsf(o - last[i]) / 32);
+          sum += (double)o * o;
+          last[i] = o;
+        }
+        ++count;
+      }
+      r.rms = sqrt(sum / (count * N));
+      debugMessage("modulation depth, rate, peak", r.depth, r.rate, (float)r.peak);
+      debugMessage("modulation N, rms, cents", (float)N, (float)r.rms, -1200 * log2f(1 - (float)r.slope));
+      CHECK(r.peak <= r.depth * 1.0001f);
+      if(r.cents > 1){
+        CHECK(r.peak > 0.5f * r.depth);
+      }
+      ModulatedFDN<N>::destroy(f);
+    }
+    // the same seeds: twice the depth, twice the excursion and slope
+    CHECK_CLOSE((float)(runs[1].rms / runs[0].rms), 2.0f, 0.01f);
+    CHECK_CLOSE((float)(runs[1].slope / runs[0].slope), 2.0f, 0.02f);
+    // twice the rate: twice the slope, about the same excursion
+    CHECK_CLOSE((float)(runs[2].slope / runs[0].slope), 2.0f, 0.3f);
+    CHECK_CLOSE((float)(runs[2].rms / runs[0].rms), 1.0f, 0.25f);
+    // 0.3 ms at 2.5 Hz: under 4 cents, below the limit; held to 1 cent by it
+    CHECK(-1200 * log2(1 - runs[0].slope) < 4);
+    CHECK(runs[3].slope <= (1 - pow(2, -1 / 1200.0)) * 1.001);
+    CHECK(runs[3].slope > 0.9 * (1 - pow(2, -1 / 1200.0)));
+
+    // each line wanders on its own: 200 knots
+    ModulatedFDN<N>* f = ModulatedFDN<N>::create(SR);
+    f->setModulation(14.4f, 10);
+    float x[32] = {}, y[32];
+    double c01 = 0, c00 = 0, c11 = 0;
+    for(size_t n = 0; n < len; n += 32){
+      f->process(x, y, 32);
+      const double u = f->getModulationOffset(0), v = f->getModulationOffset(1);
+      c01 += u * v;
+      c00 += u * u;
+      c11 += v * v;
+    }
+    debugMessage("modulation N, line 0 and 1 correlation", (float)N, (float)(c01 / sqrt(c00 * c11)));
+    CHECK(fabs(c01 / sqrt(c00 * c11)) < 0.3);
+    f->setModulationRate(2.5f);
+    // depth 0: back to 0 at the limit (14.4 samples at 0.056 per sample, 257 samples), then off
+    f->setModulationDepth(0);
+    CHECK(f->isModulated());
+    impulse(f, 320, NULL, false);
+    CHECK(!f->isModulated());
+    CHECK(f->getModulationOffset(0) == 0);
+    // and on again, from 0
+    f->setModulationDepth(4);
+    CHECK(f->isModulated());
+    CHECK(f->getModulationOffset(0) == 0);
+    ModulatedFDN<N>::destroy(f);
+  }
+
+  // the modulation takes no energy beyond the interpolation's: a burst at 1
+  // and 4 kHz decays at the same T60 with and without it; crossfaded moves
+  // of the same size lose 22% (docs/randomhall480.md)
+  template<size_t N>
+  void testModulationDecay(){
+    const float bands[] = {1000, 4000};
+    for(float hz : bands){
+      for(int im = 0; im < 2; ++im){
+        FDN<N>* f = FDN<N>::create(SR);
+        ModulatedFDN<N>* g = ModulatedFDN<N>::create(SR);
+        f->setRampLength(0);
+        g->setRampLength(0);
+        f->setT60(1.0f);
+        g->setT60(1.0f);
+        g->setModulation(14.4f, 2.5f);
+        g->setModulationInterpolation(im ? DELAY_LAGRANGE3 : DELAY_HERMITE);
+        const double still = burstT60(f, hz);
+        const double moving = burstT60(g, hz);
+        debugMessage("modulated decay N, Hz, T60 ratio", (float)N, hz, (float)(moving / still));
+        CHECK(fabs(moving / still - 1) < 0.02);
+        FDN<N>::destroy(f);
+        ModulatedFDN<N>::destroy(g);
+      }
+    }
+  }
+
+  // lossless and modulated: the stored energy never grows (the reads are
+  // passive), and loses only the interpolation's share; through 40 fades too
+  template<size_t N>
+  void testModulationLossless(){
+    for(int mode = 0; mode < 4; ++mode){
+      ModulatedFDN<N>* f = ModulatedFDN<N>::create(SR, NULL, 2 * 2909 + 1);
+      f->setLossless(true);
+      f->setModulation(mode == 2 ? 48.0f : 14.4f, mode == 2 ? 8.0f : 2.5f);
+      if(mode == 1)
+        f->setModulationInterpolation(DELAY_LAGRANGE3);
+      if(mode == 3){
+        // delays shorter than a chunk: the spans keep to the lines
+        int d[N];
+        for(size_t i = 0; i < N; ++i)
+          d[i] = 5 + 2 * (int)i;
+        f->setDelays(d);
+      }
+      // a burst at 1 kHz, where the interpolation loses next to nothing;
+      // an impulse into the short lines, which a burst barely fills
+      if(mode == 3)
+        impulse(f, 3200);
+      else
+        burst(f, 1000, 3200);
+      double e0 = stored(f), top = 0, bottom = 0;
+      for(int k = 0; k < 20; ++k){
+        impulse(f, 4800, NULL, false);
+        const double db = 10 * log10(stored(f) / e0);
+        top = max(top, db);
+        bottom = min(bottom, db);
+      }
+      debugMessage("modulated lossless N, mode, rise dB", (float)N, (float)mode, (float)top);
+      debugMessage("modulated lossless N, mode, fall dB", (float)N, (float)mode, (float)bottom);
+      CHECK(e0 > 0.01);
+      // a faster, deeper read moves more of the stored energy in and out of
+      // the lines' last m_i samples, which stored() counts; 5-35 sample lines
+      // swing most
+      CHECK(top < (mode == 3 ? 1 : mode == 2 ? 0.2 : 0.05));
+      if(mode < 3){
+        CHECK(bottom > -0.5);
+      }
+      ModulatedFDN<N>::destroy(f);
+    }
+    // 40 fades between two sizes, modulated: the energy stays bounded
+    int big[N], small[N];
+    scaled<N>(1.2f, big);
+    scaled<N>(0.9f, small);
+    ModulatedFDN<N>* l = ModulatedFDN<N>::create(SR, NULL, 2 * 2909 + 1);
+    l->setLossless(true);
+    l->setModulation(14.4f, 2.5f);
+    impulse(l, 3200);
+    double e0 = stored(l);
+    double worst = 0;
+    for(int k = 0; k < 40; ++k){
+      l->setDelays(k & 1 ? small : big);
+      impulse(l, 2048, NULL, false);
+      worst = max(worst, stored(l) / e0);
+    }
+    debugMessage("modulated fades N, worst ratio", (float)N, (float)worst);
+    CHECK(worst < 1.05);
+    ModulatedFDN<N>::destroy(l);
+  }
+
+  // block size and a fade leave a modulated render unchanged; reset restarts it
+  template<size_t N>
+  void testModulationBlocks(){
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    const size_t n = 8960, change = 4480;
+    float* x = new float[n];
+    float* a = new float[n];
+    float* b = new float[n];
+    Rng rng(N + 1);
+    for(size_t i = 0; i < n; ++i)
+      x[i] = i < 2000 ? rng.uniform(-1, 1) : 0;
+    int small[N];
+    scaled<N>(0.9f, small);
+    ModulatedFDN<N>* p = ModulatedFDN<N>::create(SR, t60, 2 * 2909 + 1);
+    ModulatedFDN<N>* q = ModulatedFDN<N>::create(SR, t60, 2 * 2909 + 1);
+    p->setModulation(20, 4);
+    q->setModulation(20, 4);
+    for(size_t i = 0; i < n; i += 32){
+      if(i == change)
+        p->setDelays(small);
+      p->process(x + i, a + i, 32);
+    }
+    for(size_t i = 0; i < n; i += 7){
+      if(i == change)
+        q->setDelays(small);
+      q->process(x + i, b + i, min((size_t)7, n - i));
+    }
+    float diff = 0, peak = 0;
+    for(size_t i = 0; i < n; ++i){
+      diff = max(diff, fabsf(a[i] - b[i]));
+      peak = max(peak, fabsf(a[i]));
+    }
+    CHECK(diff < 1e-6f);
+    CHECK(peak > 0.01f);
+    // reset: the same render again
+    p->reset();
+    p->setDelays(FDN<N>::getDefaultDelays());
+    q->reset();
+    q->setDelays(FDN<N>::getDefaultDelays());
+    p->process(x, a, n);
+    q->process(x, b, n);
+    CHECK(memcmp(a, b, n * sizeof(float)) == 0);
+    ModulatedFDN<N>::destroy(p);
+    ModulatedFDN<N>::destroy(q);
+    delete[] x;
+    delete[] a;
+    delete[] b;
+  }
+
+  // setDelays(d, false) fades without a redesign; setDelays(d) redesigns
+  void testKeepDesign(){
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    FDN<8>* f = FDN<8>::create(SR, t60, 2 * 2909 + 1);
+    impulse(f, 64);
+    int d[8];
+    scaled<8>(1.02f, d);
+    const float before = f->getFilter(0)->getMagnitude(1000);
+    const float gain = f->getCorrectorGain();
+    f->setDelays(d, false);
+    CHECK(f->isFading());
+    CHECK_EQUAL(f->getDelay(0), d[0]);
+    CHECK(f->getFilter(0)->getMagnitude(1000) == before);
+    CHECK(f->getCorrectorGain() == gain);
+    // a kept change waiting behind a redesigning one still redesigns
+    f->setDelays(FDN<8>::getDefaultDelays());
+    f->setDelays(d, false);
+    impulse(f, 2560, NULL, false);
+    CHECK(!f->isFading());
+    float m = f->getFilter(0)->getMagnitude(1000);
+    CHECK_CLOSE(T60Filter::t60(20 * log10f(m), (float)d[0], SR), t60[5], 0.01f);
+    // the kept design is off by the move
+    f->setDelays(FDN<8>::getDefaultDelays(), false);
+    impulse(f, 2048, NULL, false);
+    m = f->getFilter(0)->getMagnitude(1000);
+    CHECK_CLOSE(T60Filter::t60(20 * log10f(m), (float)FDN<8>::getDefaultDelays()[0], SR) / t60[5],
+                (float)FDN<8>::getDefaultDelays()[0] / d[0], 0.002f);
+    FDN<8>::destroy(f);
+  }
+
   FDNTestPatch(){
+    {
+      TEST("modulated reads: off renders as before");
+      testModulationOff<4>();
+      testModulationOff<8>();
+      testModulationOff<16>();
+    }
+    {
+      TEST("modulated reads: depth, rate and pitch");
+      testModulationPitch<4>();
+      testModulationPitch<8>();
+      testModulationPitch<16>();
+    }
+    {
+      TEST("modulated reads: no energy loss");
+      testModulationDecay<4>();
+      testModulationDecay<8>();
+      testModulationDecay<16>();
+    }
+    {
+      TEST("modulated reads: lossless bounded");
+      testModulationLossless<4>();
+      testModulationLossless<8>();
+      testModulationLossless<16>();
+    }
+    {
+      TEST("modulated reads: blocks, fades, reset");
+      testModulationBlocks<4>();
+      testModulationBlocks<8>();
+      testModulationBlocks<16>();
+    }
+    {
+      TEST("delay moves keeping the design");
+      testKeepDesign();
+    }
     {
       TEST("default delays");
       testDefaults<4>();

@@ -4,7 +4,9 @@
  * lossless, TVMatrix, static circulant and dense-matrix (N^2 MAC)
  * variants of the two-stage (and lossless dense), and the two-stage while
  * its delays crossfade without a break (setDelays() at every fade's end;
- * the filter redesigns are in it). Prints ns and timestamp counter cycles
+ * the filter redesigns are in it) and fading with the design kept
+ * (setDelays(d, false)); ModulatedFDN's reads (0.3 ms at 2.5 Hz, Hermite
+ * and Lagrange-3, lossless, and the shelf), and at depth 0. Prints ns and timestamp counter cycles
  * (x86 only; the TSC runs at the nominal clock, not the boosted one) per
  * output sample, the cost of one setT60(), and of picking the default
  * delays at other sample rates (getDefaultDelays(sr)); then GroupedFDN at
@@ -71,11 +73,14 @@ static void print(const char* name, int n, Cost c){
 }
 
 // mode: 0 mono, 1 stereo, 2 lossless, 3 TVMatrix, 4 fading, 5 dense matrix,
-// 6 lossless dense, 7 circulant (static Mixer); grouped (G > 1)
+// 6 lossless dense, 7 circulant (static Mixer), 11 fading, the design
+// kept; with MOD, a ModulatedFDN: 8 modulated (Hermite), 9 modulated
+// (Lagrange-3), 10 lossless modulated, 12 depth 0; grouped (G > 1)
 // FDNs have their groups coupled, at T60 and T60B
-template<size_t N, class A, size_t G = 1>
+template<size_t N, class A, size_t G = 1, bool MOD = false>
 static Cost run(int mode){
-  FDN<N, A, G>* f = FDN<N, A, G>::create(SR, T60, 4096);
+  typedef FDN<N, A, G, MOD> F;
+  F* f = F::create(SR, T60, 4096);
   if(G > 1){
     f->setGroupT60(1, T60B);
     f->setCoupling(0.1f);
@@ -100,6 +105,14 @@ static Cost run(int mode){
   }
   if(mode == 7)
     f->setMatrix(MIXER_CIRCULANT);
+  if constexpr(MOD){
+    if(mode != 12)
+      f->setModulation(0.0003f * SR, 2.5f);
+    if(mode == 9)
+      f->setModulationInterpolation(DELAY_LAGRANGE3);
+  }
+  if(mode == 10)
+    f->setLossless(true);
   if(mode == 3){
     f->setTimeVarying(true);
     f->getTVMatrix().setRate(1.0f);
@@ -112,6 +125,8 @@ static Cost run(int mode){
     for(long i = 0; i < SAMPLES; i += BLOCK){
       if(mode == 4 && !f->isFading())
         f->setDelays(sizes[size ^= 1]);
+      if(mode == 11 && !f->isFading())
+        f->setDelays(sizes[size ^= 1], false);
       if(mode == 1)
         f->process(in, left, right, BLOCK);
       else
@@ -119,7 +134,7 @@ static Cost run(int mode){
       sink = left[0];
     }
   });
-  FDN<N, A, G>::destroy(f);
+  F::destroy(f);
   return c;
 }
 
@@ -156,7 +171,13 @@ static void rows(){
   print("two-stage, dense", N, run<N, TwoStageT60Filter>(5));
   print("lossless dense", N, run<N, TwoStageT60Filter>(6));
   print("two-stage, fading", N, run<N, TwoStageT60Filter>(4));
+  print("two-stage, fading, kept", N, run<N, TwoStageT60Filter>(11));
+  print("two-stage, ModulatedFDN, 0", N, run<N, TwoStageT60Filter, 1, true>(12));
+  print("two-stage, modulated", N, run<N, TwoStageT60Filter, 1, true>(8));
+  print("two-stage, modulated L3", N, run<N, TwoStageT60Filter, 1, true>(9));
+  print("lossless modulated", N, run<N, TwoStageT60Filter, 1, true>(10));
   print("shelf, mono", N, run<N, ShelfT60Filter>(0));
+  print("shelf, modulated", N, run<N, ShelfT60Filter, 1, true>(8));
   print("one-pole, mono", N, run<N, OnePoleT60Filter>(0));
 }
 
