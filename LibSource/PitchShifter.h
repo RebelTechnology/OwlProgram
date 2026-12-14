@@ -48,6 +48,18 @@
  * 17 cents on a 1 kHz output, 7 on 2.5 kHz). Longer grains slip less. Dense
  * material (a reverb tail) has no single period and no consistent slip.
  *
+ * Pitch-synchronous jumps (setSyncRange(), off by default) remove the slip
+ * and the cancellation on tonal input, as SOLA places its segments: each
+ * head jumps to up to the range past its nominal delay, to the lag (refined
+ * to a fraction of a sample) where the input best correlates with what the
+ * head before it reads. A tone whose period fits in the range then reaches
+ * every head in phase whatever the grain: no slip, and the AM is the law's
+ * own on correlated material (equal power 3 dB, equal gain 0) at any input
+ * frequency, so equal gain suits tonal input. The range should cover the
+ * longest period to align (480 samples: 100 Hz). The heads' spacing then
+ * moves by up to the range from one sweep to the next, which smears the
+ * comb over those lags, and the latency grows by half the range.
+ *
  * Figures from the owl-fx rows (eval/cases/blk_pitchshifter.mk), an octave
  * up, linear reads; comb: the average comb's peaks over its mean level, on
  * white noise; AM: envelope peak over trough of a sine with the heads in
@@ -69,6 +81,16 @@
  * | 3 heads                       | 6.0 dB | 0 dB        | 0.5 dB     | 35 dB     |
  * | 4 heads                       | 7.2 dB | 0 dB        | 0 dB       | 9.4 dB    |
  *
+ * With setSyncRange(480), any grain from 10 to 100 ms and shifts of +12,
+ * +7 and -12: the slip of 1234 and 997 Hz inputs is under 0.004 cents, and
+ * the comb (at the nominal lag) 0.1 to 0.4 dB:
+ *
+ * | Layout (50 ms grain, sync 480) | AM in phase | quadrature | antiphase |
+ * |--------------------------------|-------------|------------|-----------|
+ * | 2 heads, crossfade 1, power    | 2.9 dB      | 2.9 dB     | 2.9 dB    |
+ * | 2 heads, crossfade 1, gain     | 0 dB        | 0 dB       | 0 dB      |
+ * | 4 heads                        | 0 dB        | 0 dB       | 0 dB      |
+ *
  * The shift is in semitones, within +-max_shift. setQuantise(true) rounds
  * it to whole semitones with a little hysteresis, so a knob near the middle
  * of two semitones doesn't flip between them. A new shift or ratio takes
@@ -82,12 +104,15 @@
  * matters. With a ratio of 1 the heads stand still: a two-head shifter with
  * crossfade 1, or a three or four-head one, stays a static comb.
  *
- * Memory: create() allocates the line, `heads*maxGrain + 2*blocksize + 4`
- * floats rounded up to a power of two (two heads, maxGrain 4800, block 32:
- * 16384 floats, 64 KB, SDRAM on the OWL), and a blocksize scratch buffer.
- * Nothing is allocated while processing. Per sample each sounding head costs
- * one ramped DelayLine read and, in its fades, a 9th-order polynomial (or
- * none for the linear law).
+ * Memory: create() allocates the line, `heads*maxGrain + 2*blocksize + 4 +
+ * 2*maxSync` floats rounded up to a power of two (two heads, maxGrain 4800,
+ * block 32, maxSync 0 or 480: 16384 floats, 64 KB, SDRAM on the OWL), and a
+ * blocksize scratch buffer. Nothing is allocated while processing. Per
+ * sample each sounding head costs one ramped DelayLine read and, in its
+ * fades, a 9th-order polynomial (or none for the linear law). A synchronous
+ * jump adds a search of about 2*64² + 4*range²/64 multiply-adds (24k for
+ * 480; 6 us on the host bench, Tools/bench/PitchShifterBench.cpp), all in
+ * the block where the head jumps.
  *
  * The method is DelayLine's interpolation; Thiran reads, which ring when the
  * delay moves, are not allowed.
@@ -134,6 +159,9 @@ private:
   size_t regionCount;
   /** Fades: gain = scale * shape(u), u in [0, 1] across the fade */
   float scale;
+  int32_t maxSync;
+  /** The pitch-synchronous search span, in samples (0: off) */
+  int32_t sync;
 
   int32_t range() const {
     return (int32_t)heads*grain;
@@ -220,6 +248,84 @@ private:
     }
   }
 
+  /**
+   * sum x[c - j] x[c - lag - j] and sum x[c - lag - j]² over j in [0, span)
+   * by stride: r = the first over the square root of the second (0 in silence)
+   */
+  float correlation(size_t c, int32_t lag, int32_t span, int32_t stride) const {
+    const float* x = line->getData();
+    const size_t mask = line->getSize() - 1;
+    float xy = 0, yy = 0;
+    for(int32_t j=0; j<span; j+=stride){
+      float a = x[(c - j) & mask];
+      float b = x[(c - lag - j) & mask];
+      xy += a*b;
+      yy += b*b;
+    }
+    return yy > 1e-12f ? xy/sqrtf(yy) : 0.0f;
+  }
+
+  /**
+   * Head k's delay for the sweep it starts at sample o of the block, nominally
+   * nom: the delay in [nom, nom + sync] whose lag from the head that started
+   * its sweep before it best correlates the last sync samples those two
+   * delays read, so that a periodic input reaches both in phase. A coarse
+   * search (every step-th lag and sample) finds the peak, a full-resolution
+   * one around it refines it, and a parabola through the peak and its
+   * neighbours gives its fraction. Without a positive peak (silence, or the
+   * reference head jumped this block), the middle of the span.
+   */
+  DelayTime align(size_t k, DelayTime nom, size_t o, size_t len, DelayTime start,
+                  const DelayTime* startDelays, float velocity) const {
+    const DelayTime middle(nom.samples + sync/2, nom.fraction);
+    const int32_t R = range();
+    const size_t ref = velocity < 0 ? (k + heads - 1) % heads : (k + 1) % heads;
+    int32_t ps = start.samples + (int32_t)ref*grain;
+    if(ps >= R)
+      ps -= R;
+    float p = (ps + start.fraction) + o*velocity;
+    if(p < 0 || p >= R)
+      return middle;
+    const DelayTime dr(startDelays[ref].samples, startDelays[ref].fraction + o*velocity);
+    // lags D with dr + D in [nom, nom + sync]
+    const float from = nom.difference(dr);
+    const int32_t lo = (int32_t)ceilf(from);
+    const int32_t hi = (int32_t)floorf(from + sync);
+    // the newest sample the reference reads, one before its next one
+    const size_t c = line->getWriteIndex() - len + o - 1 - dr.samples;
+    const int32_t step = max(1, sync/64);
+    int32_t best = lo;
+    float peak = -1;
+    for(int32_t lag=lo; lag<=hi; lag+=step){
+      float r = correlation(c, lag, sync, step);
+      if(r > peak){
+        peak = r;
+        best = lag;
+      }
+    }
+    const int32_t a = max(lo, best - step + 1), b = min(hi, best + step - 1);
+    peak = -1;
+    for(int32_t lag=a; lag<=b; ++lag){
+      float r = correlation(c, lag, sync, 1);
+      if(r > peak){
+        peak = r;
+        best = lag;
+      }
+    }
+    if(!(peak > 0))
+      return middle;
+    float fraction = 0;
+    if(best > lo && best < hi){
+      float r0 = correlation(c, best - 1, sync, 1);
+      float r2 = correlation(c, best + 1, sync, 1);
+      float curve = r0 - 2*peak + r2;
+      if(curve < 0)
+        fraction = clamp(0.5f*(r0 - r2)/curve, -0.5f, 0.5f);
+    }
+    float offset = clamp((best + fraction) - from, 0.0f, (float)sync);
+    return DelayTime(nom.samples, nom.fraction + offset);
+  }
+
   /** Heads' reads and gains for the last len (<= blocksize) samples written */
   void readHeads(float* out, size_t len){
     memset(out, 0, len*sizeof(float));
@@ -228,6 +334,10 @@ private:
     const float inc = velocity/R;
     const float silentFrom = heads == 2 ? 0.5f + 0.5f*crossfade : 2.0f;
     const DelayTime start = position;
+    DelayTime startDelays[max_heads];
+    if(sync > 0)
+      for(size_t k=0; k<heads; ++k)
+        startDelays[k] = delays[k];
     for(size_t k=0; k<heads; ++k){
       DelayTime pos(start.samples + (int32_t)k*grain, start.fraction);
       if(pos.samples >= R)
@@ -264,6 +374,8 @@ private:
           // the head's gain is zero here: it starts its next sweep
           pos.samples += pos.samples < 0 ? R : -R;
           d = DelayTime(pos.samples + base, pos.fraction);
+          if(sync > 0)
+            d = align(k, d, o, len, start, startDelays, velocity);
         }
       }
       if(k == 0)
@@ -273,11 +385,12 @@ private:
   }
 
 public:
-  PitchShifter(DelayLine<im>* line, float* scratch, size_t blocksize, size_t heads, int32_t maxGrain):
+  PitchShifter(DelayLine<im>* line, float* scratch, size_t blocksize, size_t heads, int32_t maxGrain,
+               int32_t maxSync = 0):
     line(line), scratch(scratch), blocksize(blocksize), heads(clamp(heads, (size_t)2, max_heads)),
     maxGrain(max(maxGrain, min_grain)), grain(min(default_grain, max(maxGrain, min_grain))),
     crossfade(1.0f), law(XFADE_EQUAL_POWER), requestedShift(0), shift(0), ratio(1),
-    quantised(false), hysteresis(default_hysteresis) {
+    quantised(false), hysteresis(default_hysteresis), maxSync(max(maxSync, (int32_t)0)), sync(0) {
     configure();
     reset();
   }
@@ -376,9 +489,28 @@ public:
     hysteresis = max(semitones, 0.0f);
   }
 
+  int32_t getMaxSyncRange() const {
+    return maxSync;
+  }
+
+  int32_t getSyncRange() const {
+    return sync;
+  }
+
+  /**
+   * Pitch-synchronous jumps: each head starts its sweep up to `samples`
+   * (within [0, getMaxSyncRange()]) past its nominal delay, where it best
+   * correlates with the head before it, so that a tone with a period up to
+   * `samples` neither slips nor cancels at the handoffs. 0: off, the heads
+   * jumping by exactly one sweep. Takes effect at each head's next jump.
+   */
+  void setSyncRange(float samples){
+    sync = (int32_t)clamp(samples + 0.5f, 0.0f, (float)maxSync);
+  }
+
   /** The heads' mean delay, in samples: the shifter's latency for a sustained sound */
   float getLatency() const {
-    return base + 0.5f*range();
+    return base + 0.5f*range() + 0.5f*sync;
   }
 
   /** The heads back to the start of their sweeps (a click if sounding; for a reset or preset load) */
@@ -408,14 +540,17 @@ public:
 
   /**
    * A shifter of `heads` (2 to max_heads) heads, for grains up to maxGrain
-   * samples, processing at most blocksize samples at a time (longer calls
-   * are split)
+   * samples and pitch-synchronous search spans up to maxSync samples,
+   * processing at most blocksize samples at a time (longer calls are split)
    */
-  static PitchShifter<im>* create(int32_t maxGrain, size_t blocksize, size_t heads = 2){
+  static PitchShifter<im>* create(int32_t maxGrain, size_t blocksize, size_t heads = 2,
+                                  int32_t maxSync = 0){
     heads = clamp(heads, (size_t)2, max_heads);
     maxGrain = max(maxGrain, min_grain);
-    DelayLine<im>* line = DelayLine<im>::create(heads*maxGrain + 2*blocksize + 4);
-    return new PitchShifter<im>(line, new float[blocksize], blocksize, heads, maxGrain);
+    maxSync = max(maxSync, (int32_t)0);
+    // a head sweeps up to sync past its nominal delay; the search reads sync further back
+    DelayLine<im>* line = DelayLine<im>::create(heads*maxGrain + 2*blocksize + 4 + 2*maxSync);
+    return new PitchShifter<im>(line, new float[blocksize], blocksize, heads, maxGrain, maxSync);
   }
 
   static void destroy(PitchShifter<im>* obj){
