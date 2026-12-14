@@ -4,8 +4,16 @@
 /*
  * Unit test for FDN.h, at N = 4, 8 and 16:
  *
- *   defaults     the delays are pairwise co-prime, with no two different sets
- *                of up to 4 lines (2 at N = 16) of equal total delay
+ *   defaults     at 44.1-192 kHz, the delays are primes within 5% of the
+ *                48 kHz ones scaled, with no dependency of order up to
+ *                DEPENDENCY_ORDER; the 48 kHz table at 48 kHz; co-prime at
+ *                any rate
+ *   dependency   the order rule (Schlecht's thesis, eq. 5.33) flags
+ *                Schlecht's degenerate set at order 3
+ *   fade         a delay change on a sine crossfades with at most 1.5 times
+ *                the steady output's curvature (a jump has over 5 times);
+ *                changes during a fade wait for it; block size leaves it
+ *                unchanged; 40 lossless fades keep the energy within 5%
  *   lossless     an impulse's energy in the lines holds within 1e-4 dB over
  *                2 s (Hadamard, Householder, TVMatrix), 3e-3 dB with delays
  *                of 5-35 samples, shorter than a chunk
@@ -76,41 +84,33 @@ public:
     return a;
   }
 
-  // two different multisets of at most `order` delays with the same sum
-  // (disjoint ones: a shared delay cancels to a lower order)
+  // a dependency of order <= order (Schlecht's thesis, eq. 5.33): counts q1 of
+  // at most `order` delays and q2 of any number, on disjoint lines (shared
+  // lines cancel to a lower order), with q1.m = q2.m. For each q1, whether
+  // its sum is reachable with the lines it leaves out.
   static bool dependent(const int* m, size_t n, int order){
-    const int maxSum = 4 * 4096;
-    static int8_t used[4 * 4096 + 1][16];
-    static bool seen[4 * 4096 + 1];
-    memset(seen, 0, sizeof(seen));
-    int8_t q[16];
+    int top = 0;
+    for(size_t i = 0; i < n; ++i)
+      top = max(top, m[i]);
+    const int maxSum = order * top;
+    bool* reach = new bool[maxSum + 1];
     bool found = false;
-    // enumerate non-decreasing index sequences of length 1..order
     for(int k = 1; k <= order && !found; ++k){
-      int idx[4];
-      for(int j = 0; j < k; ++j)
-        idx[j] = 0;
-      while(true){
+      int idx[4] = {0, 0, 0, 0};
+      while(!found){
         int sum = 0;
-        memset(q, 0, sizeof(q));
+        bool in[16] = {};
         for(int j = 0; j < k; ++j){
           sum += m[idx[j]];
-          q[idx[j]]++;
+          in[idx[j]] = true;
         }
-        if(sum <= maxSum){
-          if(seen[sum]){
-            bool disjoint = true;
-            for(size_t i = 0; i < n; ++i)
-              disjoint = disjoint && !(q[i] && used[sum][i]);
-            if(disjoint){
-              found = true;
-              break;
-            }
-          }else{
-            seen[sum] = true;
-            memcpy(used[sum], q, sizeof(q));
-          }
-        }
+        memset(reach, 0, maxSum + 1);
+        reach[0] = true;
+        for(size_t i = 0; i < n; ++i)
+          if(!in[i])
+            for(int s = m[i]; s <= sum; ++s)
+              reach[s] = reach[s] || reach[s - m[i]];
+        found = reach[sum];
         int j = k - 1;
         while(j >= 0 && idx[j] == (int)n - 1)
           --j;
@@ -121,21 +121,203 @@ public:
           idx[l] = idx[j];
       }
     }
+    delete[] reach;
     return found;
+  }
+
+  static bool isPrime(int p){
+    if(p < 2)
+      return false;
+    for(int d = 2; d * d <= p; ++d)
+      if(p % d == 0)
+        return false;
+    return true;
   }
 
   template<size_t N>
   void testDefaults(){
-    const int* m = FDN<N>::getDefaultDelays();
-    bool coprime = true;
+    const int order = FDN<N>::DEPENDENCY_ORDER;
+    const int* ref = FDN<N>::getDefaultDelays();
+    const float rates[] = {44100, 48000, 88200, 96000, 176400, 192000};
+    for(float sr : rates){
+      int m[N];
+      FDN<N>::getDefaultDelays(sr, m);
+      bool primes = true, near = true, coprime = true;
+      for(size_t i = 0; i < N; ++i){
+        primes = primes && isPrime(m[i]);
+        near = near && fabsf(m[i] / (ref[i] * sr / 48000) - 1) <= 0.05f;
+        for(size_t j = i + 1; j < N; ++j)
+          coprime = coprime && gcd(m[i], m[j]) == 1;
+      }
+      CHECK(primes);
+      CHECK(coprime);
+      CHECK(near);
+      CHECK(!dependent(m, N, order));
+      if(sr == 48000){
+        CHECK(memcmp(m, ref, sizeof(m)) == 0);
+      }
+      // the two-stage filter's 16 kHz band needs more than 32 kHz
+      FDN<N, ShelfT60Filter>* f = FDN<N, ShelfT60Filter>::create(sr);
+      CHECK_EQUAL(f->getDelay(N - 1), m[N - 1]);
+      FDN<N, ShelfT60Filter>::destroy(f);
+    }
+    // co-prime at any rate, the order kept or not
+    const float odd[] = {8000, 11025, 16000, 22050, 24000, 32000, 50000, 64000};
+    for(float sr : odd){
+      int m[N];
+      FDN<N>::getDefaultDelays(sr, m);
+      bool coprime = true;
+      for(size_t i = 0; i < N; ++i)
+        for(size_t j = i + 1; j < N; ++j)
+          coprime = coprime && isPrime(m[i]) && gcd(m[i], m[j]) == 1;
+      CHECK(coprime);
+    }
+    // the library's own test agrees with this one
+    uint16_t ways[4 * 2909 + 1];
+    CHECK(FDN<N>::independent(ref, N, ways, sizeof(ways) / sizeof(ways[0])));
+  }
+
+  void testDependencies(){
+    // Schlecht's degenerate set: 4 * 307 + 907 = 2 * 557 + 1021, order 3
+    const int bad[] = {307, 557, 907, 1021};
+    CHECK(dependent(bad, 4, 3));
+    CHECK(!dependent(bad, 4, 2));
+    uint16_t ways[4 * 1021 + 1];
+    CHECK(!FDN<4>::independent(bad, 4, ways, sizeof(ways) / sizeof(ways[0])));
+    // order 2 with both sides of two: 307 + 1021 = 557 + 771
+    const int pair[] = {307, 557, 771, 1021};
+    CHECK(dependent(pair, 4, 2));
+    // order 1: 49 + 51 = 100
+    const int one[] = {49, 51, 100};
+    CHECK(dependent(one, 3, 1));
+    // order 3 at N = 8 and order 2 at N = 16, neither with both sides that short
+    const int d8[] = {1031, 1097, 1307, 1483, 1733, 1933, 2081, 2591};
+    const int d16[] = {727, 761, 797, 829, 971, 997, 1061, 1187,
+                       1231, 1307, 1429, 1511, 1583, 1801, 1987, 2027};
+    CHECK(dependent(d8, 8, 3));
+    CHECK(!dependent(d8, 8, 2));
+    CHECK(dependent(d16, 16, 2));
+  }
+
+  // the default delays times scale, rounded
+  template<size_t N>
+  static void scaled(float scale, int* d){
     for(size_t i = 0; i < N; ++i)
-      for(size_t j = i + 1; j < N; ++j)
-        coprime = coprime && gcd(m[i], m[j]) == 1;
-    CHECK(coprime);
-    CHECK(!dependent(m, N, N == 16 ? 2 : 4));
-    // the check can tell: 307 + 1021 = 557 + 771
-    const int bad[] = {307, 557, 771, 1021};
-    CHECK(dependent(bad, 4, 2));
+      d[i] = (int)(FDN<N>::getDefaultDelays()[i] * scale + 0.5f);
+  }
+
+  // largest |second difference| of y over [from, to)
+  static float bend(const float* y, size_t from, size_t to){
+    float m = 0;
+    for(size_t i = max(from, (size_t)2); i < to; ++i)
+      m = max(m, fabsf(y[i] - 2 * y[i - 1] + y[i - 2]));
+    return m;
+  }
+
+  template<size_t N>
+  void testFade(){
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    int big[N], small[N];
+    scaled<N>(1.2f, big);
+    scaled<N>(0.9f, small);
+    // before it runs, a change is at once
+    FDN<N>* f = FDN<N>::create(SR, t60, 2 * 2909 + 1);
+    f->setDelays(big);
+    CHECK(!f->isFading());
+    CHECK_EQUAL(f->getDelay(0), big[0]);
+    f->setDelays(FDN<N>::getDefaultDelays());
+
+    // a 997 Hz sine, steady after 1.5 s; the delays change at 1.5 s
+    FDN<N>* g = FDN<N>::create(SR, t60, 2 * 2909 + 1);
+    g->setFadeLength(0);
+    const size_t len = (size_t)(2.5f * SR), at = (size_t)(1.5f * SR);
+    float* x = new float[len];
+    float* a = new float[len];
+    float* b = new float[len];
+    for(size_t i = 0; i < len; ++i)
+      x[i] = 0.5f * sinf(2 * (float)M_PI * 997 * i / SR);
+    for(size_t n = 0; n < len; n += 32){
+      if(n == at){
+        f->setDelays(big);
+        g->setDelays(big);
+        CHECK(f->isFading());
+        CHECK_EQUAL(f->getDelay(N - 1), big[N - 1]);
+        CHECK(!g->isFading());
+      }
+      f->process(x + n, a + n, 32);
+      g->process(x + n, b + n, 32);
+    }
+    CHECK(!f->isFading());
+    float before = bend(a, at - 4800, at);
+    float after = bend(a, at + 4800, at + 9600);
+    float faded = bend(a, at, at + 4800);
+    float jumped = bend(b, at, at + 4800);
+    debugMessage("fade bend before, after", before, after);
+    debugMessage("fade bend fading, jumping", faded, jumped);
+    // the new delays change the steady output: compare with the louder side
+    const float steady = max(before, after);
+    CHECK(faded < 1.5f * steady);
+    CHECK(jumped > 5 * steady);
+
+    // a change during a fade waits for it; the latest is kept
+    f->setDelays(small);
+    float y[32];
+    f->process(x, y, 32);
+    f->setDelays(big);
+    f->setDelays(FDN<N>::getDefaultDelays());
+    CHECK_EQUAL(f->getDelay(0), FDN<N>::getDefaultDelays()[0]);
+    impulse(f, 1024 - 32, NULL, false);
+    CHECK(f->isFading());
+    impulse(f, 1024, NULL, false);
+    CHECK(!f->isFading());
+    // reset ends a fade at its delays
+    f->setDelays(small);
+    f->process(x, y, 32);
+    CHECK(f->isFading());
+    f->reset();
+    CHECK(!f->isFading());
+    CHECK_EQUAL(f->getDelay(1), small[1]);
+    FDN<N>::destroy(f);
+    FDN<N>::destroy(g);
+
+    // the block size leaves a fade unchanged
+    FDN<N>* p = FDN<N>::create(SR, t60, 2 * 2909 + 1);
+    FDN<N>* q = FDN<N>::create(SR, t60, 2 * 2909 + 1);
+    const size_t n = 8960, change = 4480; // a multiple of 32 and of 7
+    for(size_t i = 0; i < n; i += 32){
+      if(i == change)
+        p->setDelays(small);
+      p->process(x + i, a + i, 32);
+    }
+    for(size_t i = 0; i < n; i += 7){
+      if(i == change)
+        q->setDelays(small);
+      q->process(x + i, b + i, min((size_t)7, n - i));
+    }
+    float diff = 0;
+    for(size_t i = 0; i < n; ++i)
+      diff = max(diff, fabsf(a[i] - b[i]));
+    CHECK(diff < 1e-6f);
+    FDN<N>::destroy(p);
+    FDN<N>::destroy(q);
+
+    // lossless, 40 fades between two sizes: the energy stays bounded
+    FDN<N>* l = FDN<N>::create(SR, NULL, 2 * 2909 + 1);
+    l->setLossless(true);
+    impulse(l, 3200);
+    double e0 = stored(l);
+    double worst = 0;
+    for(int k = 0; k < 40; ++k){
+      l->setDelays(k & 1 ? small : big);
+      impulse(l, 2048, NULL, false);
+      worst = max(worst, stored(l) / e0);
+    }
+    debugMessage("fade N, lossless energy, worst ratio", (float)N, (float)worst);
+    CHECK(worst < 1.05);
+    FDN<N>::destroy(l);
+    delete[] x;
+    delete[] a;
+    delete[] b;
   }
 
   template<size_t N>
@@ -341,6 +523,16 @@ public:
       testDefaults<4>();
       testDefaults<8>();
       testDefaults<16>();
+    }
+    {
+      TEST("dependency check");
+      testDependencies();
+    }
+    {
+      TEST("delay changes crossfade");
+      testFade<4>();
+      testFade<8>();
+      testFade<16>();
     }
     {
       TEST("lossless mode keeps the energy");

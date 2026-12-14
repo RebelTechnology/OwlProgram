@@ -7,6 +7,7 @@
 #include "DelayLine.h"
 #include "Mixer.h"
 #include "T60Filter.h"
+#include "TimeChange.h"
 
 /**
  * A feedback delay network of N lines (Jot & Chaigne 1991): line i delays
@@ -38,16 +39,29 @@
  * float rounding (an infinite reverb). The matrix is a Mixer (Hadamard by
  * default) or, with setTimeVarying(true), the TVMatrix around it.
  *
- * Default delays, in samples at 48 kHz, are primes (so pairwise co-prime)
- * spread log-uniformly, with a geometric standard deviation of 1.35-1.39 and
- * no two different sets of up to 4 lines (2 lines at N = 16) with the same
- * total delay (Schlecht & Habets 2017):
+ * Default delays are primes (so pairwise co-prime) spread log-uniformly, with
+ * a geometric standard deviation of 1.32-1.39 and no dependency of order up
+ * to DEPENDENCY_ORDER (Schlecht & Habets 2017; Schlecht's thesis, eq. 5.33):
+ * no q1 != q2 counts of line visits with q1.m = q2.m and sum(q1) <= order,
+ * whatever sum(q2). Two echo paths then never land on the same sample
+ * unless one of them visits more than `order` lines. The thesis asks for
+ * order 2 at every N and 4 for N <= 8; 4 is out of reach at N = 8 with this
+ * spread, so N = 8 avoids order 3. At 48 kHz they are:
  *
- * | N  | Delays (samples)                                                       | Mean   |
- * |----|------------------------------------------------------------------------|--------|
- * | 4  | 1231 1627 2243 2909                                                    | 41.7 ms |
- * | 8  | 1031 1097 1307 1483 1733 1933 2081 2591                                | 34.5 ms |
- * | 16 | 727 761 797 829 971 997 1061 1187 1231 1307 1429 1511 1583 1801 1987 2027 | 26.3 ms |
+ * | N  | Delays (samples)                                                         | Mean    | Order |
+ * |----|--------------------------------------------------------------------------|---------|-------|
+ * | 4  | 1231 1627 2243 2909                                                      | 41.7 ms | 4 |
+ * | 8  | 1063 1217 1361 1543 1747 1973 2269 2543                                  | 35.7 ms | 3 |
+ * | 16 | 757 769 911 1033 1049 1151 1181 1237 1277 1291 1447 1523 1637 1721 1801 1973 | 27.0 ms | 2 |
+ *
+ * At other sample rates each delay is scaled by sr / 48 kHz and moved to a
+ * prime within 5%, the nearest that keeps the set free of those
+ * dependencies (getDefaultDelays(sr, out)): the same times in ms, and the
+ * same rule, at 44.1-192 kHz. Below 44.1 kHz the shorter delays leave no
+ * such set within 5%, and the delays are the nearest primes (co-prime,
+ * the order not kept). The search costs nothing at 48 kHz; on the host,
+ * 0.1 ms at 96 kHz, up to 17 ms at 44.1 kHz (N = 16) and up to 30 ms where
+ * it fails (FDNBench).
  *
  * Default gains are +-1/sqrt(N) sign patterns with flat Hadamard spectra, so
  * the Hadamard matrix spreads the input over every line on the first pass;
@@ -57,20 +71,32 @@
  * two-stage, about 400 log10f and three 10 x 10 solves each: on a parameter
  * change, not every block); the coefficients then ramp over the filters'
  * ramp length (setRampLength, default 1024 samples), and so does the
- * corrector's make-up gain. setDelays() changes the line lengths at once:
- * the read jumps and clicks, so change delays while silent or under a
- * crossfade, not as a live control.
+ * corrector's make-up gain. setDelays() crossfades every line from its old
+ * read to the new one over setFadeLength() samples (default DEFAULT_FADE),
+ * as TimeChange's XFADE does, and redesigns the filters for the new delays
+ * at the fade's start, so a size control can move live without clicks. The
+ * fade is equal gain (sin^2): a convex blend of the two reads is never
+ * louder than the louder of them, where equal power would lift correlated
+ * reads by up to 3 dB inside the loop, so a lossless or frozen FDN stays
+ * bounded (a longer delay re-reads some samples once: 40 fades in lossless
+ * mode move the stored energy by at most 5%); on uncorrelated reads the
+ * blend dips by up to 3 dB mid-fade. A change during a fade waits for it
+ * to end (only the latest is kept). Fading costs a second read and a blend
+ * per line, besides the redesign; a fade length of 0, or an FDN that has
+ * not run since create() or reset(), takes the new delays at once.
  *
  * Processing runs in chunks of at most CHUNK samples and no longer than the
- * shortest delay, so a delay of one sample works (at one sample per chunk).
- * Nothing is allocated outside create().
+ * shortest delay (old or new while fading), so a delay of one sample works
+ * (at one sample per chunk). Nothing is allocated outside create().
  *
  * Memory: line i takes the next power of two above m_i floats (the default
- * delays: 48, 80 and 104 kB at N = 4, 8, 16, which land in SDRAM); the
- * two-stage filters 2.2 kB each (N + 2 of them) and the scratch N * CHUNK
- * floats. create() allocates the FDN object (matrix, gains) first, then the
- * filters and scratch, then the lines, so the hot state takes the fast
- * heap segments. Host cycles per sample for each N:
+ * delays at 48 kHz: 48, 80 and 116 kB at N = 4, 8, 16, which land in SDRAM;
+ * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them)
+ * and the scratch (N + 1) * CHUNK floats. At rates other than 48 kHz,
+ * create() also takes, and frees, 2 * DEPENDENCY_ORDER times the longest
+ * delay in bytes to pick the delays. create() allocates the FDN object
+ * (matrix, gains) first, then the filters and scratch, then the lines, so
+ * the hot state takes the fast heap segments. Host cycles per sample for each N:
  * Tools/bench/FDNBench.cpp.
  */
 template<size_t N, class Attenuation = TwoStageT60Filter>
@@ -84,21 +110,184 @@ public:
   /** The T60 range the corrector designs for: a frozen band would need infinite correction */
   static constexpr float CORRECTOR_MAX_T60 = 60.0f;
   static constexpr float MIN_T60 = 1e-3f;
+  /** The highest order of dependency the default delays avoid */
+  static constexpr int DEPENDENCY_ORDER = N == 4 ? 4 : N == 8 ? 3 : 2;
+  static constexpr size_t DEFAULT_FADE = 1024;
+  /** The most dependency tests getDefaultDelays(sr) makes before it settles for co-prime */
+  static constexpr int SEARCH_LIMIT = 4096;
 
+  /** The default delays at 48 kHz */
   static const int* getDefaultDelays(){
     static const int d4[] = {1231, 1627, 2243, 2909};
-    static const int d8[] = {1031, 1097, 1307, 1483, 1733, 1933, 2081, 2591};
-    static const int d16[] = {727, 761, 797, 829, 971, 997, 1061, 1187,
-                              1231, 1307, 1429, 1511, 1583, 1801, 1987, 2027};
+    static const int d8[] = {1063, 1217, 1361, 1543, 1747, 1973, 2269, 2543};
+    static const int d16[] = {757, 769, 911, 1033, 1049, 1151, 1181, 1237,
+                              1277, 1291, 1447, 1523, 1637, 1721, 1801, 1973};
     return N == 4 ? d4 : N == 8 ? d8 : d16;
   }
 
+  /**
+   * The default delays at sr, N values: for each line, a prime within 5% of
+   * the 48 kHz delay times sr / 48000, nearest first, with the lines free of
+   * dependencies of order up to DEPENDENCY_ORDER (a depth-first search over
+   * the lines, of at most SEARCH_LIMIT tests); if the search fails, the
+   * nearest primes not yet taken. The 48 kHz table at 48 kHz. Other rates
+   * allocate (and free) scratch: for create(), not for the audio thread.
+   */
+  static void getDefaultDelays(float sr, int* out){
+    const int* ref = getDefaultDelays();
+    if(sr == 48000.0f){
+      memcpy(out, ref, N * sizeof(int));
+      return;
+    }
+    const float ratio = sr / 48000.0f;
+    // every candidate is below the longest target + 5% + a prime gap
+    const size_t size = (size_t)(DEPENDENCY_ORDER * (ref[N - 1] * ratio * 1.05f + 512)) + 1;
+    uint16_t* ways = new uint16_t[size];
+    memset(ways, 0, size * sizeof(uint16_t));
+    ways[0] = 1;
+    // rank[i]: which of line i's candidates, nearest first, it tries
+    int rank[N] = {};
+    size_t i = 0;
+    int tests = 0;
+    while(i < N && tests < SEARCH_LIMIT){
+      const float t = ref[i] * ratio;
+      const int p = nearestPrime(t, max(2, (int)(0.05f * t)), rank[i]);
+      if(p == 0){
+        // line i is out of candidates: the line before takes its next one
+        if(i == 0)
+          break;
+        rank[i] = 0;
+        --i;
+        removeDelay(ways, size, out[i]);
+        continue;
+      }
+      ++rank[i];
+      if(taken(out, i, p))
+        continue;
+      out[i] = p;
+      addDelay(ways, size, p);
+      ++tests;
+      if(noDependency(out, i + 1, ways)){
+        if(++i < N)
+          rank[i] = 0;
+      }else{
+        removeDelay(ways, size, p);
+      }
+    }
+    if(i < N)
+      for(size_t j = 0; j < N; ++j){
+        int k = 0;
+        do
+          out[j] = nearestPrime(ref[j] * ratio, INT32_MAX, k++);
+        while(taken(out, j, out[j]));
+      }
+    delete[] ways;
+  }
+
+  /**
+   * Whether the delays m[0..n) have no dependency of order up to
+   * DEPENDENCY_ORDER: no sum of at most that many of them (repeats allowed)
+   * is a sum of any other multiset of them. ways: scratch of size values, at
+   * least DEPENDENCY_ORDER * max(m) + 1 (false if it is not).
+   */
+  static bool independent(const int* m, size_t n, uint16_t* ways, size_t size){
+    int top = 0;
+    for(size_t i = 0; i < n; ++i)
+      top = max(top, m[i]);
+    if((size_t)DEPENDENCY_ORDER * top >= size)
+      return false;
+    memset(ways, 0, size * sizeof(uint16_t));
+    ways[0] = 1;
+    for(size_t i = 0; i < n; ++i)
+      addDelay(ways, size, m[i]);
+    return noDependency(m, n, ways);
+  }
+
 private:
+  static bool isPrime(int p){
+    if(p < 2)
+      return false;
+    for(int d = 2; d * d <= p; ++d)
+      if(p % d == 0)
+        return false;
+    return true;
+  }
+  /** The rank-th prime nearest to t (0 the nearest; ties go down) within span of it, or 0 */
+  static int nearestPrime(float t, int span, int rank){
+    const int c = (int)(t + 0.5f);
+    for(int d = 0; d <= span; ++d){
+      int cand[2] = {c - d, c + d};
+      if(fabsf(cand[1] - t) < fabsf(cand[0] - t)){
+        cand[0] = c + d;
+        cand[1] = c - d;
+      }
+      for(int k = 0; k < (d ? 2 : 1); ++k)
+        if(isPrime(cand[k]) && rank-- == 0)
+          return cand[k];
+    }
+    return 0;
+  }
+  /*
+   * ways[s]: how many multisets of the delays added sum to s. Counts wrap
+   * at 2^16, but a sum of at most DEPENDENCY_ORDER delays is made of at most
+   * DEPENDENCY_ORDER * max / min of them, and with these spreads no count
+   * comes near it; the wrap keeps removeDelay() exact anyway.
+   */
+  static void addDelay(uint16_t* ways, size_t size, int m){
+    for(size_t s = m; s < size; ++s)
+      ways[s] += ways[s - m];
+  }
+  static void removeDelay(uint16_t* ways, size_t size, int m){
+    for(size_t s = size - 1; s >= (size_t)m; --s)
+      ways[s] -= ways[s - m];
+  }
+  /** No multiset of 1..DEPENDENCY_ORDER of m[0..n) has a sum with another multiset in ways */
+  static bool noDependency(const int* m, size_t n, const uint16_t* ways){
+    for(int k = 1; k <= DEPENDENCY_ORDER; ++k){
+      // non-decreasing indices
+      size_t idx[DEPENDENCY_ORDER] = {};
+      while(true){
+        int sum = 0;
+        for(int j = 0; j < k; ++j)
+          sum += m[idx[j]];
+        if(ways[sum] > 1)
+          return false;
+        int j = k - 1;
+        while(j >= 0 && idx[j] == n - 1)
+          --j;
+        if(j < 0)
+          break;
+        ++idx[j];
+        for(int l = j + 1; l < k; ++l)
+          idx[l] = idx[j];
+      }
+    }
+    return true;
+  }
+  static bool taken(const int* m, size_t n, int p){
+    for(size_t i = 0; i < n; ++i)
+      if(m[i] == p)
+        return true;
+    return false;
+  }
+
   float sr;
   DelayLine<DELAY_INTEGER>* lines[N];
   Attenuation* filters[N];
   Attenuation* corrector[2];
+  /** The delays read, the outgoing ones while fading */
   int delays[N];
+  /** The delays set: the incoming ones while fading */
+  int target[N];
+  /** A change that arrived during a fade */
+  int pending[N];
+  bool hasPending = false;
+  bool fading = false;
+  /** Nothing has run since create() or reset(): the lines are silent */
+  bool silent = true;
+  size_t fadeLength = DEFAULT_FADE;
+  /** The current fade's length and position */
+  size_t fadeTotal = 0, fadePosition = 0;
   int minDelay;
   float t60s[BANDS];
   float b[N], cl[N], cr[N];
@@ -109,6 +298,8 @@ private:
   bool correcting = true;
   float* scratch;
   float* bufs[N];
+  /** The incoming read while fading */
+  float* fadeBuf;
   // corrector make-up gain, ramped linearly over `gainLeft` samples
   float gain, gainTarget, gainStep;
   size_t gainLeft = 0;
@@ -141,7 +332,7 @@ private:
     float t = t60 > MIN_T60 ? min(t60, CORRECTOR_MAX_T60) : MIN_T60;
     float e = 0;
     for(size_t i = 0; i < N; ++i){
-      float g2 = exp10f(T60Filter::gainDb(t, (float)delays[i], sr) / 10.0f);
+      float g2 = exp10f(T60Filter::gainDb(t, (float)target[i], sr) / 10.0f);
       e += g2 / max(1.0f - g2, 1e-9f);
     }
     return e;
@@ -168,7 +359,7 @@ private:
 
   void redesign(bool snap){
     for(size_t i = 0; i < N; ++i)
-      design(filters[i], t60s, (float)delays[i]);
+      design(filters[i], t60s, (float)target[i]);
     float t[BANDS];
     gainTarget = correctorDesign(t);
     for(size_t c = 0; c < 2; ++c)
@@ -201,16 +392,56 @@ private:
   }
 
   void updateMinDelay(){
-    minDelay = delays[0];
+    minDelay = min(delays[0], target[0]);
     for(size_t i = 1; i < N; ++i)
-      minDelay = min(minDelay, delays[i]);
+      minDelay = min(minDelay, min(delays[i], target[i]));
+  }
+
+  /** Fade to `to` (at once without fade), redesigning the filters for it */
+  void changeDelays(const int* to, bool fade){
+    if(to != target)
+      memcpy(target, to, sizeof(target));
+    if(!fade || memcmp(target, delays, sizeof(delays)) == 0){
+      memcpy(delays, target, sizeof(delays));
+      fading = false;
+    }else{
+      fading = true;
+      fadeTotal = fadeLength;
+      fadePosition = 0;
+    }
+    updateMinDelay();
+    redesign(false);
+  }
+
+  void endFade(){
+    memcpy(delays, target, sizeof(delays));
+    fading = false;
+    updateMinDelay();
+    if(hasPending){
+      hasPending = false;
+      changeDelays(pending, true);
+    }
   }
 
   /** One chunk of len <= min(CHUNK, minDelay) samples; right may be NULL */
   void processChunk(const float* in, float* left, float* right, size_t len){
+    float fade[CHUNK];
+    if(fading){
+      const float inc = 1.0f / fadeTotal;
+      for(size_t n = 0; n < len; ++n){
+        float g = TimeChange<DELAY_INTEGER>::quarterSine((fadePosition + n + 1) * inc);
+        fade[n] = g * g;
+      }
+    }
     for(size_t i = 0; i < N; ++i){
       // read before write: the sample m_i back from the one this chunk's write starts at
       lines[i]->read(bufs[i], len, DelayTime((int32_t)(delays[i] - (int)len), 0.0f));
+      if(fading){
+        lines[i]->read(fadeBuf, len, DelayTime((int32_t)(target[i] - (int)len), 0.0f));
+        float* __restrict a = bufs[i];
+        for(size_t n = 0; n < len; ++n)
+          a[n] += fade[n] * (fadeBuf[n] - a[n]);
+      }
       if(!lossless)
         filters[i]->process(bufs[i], bufs[i], len);
     }
@@ -235,16 +466,25 @@ private:
         s[n] += bi * in[n];
       lines[i]->write(s, len);
     }
+    if(fading){
+      fadePosition += len;
+      if(fadePosition >= fadeTotal)
+        endFade();
+    }
   }
 
   void run(const float* in, float* left, float* right, size_t len, bool stereo){
-    size_t chunk = min(CHUNK, (size_t)minDelay);
     // the output is written after the input is read: in may be left or right
     float x[CHUNK];
-    for(size_t n = 0; n < len; n += chunk){
-      size_t k = min(chunk, len - n);
+    silent = false;
+    for(size_t n = 0; n < len;){
+      // a fade ends on a chunk boundary, and the chunk limit changes with it
+      size_t k = min(min(CHUNK, (size_t)minDelay), len - n);
+      if(fading)
+        k = min(k, fadeTotal - fadePosition);
       memcpy(x, in + n, k * sizeof(float));
       processChunk(x, left + n, stereo ? right + n : NULL, k);
+      n += k;
     }
     if(!lossless && correcting){
       corrector[0]->process(left, left, len);
@@ -256,7 +496,8 @@ private:
 
   FDN(float sr, const float* bands): sr(sr), tv(sr) {
     memcpy(t60s, bands, sizeof(t60s));
-    memcpy(delays, getDefaultDelays(), sizeof(delays));
+    getDefaultDelays(sr, delays);
+    memcpy(target, delays, sizeof(target));
     updateMinDelay();
     const float g = 1.0f / sqrtf((float)N);
     const char* pb = N == 4 ? "+-++" : N == 8 ? "+++++-+-" : "++++++--+-+--++-";
@@ -292,17 +533,37 @@ public:
   }
 
   /**
-   * Line lengths in samples, N values, each clamped to 1 .. getMaxDelay();
-   * redesigns the line filters for the new lengths. The reads jump.
+   * Line lengths in samples, N values, each clamped to 1 .. getMaxDelay():
+   * a crossfade of getFadeLength() samples to them, redesigning the line
+   * filters for them; during a fade, the next fade, once it ends. At once
+   * with a fade length of 0 or before the FDN has run.
    */
   void setDelays(const int* samples){
+    int d[N];
     for(size_t i = 0; i < N; ++i)
-      delays[i] = max(1, min(samples[i], (int)getMaxDelay(i)));
-    updateMinDelay();
-    redesign(false);
+      d[i] = max(1, min(samples[i], (int)getMaxDelay(i)));
+    const bool fade = !silent && fadeLength > 0;
+    if(fading && fade){
+      memcpy(pending, d, sizeof(pending));
+      hasPending = true;
+    }else{
+      hasPending = false;
+      changeDelays(d, fade);
+    }
   }
+  /** Line i's delay as set: the incoming one while fading */
   int getDelay(size_t i) const {
-    return delays[i];
+    return hasPending ? pending[i] : target[i];
+  }
+  /** Length of later delay crossfades in samples; 0 changes delays at once */
+  void setFadeLength(size_t samples){
+    fadeLength = samples;
+  }
+  size_t getFadeLength() const {
+    return fadeLength;
+  }
+  bool isFading() const {
+    return fading;
   }
   /** The longest delay line i can hold */
   size_t getMaxDelay(size_t i) const {
@@ -384,8 +645,15 @@ public:
     return lines[i];
   }
 
-  /** Clear the lines and every filter state, keeping the design */
+  /** Clear the lines and every filter state, keeping the design; a delay fade, or one waiting, ends at its delays */
   void reset(){
+    if(hasPending){
+      hasPending = false;
+      changeDelays(pending, false);
+    }else if(fading){
+      changeDelays(target, false);
+    }
+    silent = true;
     for(size_t i = 0; i < N; ++i){
       lines[i]->clear();
       filters[i]->reset();
@@ -429,7 +697,8 @@ public:
       obj->filters[i] = makeFilter((Attenuation*)NULL, sr, (float)obj->delays[i], t);
     for(size_t ch = 0; ch < 2; ++ch)
       obj->corrector[ch] = makeFilter((Attenuation*)NULL, sr, sr, c);
-    obj->scratch = new float[N * CHUNK];
+    obj->scratch = new float[(N + 1) * CHUNK];
+    obj->fadeBuf = obj->scratch + N * CHUNK;
     for(size_t i = 0; i < N; ++i){
       obj->bufs[i] = obj->scratch + i * CHUNK;
       obj->lines[i] = DelayLine<DELAY_INTEGER>::create(max((size_t)obj->delays[i], maxDelay) + 1);
