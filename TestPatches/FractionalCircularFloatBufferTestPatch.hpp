@@ -92,6 +92,20 @@ public:
 	input[i] = v++;
       buffer->delay(input, output, input.getSize(), 20, 20);
       CHECK_CLOSE(output[0], input[0] - 20, 1e-3);
+    }
+    {
+      TEST("zero delay returns the input");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(16);
+      FloatArray input = FloatArray::create(8);
+      FloatArray output = FloatArray::create(8);
+      float v = 1;
+      for(int k=0; k<5; ++k){ // wraps, and the slot after the newest sample holds an older lap
+	for(size_t i=0; i<input.getSize(); ++i)
+	  input[i] = v++ * 0.37f;
+	buffer->delay(input, output, input.getSize(), 0);
+	for(size_t i=0; i<input.getSize(); ++i)
+	  CHECK_CLOSE(output[i], input[i], DEFAULT_TOLERANCE);
+      }
       FractionalCircularFloatBuffer::destroy(buffer);
       FloatArray::destroy(input);
       FloatArray::destroy(output);
@@ -105,6 +119,14 @@ public:
 	buffer->setReadIndex(pos);
 	CHECK_CLOSE(buffer->read(), buffer->readAt(pos), DEFAULT_TOLERANCE);
 	CHECK_CLOSE(buffer->getReadIndex(), fmodf(pos+1, 16), DEFAULT_TOLERANCE);
+    }
+    {
+      TEST("readAt the newest sample");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(16);
+      for(size_t i=0; i<40; ++i){
+	buffer->write(i*i*0.1f + 1);
+	size_t newest = (buffer->getWriteIndex()+15) % 16;
+	CHECK_CLOSE(buffer->readAt(newest), i*i*0.1f + 1, DEFAULT_TOLERANCE);
       }
       FractionalCircularFloatBuffer::destroy(buffer);
     }
@@ -123,6 +145,20 @@ public:
 	  CHECK_CLOSE(output[i], buffer->readAt(pos+i), DEFAULT_TOLERANCE);
 	CHECK_EQUAL(output[8], -1000);
 	CHECK_CLOSE(buffer->getReadIndex(), fmodf(pos+8, 16), DEFAULT_TOLERANCE);
+    }
+    {
+      TEST("readAt whole and fractional positions");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(16);
+      for(size_t i=0; i<24; ++i)
+	buffer->write(i*i*0.1f);
+      float* data = buffer->getData();
+      for(size_t j=0; j<16; ++j){
+	CHECK_CLOSE(buffer->readAt(j), data[j], DEFAULT_TOLERANCE);
+	if(j == 7) // newest sample: the next slot holds the oldest, its delta is from the previous lap
+	  continue;
+	float expected = data[j] + 0.25f*(data[(j+1)%16] - data[j]);
+	CHECK_CLOSE(buffer->readAt(j+0.25f), expected, 1e-4);
+	CHECK_CLOSE(buffer->readAt(j+16.25f), expected, 1e-4); // past the end wraps
       }
       FractionalCircularFloatBuffer::destroy(buffer);
     }

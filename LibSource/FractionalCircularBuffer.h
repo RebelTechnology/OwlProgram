@@ -93,30 +93,42 @@ public:
    */
   void read(T* dst, size_t len){
     size_t idx = (size_t)readpos;
-    float fraction = 1 - (readpos-idx);
-    idx = (idx+1) % size;
+    float fraction = readpos-idx;
     readpos += len;
     if(readpos >= size)
       readpos -= size;
-    size_t rem = size-idx;
-    T* pdata = data+idx;
-    T* pdelta = delta+idx;
-    if(len > rem){
-      len -= rem;
-      while(rem--)
-	*dst++ = *pdata++ + fraction*(*pdelta++);
-      pdata = data;
-      pdelta = delta;
+    // data and delta are read one slot apart, so they wrap at different samples:
+    // runs up to the last slot, which pairs with delta[0]
+    while(len){
+      size_t run = size-1-idx;
+      if(run > len)
+	run = len;
+      len -= run;
+      T* pdata = data+idx;
+      T* pdelta = delta+idx+1;
+      while(run--)
+	*dst++ = *pdata++ - fraction*(*pdelta++);
+      if(len){
+	*dst++ = data[size-1] - fraction*delta[0];
+	len--;
+	idx = 0;
+      }
     }
-    while(len--)
-      *dst++ = *pdata++ + fraction*(*pdelta++);
   }
-  
+
+  /**
+   * Read at @param index, interpolating towards the next sample; exact at whole
+   * indices even when the next sample is not written yet
+   */
   T readAt(float index){
     size_t idx = (size_t)index;
-    float fraction = 1 - (index-idx);
-    idx = (idx+1) % size;
-    return data[idx] + fraction*delta[idx];
+    float fraction = index-idx;
+    if(idx >= size) // a ramped delay reads up to a block past the end
+      idx -= size;
+    size_t next = idx+1;
+    if(next == size)
+      next = 0;
+    return data[idx] - fraction*delta[next];
   }
 
   size_t getWriteIndex(){
