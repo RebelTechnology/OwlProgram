@@ -5,8 +5,11 @@
  * sequence at 1000/s, and 300 ms tails at 1500/s. Prints pulses per output,
  * ns and timestamp counter cycles (x86 only; the TSC runs at the nominal
  * clock, not the boosted one) per sample, cycles per pulse, and the cost of
- * one configure(). Relative figures for one machine only: device CPU comes
- * from HIL.
+ * one configure(). The fading rows run the 300 ms tails inside a table fade
+ * (setFadeLength()) throughout, both tables read from the one line: their
+ * pulses are both tables', against the two instances a design would run
+ * otherwise. Relative figures for one machine only: device CPU comes from
+ * HIL.
  *
  * Build and run from the OwlProgram directory, with native.mk's Release flags:
  *
@@ -86,6 +89,33 @@ static void run(const char* name, float length, float density, float t60, size_t
   V::destroy(v);
 }
 
+/** As run(), every sample inside a fade from one T60 to another (one table change) */
+template<class V>
+static void runFade(const char* name, float length, float density, float t60, size_t outputs){
+  V* v = V::create(SR, length, density, outputs);
+  v->configure(density, length, t60);
+  v->setFadeLength(SAMPLES + BLOCK, XFADE_EQUAL_GAIN);
+  static float in[BLOCK], left[BLOCK], right[BLOCK];
+  for(size_t i = 0; i < BLOCK; ++i)
+    in[i] = (float)((i * 7919) % 113) / 113.0f - 0.5f;
+  int flip = 0;
+  Cost c = best(SAMPLES, [&]{
+    v->clear();
+    v->setT60(t60 * (1 + 0.1f * (++flip & 1)));
+    for(long i = 0; i < SAMPLES; i += BLOCK){
+      if(outputs > 1)
+        v->process(in, left, right, BLOCK);
+      else
+        v->process(in, left, BLOCK);
+      sink = left[0];
+    }
+  });
+  size_t pulses = v->getPulseCount();
+  printf("%-32s %4zu %7zu %10.2f %10.1f %8.2f %12s\n", name, outputs, 2 * pulses,
+         c.ns, c.cycles, c.cycles / (2 * pulses * outputs), "-");
+  V::destroy(v);
+}
+
 int main(){
   printf("block %zu\n%-32s %4s %7s %10s %10s %8s %12s\n", BLOCK, "sequence", "outs",
          "pulses", "ns/sample", "cyc/sample", "cyc/pulse", "configure cyc");
@@ -97,5 +127,9 @@ int main(){
   run<DarkVelvet>("DarkVelvet ER 80ms 1000/s", 0.08f, 1000, 0.3f, 1);
   run<DarkVelvet>("DarkVelvet tail 300ms 1500/s", 0.3f, 1500, 0.5f, 1);
   run<DarkVelvet>("DarkVelvet tail 300ms 1500/s", 0.3f, 1500, 0.5f, 2);
+  runFade<VelvetNoise>("VelvetNoise tail 300ms fading", 0.3f, 1500, 0.5f, 1);
+  runFade<VelvetNoise>("VelvetNoise tail 300ms fading", 0.3f, 1500, 0.5f, 2);
+  runFade<DarkVelvet>("DarkVelvet tail 300ms fading", 0.3f, 1500, 0.5f, 1);
+  runFade<DarkVelvet>("DarkVelvet tail 300ms fading", 0.3f, 1500, 0.5f, 2);
   return 0;
 }
