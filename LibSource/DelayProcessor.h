@@ -35,7 +35,9 @@ public:
     buffer.delay(input, output, input.getSize(), delay);
   }
   static DelayProcessor* create(size_t len){
-    return new DelayProcessor(new float[len], len);
+    DelayProcessor* obj = new DelayProcessor(new float[len], len);
+    obj->clear();
+    return obj;
   }
   static void destroy(DelayProcessor* obj){
     delete[] obj->buffer.getData();
@@ -63,20 +65,31 @@ public:
   void clear(){
     buffer.clear();
   }
+  /**
+   * Write @param input and return it delayed by the current (fractional) delay time.
+   * @note delays shorter than the buffer's min_delay are clipped to it
+   */
   float process(float input){
-    buffer.setDelay(delay);
     buffer.write(input);
-    return buffer.read();
+    float d = delay;
+    if(d < buffer.min_delay)
+      d = buffer.min_delay;
+    // Wrapped here rather than by readAt() to keep the float index small, where its precision is finer.
+    float index = (float)buffer.getWriteIndex() - 1 - d;
+    if(index < 0)
+      index += buffer.getSize();
+    return buffer.readAt(index);
   }
   /**
-   * Delay smoothly from the previous delay time to @param newDelay
+   * Delay by the current delay time; the delay is not smoothed between blocks.
    */
   void process(FloatArray input, FloatArray output){
-    // buffer.delay(input, output, input.getSize(), buffer.getFractionalDelay(), delay);
     buffer.delay(input, output, input.getSize(), delay);
   }
   static FractionalDelayProcessor* create(size_t len){
-    return new FractionalDelayProcessor(new float[len], len);
+    FractionalDelayProcessor* obj = new FractionalDelayProcessor(new float[len], len);
+    obj->clear();
+    return obj;
   }
   static void destroy(FractionalDelayProcessor* obj){
     delete[] obj->buffer.getData();
@@ -119,7 +132,9 @@ public:
     delay = newDelay;
   }
   static FastFractionalDelayProcessor* create(size_t len){
-    return new FastFractionalDelayProcessor(new float[len], new float[len], len);
+    FastFractionalDelayProcessor* obj = new FastFractionalDelayProcessor(new float[len], new float[len], len);
+    obj->clear();
+    return obj;
   }
   static void destroy(FastFractionalDelayProcessor* obj){
     delete[] obj->buffer.getData();
