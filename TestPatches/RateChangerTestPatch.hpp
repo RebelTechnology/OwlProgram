@@ -7,7 +7,9 @@
  * tone above the internal Nyquist frequency doesn't come back, a tank delay
  * of D internal samples sounds D/ratio fs samples long, the block size
  * doesn't matter, glides and steps of the ratio keep the output
- * continuous, and the scales snap with hysteresis.
+ * continuous, several up() channels after one down() each match a
+ * RateChanger of their own, getPhase() tracks the internal time, and the
+ * scales snap with hysteresis.
  */
 class RateChangerTestPatch : public TestPatch {
 public:
@@ -220,6 +222,82 @@ public:
       render(rc, LEN);
       CHECK_EQUAL(rms(0), 0.0f);
       RateChanger::destroy(rc);
+    }
+    {
+      TEST("channels");
+      // one down() and three up()s, each channel its own tank delay, match
+      // three single-channel RateChangers sample for sample
+      sine(3000);
+      const size_t delays[3] = {0, 7, 100};
+      float* outs[3];
+      for(float r : {1.0f, 29761.0f/48000, 0.5f}){
+        for(size_t c=0; c<3; ++c){
+          RateChanger* one = RateChanger::create(BLOCK, 0.5f);
+          one->setRatio(r);
+          one->reset();
+          render(one, LEN / 4, BLOCK, delays[c]);
+          outs[c] = new float[LEN / 4];
+          memcpy(outs[c], out, LEN / 4*sizeof(float));
+          RateChanger::destroy(one);
+        }
+        RateChanger* rc = RateChanger::create(BLOCK, 0.5f, RateChanger::default_taps,
+                                              RateChanger::default_stopband, 3);
+        CHECK_EQUAL((int)rc->getChannels(), 3);
+        rc->setRatio(r);
+        rc->reset();
+        Tank tanks[3];
+        float* ys[3];
+        for(size_t c=0; c<3; ++c){
+          tanks[c].delay = delays[c];
+          ys[c] = new float[LEN / 4];
+        }
+        float y[BLOCK];
+        for(size_t n=0; n<LEN / 4; n+=BLOCK){
+          size_t k = rc->down(in + n, internal, BLOCK);
+          for(size_t c=0; c<3; ++c){
+            memcpy(y, internal, k*sizeof(float));
+            tanks[c].process(y, k);
+            rc->up(y, k, ys[c] + n, BLOCK, c);
+          }
+        }
+        for(size_t c=0; c<3; ++c){
+          float worst = 0;
+          for(size_t i=0; i<LEN / 4; ++i)
+            worst = max(worst, fabsf(outs[c][i] - ys[c][i]));
+          CHECK_EQUAL(worst, 0.0f);
+          delete[] outs[c];
+          delete[] ys[c];
+        }
+        RateChanger::destroy(rc);
+      }
+    }
+    {
+      TEST("phase");
+      // the internal time, samples produced plus getPhase(), advances by
+      // ratio*len each block, at a fixed ratio and while it glides
+      memset(in, 0, LEN*sizeof(float));
+      for(float g : {0.0f, 4800.0f}){
+        RateChanger* rc = RateChanger::create(64, 0.25f);
+        rc->setGlide(g);
+        rc->reset();
+        CHECK_EQUAL(rc->getPhase(), 0.0f);
+        double time = 0;
+        size_t total = 0;
+        float worst = 0;
+        for(size_t n=0, b=0, m=0; n<LEN; n+=m, ++b){
+          rc->setRatio(b % 400 < 200 ? 29761.0f/48000 : 0.3f);
+          m = min(1 + (b*37) % 64, LEN - n); // any block length up to 64
+          size_t k = rc->down(in + n, internal, m);
+          rc->up(internal, k, out, m);
+          time += (double)rc->getRatio()*m;
+          total += k;
+          float p = rc->getPhase();
+          CHECK(p >= 0 && p < 1);
+          worst = max(worst, (float)fabs(total + p - time));
+        }
+        CHECK(worst < 0.01f);
+        RateChanger::destroy(rc);
+      }
     }
     {
       TEST("scales");
