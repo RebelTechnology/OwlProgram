@@ -98,7 +98,7 @@ public:
   void setAllPass(float fc, float q){
     const float k = kvalue(fc, q);
     m0 = 1.0f;
-    m1 = 2.0f * k;
+    m1 = -2.0f * k;
     m2 = 0.0f;
   }
 protected:
