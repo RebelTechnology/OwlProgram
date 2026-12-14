@@ -1,0 +1,108 @@
+/*
+ * Host micro-benchmark: the T60Filter.h designs against a plain one-pole
+ * and a 10-stage BiquadFilter, block size 32; also the cost of one redesign
+ * (a setter call). Prints ns/sample (ns/design), for relative comparison on
+ * one machine only: device CPU comes from HIL.
+ *
+ * Build and run from the OwlProgram directory, with native.mk's Release flags:
+ *
+ *   g++ -std=gnu++17 -Os -ffast-math -include stddef.h -ILibSource -ISource \
+ *     Tools/bench/T60FilterBench.cpp -o /tmp/T60FilterBench && /tmp/T60FilterBench
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <chrono>
+#include "T60Filter.h"
+
+extern "C" void assert_failed(const char* msg, const char* location, int line){
+  printf("assert failed: %s %s %d\n", msg, location, line);
+  exit(1);
+}
+
+static const float SR = 48000;
+static const size_t BLOCK = 32;
+static const long SAMPLES = 48000L * 200;
+static volatile float sink;
+
+template<class F>
+static double best(long count, F f){
+  double t = 1e30;
+  for(int rep = 0; rep < 5; ++rep){
+    auto start = std::chrono::steady_clock::now();
+    f();
+    std::chrono::duration<double, std::nano> dt = std::chrono::steady_clock::now() - start;
+    t = dt.count() / count < t ? dt.count() / count : t;
+  }
+  return t;
+}
+
+// ns/sample of block(in, out) over SAMPLES samples
+template<class F>
+static double perSample(F block){
+  static float in[BLOCK], out[BLOCK];
+  for(size_t i = 0; i < BLOCK; ++i)
+    in[i] = (float)((i * 7919) % 113) / 113.0f - 0.5f;
+  return best(SAMPLES, [&]{
+    for(long i = 0; i < SAMPLES; i += BLOCK){
+      block(in, out);
+      sink = out[0];
+    }
+  });
+}
+
+int main(){
+  float t60[T60Filter::BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+  float t60b[T60Filter::BANDS] = {2.0f, 1.9f, 1.8f, 1.7f, 1.5f, 1.2f, 1.0f, 0.8f, 0.6f, 0.4f};
+  const float delay = 2000;
+  OnePoleT60Filter* op = OnePoleT60Filter::create(SR, delay, t60[0], t60[9]);
+  ShelfT60Filter* sh = ShelfT60Filter::create(SR, delay, t60[0], t60[9]);
+  TwoStageT60Filter* ts = TwoStageT60Filter::create(SR, delay, t60);
+  TwoStageT60Filter* tsr = TwoStageT60Filter::create(SR, delay, t60);
+  BiquadFilter* bq = BiquadFilter::create(SR, T60Filter::BANDS);
+  memcpy(bq->getCoefficients().getData(), ts->getEqCoefficients(),
+         T60Filter::BANDS * BIQUAD_COEFFICIENTS_PER_STAGE * sizeof(float));
+  float y1 = 0;
+
+  struct { const char* name; double ns; } rows[] = {
+    {"one-pole, inline", perSample([&](float* in, float* out){
+      for(size_t i = 0; i < BLOCK; ++i)
+        out[i] = y1 = 0.9f * in[i] + 0.1f * y1;
+    })},
+    {"OnePoleT60Filter", perSample([&](float* in, float* out){ op->process(in, out, BLOCK); })},
+    {"ShelfT60Filter", perSample([&](float* in, float* out){ sh->process(in, out, BLOCK); })},
+    {"BiquadFilter, 10 stages", perSample([&](float* in, float* out){ bq->process(in, out, BLOCK); })},
+    {"TwoStageT60Filter", perSample([&](float* in, float* out){ ts->process(in, out, BLOCK); })},
+    // a ramp of 1024 samples restarted every 1024: always interpolating
+    {"TwoStageT60Filter, ramping", perSample([&, k = 0L](float* in, float* out) mutable {
+      if(k++ % (1024 / BLOCK) == 0)
+        tsr->setT60((k / 32) & 1 ? t60 : t60b);
+      tsr->process(in, out, BLOCK);
+    })},
+  };
+  printf("%-30s %10s\n", "filter (block 32)", "ns/sample");
+  for(auto& r : rows)
+    printf("%-30s %10.3f\n", r.name, r.ns);
+
+  const long designs = 20000;
+  struct { const char* name; double ns; } costs[] = {
+    {"OnePoleT60Filter::setT60", best(designs, [&]{
+      for(long i = 0; i < designs; ++i) op->setT60(i & 1 ? 3.0f : 2.0f, 0.5f);
+    })},
+    {"ShelfT60Filter::setT60", best(designs, [&]{
+      for(long i = 0; i < designs; ++i) sh->setT60(i & 1 ? 3.0f : 2.0f, 0.5f);
+    })},
+    {"TwoStageT60Filter::setT60", best(designs, [&]{
+      for(long i = 0; i < designs; ++i) ts->setT60(i & 1 ? t60 : t60b);
+    })},
+  };
+  printf("%-30s %10s\n", "design", "ns/design");
+  for(auto& c : costs)
+    printf("%-30s %10.0f\n", c.name, c.ns);
+
+  OnePoleT60Filter::destroy(op);
+  ShelfT60Filter::destroy(sh);
+  TwoStageT60Filter::destroy(ts);
+  TwoStageT60Filter::destroy(tsr);
+  BiquadFilter::destroy(bq);
+  return 0;
+}
