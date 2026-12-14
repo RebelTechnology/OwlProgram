@@ -1,0 +1,280 @@
+#include "TestPatch.hpp"
+#include "PitchShifter.h"
+
+/*
+ * Unit test for PitchShifter: shifts are in tune up and down (including
+ * past an octave), the heads' gains sum to exactly one for every layout and
+ * law, the output stays continuous while the heads jump and while the grain
+ * changes, the block size doesn't matter, and quantised shifts snap to
+ * semitones with hysteresis.
+ */
+class PitchShifterTestPatch : public TestPatch {
+public:
+  typedef PitchShifter<DELAY_LINEAR> Shifter;
+  static const size_t LEN = 96000;
+
+  struct Noise {
+    uint32_t state = 12345;
+    float next(){
+      state = state*1664525u + 1013904223u;
+      return (float)(int32_t)state * (1.0f/2147483648.0f);
+    }
+  };
+
+  float* buffer;
+
+  /** buffer = a unit sine of f Hz through s, in blocks of block */
+  static void renderSine(Shifter* s, float* dst, size_t len, float f, size_t block = 32){
+    float w = 2*M_PI*f/48000;
+    for(size_t n=0; n<len; n+=block){
+      size_t m = min(block, len - n);
+      for(size_t i=0; i<m; ++i)
+        dst[n+i] = sinf(w*(float)((n + i) % 48000));
+      s->process(dst + n, dst + n, m);
+    }
+  }
+
+  /** Frequency in Hz of x[from, len) from its rising zero crossings, interpolated */
+  static float frequency(const float* x, size_t from, size_t len){
+    double first = -1, last = -1;
+    int count = 0;
+    for(size_t i=from+1; i<len; ++i){
+      if(x[i-1] < 0 && x[i] >= 0){
+        double t = (i - 1) + x[i-1]/(double)(x[i-1] - x[i]);
+        if(first < 0)
+          first = t;
+        last = t;
+        count++;
+      }
+    }
+    return count > 1 ? (float)((count - 1)*48000/(last - first)) : 0.0f;
+  }
+
+  static float cents(float f, float ref){
+    return 1200*log2f(f/ref);
+  }
+
+  /** Largest |x[n] - x[n-1]| over [from, len) */
+  static float largestStep(const float* x, size_t from, size_t len){
+    float largest = 0;
+    for(size_t i=from+1; i<len; ++i)
+      largest = max(largest, fabsf(x[i] - x[i-1]));
+    return largest;
+  }
+
+  PitchShifterTestPatch(){
+    buffer = new float[LEN];
+    {
+      TEST("create");
+      Shifter* s = Shifter::create(4800, 32);
+      CHECK_EQUAL((int)s->getHeads(), 2);
+      CHECK_EQUAL(s->getGrainSize(), Shifter::default_grain);
+      CHECK_EQUAL(s->getMaxGrainSize(), 4800.0f);
+      CHECK_EQUAL(s->getRatio(), 1.0f);
+      CHECK_EQUAL(s->getCrossfade(), 1.0f);
+      CHECK_EQUAL(s->getFadeLaw(), XFADE_EQUAL_POWER);
+      CHECK_CLOSE(s->getLatency(), 2400.0f, 1e-3f);
+      s->setGrainSize(10000);
+      CHECK_EQUAL(s->getGrainSize(), 4800.0f);
+      s->setGrainSize(1);
+      CHECK_EQUAL(s->getGrainSize(), Shifter::min_grain);
+      s->setShift(100);
+      CHECK_EQUAL(s->getShift(), Shifter::max_shift);
+      s->setRatio(0.5f);
+      CHECK_CLOSE(s->getShift(), -12.0f, 1e-4f);
+      Shifter::destroy(s);
+      Shifter* t = Shifter::create(2400, 32, 9);
+      CHECK_EQUAL((int)t->getHeads(), (int)Shifter::max_heads);
+      Shifter::destroy(t);
+    }
+    {
+      TEST("in tune");
+      // 500 Hz is a whole number of periods in a grain of 2400, so the heads
+      // are in phase and the output is exactly f*ratio. 523 Hz is 26.15
+      // periods: each handoff slips the phase by 0.15 period, against the
+      // heads' motion, at the handoff rate |1 - ratio| fs/G
+      const float shifts[] = {12, 7, 5, -5, -7, -12, 19, 24, -24};
+      for(float st : shifts){
+        for(float f : {500.0f, 523.0f}){
+          Shifter* s = Shifter::create(4800, 32);
+          s->setShift(st);
+          renderSine(s, buffer, 96000, f);
+          float measured = frequency(buffer, 24000, 96000);
+          float ratio = powf(2, st/12);
+          float slip = f == 500.0f ? 0 : 0.15f*fabsf(1 - ratio)*48000/2400;
+          float expected = f*ratio + (ratio > 1 ? -slip : slip);
+          if(!CHECK_CLOSE(cents(measured, expected), 0.0f, 0.05f))
+            debugMessage("shift, f, measured", st, f, measured);
+          Shifter::destroy(s);
+        }
+      }
+    }
+    {
+      TEST("Hermite in tune");
+      PitchShifter<DELAY_HERMITE>* s = PitchShifter<DELAY_HERMITE>::create(4800, 32);
+      s->setShift(-12);
+      float w = 2*M_PI*500/48000;
+      for(size_t n=0; n<LEN; n+=32){
+        for(size_t i=0; i<32; ++i)
+          buffer[n+i] = sinf(w*(float)((n + i) % 48000));
+        s->process(buffer + n, buffer + n, 32);
+      }
+      CHECK_CLOSE(cents(frequency(buffer, 24000, LEN), 250), 0.0f, 0.05f);
+      PitchShifter<DELAY_HERMITE>::destroy(s);
+    }
+    {
+      TEST("gains sum to one");
+      // equal gain and linear windows sum to 1 in amplitude: DC passes unchanged
+      struct Layout { size_t heads; CrossfadeLaw law; float crossfade; };
+      const Layout layouts[] = {
+        {2, XFADE_EQUAL_GAIN, 1}, {2, XFADE_EQUAL_GAIN, 0.3f}, {2, XFADE_LINEAR, 1},
+        {2, XFADE_LINEAR, 0.05f}, {3, XFADE_EQUAL_GAIN, 1}, {3, XFADE_LINEAR, 1},
+        {4, XFADE_EQUAL_GAIN, 1}, {4, XFADE_LINEAR, 1}};
+      for(const Layout& l : layouts){
+        for(float st : {12.0f, -7.0f, 0.3f}){
+          Shifter* s = Shifter::create(1200, 32, l.heads);
+          s->setGrainSize(1000);
+          s->setFadeLaw(l.law);
+          s->setCrossfade(l.crossfade);
+          s->setShift(st);
+          float worst = 0;
+          float in[32], out[32];
+          for(size_t i=0; i<32; ++i)
+            in[i] = 1;
+          for(int k=0; k<1500; ++k){
+            s->process(in, out, 32);
+            if(k > 200)
+              for(size_t i=0; i<32; ++i)
+                worst = max(worst, fabsf(out[i] - 1));
+          }
+          if(!CHECK_CLOSE(worst, 0.0f, 1e-5f))
+            debugMessage("heads, law, shift", (float)l.heads, (float)l.law, st);
+          Shifter::destroy(s);
+        }
+      }
+    }
+    {
+      TEST("equal power keeps the level of noise");
+      // integer reads, so that interpolation loses no HF (linear reads at moving
+      // fractions lose 1.76 dB of white noise: 1 - 2/3 E[f(1-f)])
+      typedef PitchShifter<DELAY_INTEGER> IntegerShifter;
+      for(size_t heads : {(size_t)2, (size_t)3, (size_t)4}){
+        IntegerShifter* s = IntegerShifter::create(2400, 32, heads);
+        s->setShift(-5);
+        Noise noise;
+        double ein = 0, eout = 0;
+        float in[32], out[32];
+        for(int k=0; k<30000; ++k){
+          for(size_t i=0; i<32; ++i)
+            in[i] = noise.next();
+          s->process(in, out, 32);
+          if(k > 500)
+            for(size_t i=0; i<32; ++i){
+              ein += in[i]*in[i];
+              eout += out[i]*out[i];
+            }
+        }
+        float db = 10*log10f((float)(eout/ein));
+        CHECK_CLOSE(db, 0.0f, 0.2f);
+        IntegerShifter::destroy(s);
+      }
+    }
+    {
+      TEST("continuous through jumps and grain changes");
+      // a unit sine of w changes by at most w per sample; a head jumping while it sounds would step by ~1
+      for(float st : {12.0f, -12.0f, 7.0f}){
+        Shifter* s = Shifter::create(4800, 32);
+        s->setFadeLaw(XFADE_EQUAL_GAIN);
+        s->setCrossfade(0.5f);
+        const float f = 997;
+        float w = 2*M_PI*f/48000;
+        s->setShift(st);
+        for(size_t n=0; n<LEN; n+=32){
+          if(n == 24000)
+            s->setGrainSize(900);
+          if(n == 48000)
+            s->setGrainSize(4100);
+          if(n == 72000)
+            s->setShift(st > 0 ? -st : st + 3);
+          for(size_t i=0; i<32; ++i)
+            buffer[n+i] = sinf(w*(float)((n + i) % 48000));
+          s->process(buffer + n, buffer + n, 32);
+        }
+        float limit = 1.1f*w*max(s->getRatio(), powf(2, st/12)) + 0.01f;
+        float step = largestStep(buffer, 6000, LEN);
+        CHECK(step < limit);
+        if(!(step < limit))
+          debugMessage("shift, step, limit", st, step, limit);
+        Shifter::destroy(s);
+      }
+    }
+    {
+      TEST("block size independent");
+      Shifter* a = Shifter::create(2400, 64);
+      Shifter* b = Shifter::create(2400, 64);
+      Shifter* c = Shifter::create(2400, 7); // process() splits longer calls
+      for(Shifter* s : {a, b, c})
+        s->setShift(7);
+      float x[64], ya[64], yb[64], yc[64];
+      int n = 0;
+      float worst = 0;
+      for(int k=0; k<1000; ++k){
+        for(size_t i=0; i<64; ++i)
+          x[i] = sinf(0.05f*n++);
+        a->process(x, ya, 64);
+        b->process(x, yb, 32);
+        b->process(x + 32, yb + 32, 32);
+        c->process(x, yc, 64);
+        for(size_t i=0; i<64; ++i)
+          worst = max(worst, max(fabsf(ya[i] - yb[i]), fabsf(ya[i] - yc[i])));
+      }
+      CHECK_CLOSE(worst, 0.0f, 1e-4f);
+      Shifter::destroy(a);
+      Shifter::destroy(b);
+      Shifter::destroy(c);
+    }
+    {
+      TEST("ratio 1");
+      // the heads stand still: after reset() head 1 alone sounds, at its full gain
+      Shifter* s = Shifter::create(1000, 32);
+      s->setGrainSize(1000);
+      s->setFadeLaw(XFADE_EQUAL_GAIN);
+      float in[32], out[32];
+      for(size_t i=0; i<32; ++i)
+        in[i] = 1;
+      for(int k=0; k<100; ++k)
+        s->process(in, out, 32);
+      CHECK_CLOSE(out[31], 1.0f, 1e-6f);
+      Shifter::destroy(s);
+    }
+    {
+      TEST("quantised");
+      Shifter* s = Shifter::create(2400, 32);
+      s->setShift(6.4f);
+      CHECK_CLOSE(s->getShift(), 6.4f, 1e-6f);
+      s->setQuantise(true);
+      CHECK(s->isQuantised());
+      CHECK_EQUAL(s->getShift(), 6.0f);
+      s->setShift(6.55f); // within the hysteresis: stays
+      CHECK_EQUAL(s->getShift(), 6.0f);
+      s->setShift(6.65f);
+      CHECK_EQUAL(s->getShift(), 7.0f);
+      s->setShift(6.45f);
+      CHECK_EQUAL(s->getShift(), 7.0f);
+      s->setShift(6.35f);
+      CHECK_EQUAL(s->getShift(), 6.0f);
+      s->setShift(-11.8f);
+      CHECK_EQUAL(s->getShift(), -12.0f);
+      CHECK_CLOSE(s->getRatio(), 0.5f, 1e-6f);
+      s->setShift(7.0f);
+      CHECK_CLOSE(s->getRatio(), 1.4983071f, 1e-6f);
+      s->setHysteresis(0);
+      s->setShift(7.51f);
+      CHECK_EQUAL(s->getShift(), 8.0f);
+      s->setQuantise(false);
+      CHECK_CLOSE(s->getShift(), 7.51f, 1e-6f);
+      Shifter::destroy(s);
+    }
+    delete[] buffer;
+  }
+};
