@@ -40,9 +40,27 @@
  *
  * Every table is a pattern at size 1; setSize() scales its times (the
  * "size spreads the taps" control) and keeps the gains. Taps land on whole
- * samples: taps that share one are summed, and taps past the line (maxLength
- * seconds, after the size) are dropped, as are a pattern's taps past
- * maxTaps (setRoom() and setTaps() keep the earliest).
+ * samples: taps that share one and a group are summed, and taps past the
+ * line (maxLength seconds, after the size) are dropped, as are a pattern's
+ * taps past maxTaps (setRoom() and setTaps() keep the earliest).
+ *
+ * Tap groups: every tap is in one of MAX_GROUPS groups (group 0 unless
+ * setTaps() or setRoom() says otherwise), and each group's taps of an
+ * output are summed and then go through that group's first-order shelf,
+ * setGroupFilter(): a gain of `low` at DC and `high` at Nyquist, the pole at
+ * `frequency` (bilinear, prewarped), so
+ *
+ *   H_g(z) = (b0 + b1 z^-1) / (1 + a1 z^-1),  K = tan(pi f / sr),
+ *   b0 = (low K + high) / (K + 1),  b1 = (low K - high) / (K + 1),
+ *   a1 = (K - 1) / (K + 1)
+ *
+ * (high 0: a one-pole lowpass; high < low: wall absorption, which an
+ * image-source model applies once per reflection, so setRoom() can put each
+ * order in its own group). A group with low = high = 1 (the default) is not
+ * filtered: its taps add straight into the output, so a table with no
+ * filtered group renders exactly as one without groups. The filters are
+ * part of the table: setGroupFilter() crossfades like any change, the new
+ * table's filters starting from the old one's state.
  *
  * A change to the table while running (any setter but setFadeLength())
  * crossfades from the old table to the new over setFadeLength() samples
@@ -51,15 +69,17 @@
  * process() after create() or clear(), or with a fade length of 0, a change
  * applies at once. The getters show the table in use.
  *
- * Cost: one multiply-add per tap per output per sample, twice that during a
+ * Cost: one multiply-add per tap per output per sample, plus three
+ * multiplies per filtered group used by an output, twice that during a
  * fade. A setter costs a few operations per tap (setRoom(): per image, with
  * a sqrtf and a powf), plus sorting: not for per-block modulation, but fine
  * for a knob, since the fade hides the jump.
  *
  * Memory: one DelayLine of maxLength * sr + CHUNK + 1 samples rounded up to
- * a power of two (lands in SDRAM past a few hundred ms), and 24 bytes per
- * tap per output (pattern, current and next table), sized at create();
- * nothing is allocated while processing.
+ * a power of two (lands in SDRAM past a few hundred ms), 27 bytes per tap
+ * per output (pattern, current and next table) and MAX_GROUPS * CHUNK
+ * floats for the groups' sums, sized at create(); nothing is allocated while
+ * processing.
  */
 class EarlyReflections {
 public:
@@ -67,6 +87,7 @@ public:
   static constexpr size_t CHUNK = 64;
   static constexpr size_t MAX_OUTPUTS = 2;
   static constexpr size_t DEFAULT_FADE = 1024;
+  static constexpr size_t MAX_GROUPS = 4;
 
   enum Shape {
     DECAY,
@@ -89,13 +110,25 @@ public:
     bool direct = false;
     /** Speed of sound (m/s) */
     float c = 343.0f;
+    /**
+     * Tap groups by reflection order, 1 to MAX_GROUPS: order n in group
+     * min(n, groups) - 1, the direct path in group 0
+     */
+    int groups = 1;
   };
 
 private:
   struct Table {
     uint32_t* offsets; // outputs * capacity, ascending per output
     float* gains;
+    uint8_t* groups;
     size_t count[MAX_OUTPUTS];
+    // per group: the shelf, whether it filters at all, and its state per output
+    float b0[MAX_GROUPS], b1[MAX_GROUPS], a1[MAX_GROUPS];
+    bool filtered[MAX_GROUPS];
+    float state[MAX_OUTPUTS][MAX_GROUPS];
+    // the filtered groups each output's taps use, a bit per group
+    uint32_t active[MAX_OUTPUTS];
   };
 
   DelayLine<DELAY_INTEGER>* line;
@@ -108,7 +141,10 @@ private:
   // the pattern at size 1, ascending in time per output
   float* times;
   float* amps;
+  uint8_t* groupOf;
   size_t patternCount[MAX_OUTPUTS];
+  float groupLow[MAX_GROUPS], groupHigh[MAX_GROUPS], groupFrequency[MAX_GROUPS];
+  float* groupSum; // MAX_GROUPS * CHUNK
   Table tables[2];
   Table* current;
   Table* next;
@@ -123,10 +159,25 @@ private:
     line = DelayLine<DELAY_INTEGER>::create(maxOffset + CHUNK + 1);
     times = new float[outputs * capacity];
     amps = new float[outputs * capacity];
+    groupOf = new uint8_t[outputs * capacity];
+    memset(groupOf, 0, outputs * capacity);
+    groupSum = new float[MAX_GROUPS * CHUNK];
     for(size_t t = 0; t < 2; ++t){
       tables[t].offsets = new uint32_t[outputs * capacity];
       tables[t].gains = new float[outputs * capacity];
+      tables[t].groups = new uint8_t[outputs * capacity];
       memset(tables[t].count, 0, sizeof(tables[t].count));
+      memset(tables[t].state, 0, sizeof(tables[t].state));
+      memset(tables[t].active, 0, sizeof(tables[t].active));
+      for(size_t k = 0; k < MAX_GROUPS; ++k){
+        tables[t].b0[k] = 1;
+        tables[t].b1[k] = tables[t].a1[k] = 0;
+        tables[t].filtered[k] = false;
+      }
+    }
+    for(size_t k = 0; k < MAX_GROUPS; ++k){
+      groupLow[k] = groupHigh[k] = 1;
+      groupFrequency[k] = 1000;
     }
     memset(patternCount, 0, sizeof(patternCount));
     current = &tables[0];
@@ -136,9 +187,12 @@ private:
     DelayLine<DELAY_INTEGER>::destroy(line);
     delete[] times;
     delete[] amps;
+    delete[] groupOf;
+    delete[] groupSum;
     for(size_t t = 0; t < 2; ++t){
       delete[] tables[t].offsets;
       delete[] tables[t].gains;
+      delete[] tables[t].groups;
     }
   }
 
@@ -146,9 +200,10 @@ private:
    * Insert a tap into output c's pattern in time order (after any equal
    * time); a full pattern keeps its earliest taps. False if not kept.
    */
-  bool insert(size_t c, float t, float g){
+  bool insert(size_t c, float t, float g, size_t group = 0){
     float* tc = times + c * capacity;
     float* ac = amps + c * capacity;
+    uint8_t* gc = groupOf + c * capacity;
     size_t n = patternCount[c];
     if(n == capacity){
       if(t >= tc[n - 1])
@@ -159,38 +214,70 @@ private:
     while(i > 0 && tc[i - 1] > t){
       tc[i] = tc[i - 1];
       ac[i] = ac[i - 1];
+      gc[i] = gc[i - 1];
       --i;
     }
     tc[i] = t;
     ac[i] = g;
+    gc[i] = (uint8_t)min(group, MAX_GROUPS - 1);
     patternCount[c] = n + 1;
     return true;
   }
 
-  /** The pattern at the current size into table t */
+  /** The pattern at the current size, and the group filters, into table t */
   void derive(Table* t){
+    for(size_t k = 0; k < MAX_GROUPS; ++k){
+      const float low = groupLow[k], high = groupHigh[k];
+      t->filtered[k] = !(low == 1 && high == 1);
+      const float K = tanf((float)M_PI * groupFrequency[k] / sr);
+      const float norm = 1.0f / (K + 1);
+      t->b0[k] = (low * K + high) * norm;
+      t->b1[k] = (low * K - high) * norm;
+      t->a1[k] = (K - 1) * norm;
+    }
     for(size_t c = 0; c < outputs; ++c){
       const float* tc = times + c * capacity;
       const float* ac = amps + c * capacity;
+      const uint8_t* gc = groupOf + c * capacity;
       uint32_t* k = t->offsets + c * capacity;
       float* g = t->gains + c * capacity;
+      uint8_t* q = t->groups + c * capacity;
       size_t n = 0;
+      uint32_t active = 0;
       const float scale = size * sr;
       for(size_t m = 0; m < patternCount[c]; ++m){
         float pos = tc[m] * scale + 0.5f;
         if(!(pos < (float)maxOffset + 1.0f))
           break;
         uint32_t off = (uint32_t)max(pos, 0.0f);
-        if(n > 0 && k[n - 1] == off){
-          g[n - 1] += ac[m];
+        // a tap of the same group on this sample, among those already there
+        size_t j = n;
+        while(j > 0 && k[j - 1] == off && q[j - 1] != gc[m])
+          --j;
+        if(j > 0 && k[j - 1] == off){
+          g[j - 1] += ac[m];
         }else{
           k[n] = off;
           g[n] = ac[m];
+          q[n] = gc[m];
+          if(t->filtered[gc[m]])
+            active |= 1u << gc[m];
           ++n;
         }
       }
       t->count[c] = n;
+      t->active[c] = active;
     }
+  }
+
+  /**
+   * The next table's filters continue from the current one's, where both
+   * use a group; the groups it doesn't use start from rest
+   */
+  void carryState(){
+    for(size_t c = 0; c < outputs; ++c)
+      for(size_t k = 0; k < MAX_GROUPS; ++k)
+        next->state[c][k] = (next->active[c] & (1u << k)) ? current->state[c][k] : 0.0f;
   }
 
   /** Apply the pattern: at once, or by a fade, or after the fade running */
@@ -200,6 +287,7 @@ private:
       return;
     }
     derive(next);
+    carryState();
     if(!running || fadeLength == 0){
       swapTables();
     }else{
@@ -237,15 +325,42 @@ private:
   }
 
   /** Output c of table t for the chunk, the last len samples written */
-  void render(const Table* t, size_t c, float* out, size_t len){
+  void render(Table* t, size_t c, float* out, size_t len){
     const float* data = line->getData();
     const size_t mask = line->getSize() - 1;
     const size_t base = line->getWriteIndex() - len;
     const uint32_t* k = t->offsets + c * capacity;
     const float* g = t->gains + c * capacity;
     memset(out, 0, len * sizeof(float));
+    const uint32_t active = t->active[c];
+    if(active == 0){
+      for(size_t m = 0; m < t->count[c]; ++m)
+        accumulate(data, mask, base - k[m], g[m], out, len);
+      return;
+    }
+    // unfiltered groups straight into out, filtered ones into their sums
+    const uint8_t* q = t->groups + c * capacity;
+    float* sums[MAX_GROUPS];
+    for(size_t j = 0; j < MAX_GROUPS; ++j){
+      sums[j] = (active & (1u << j)) ? groupSum + j * CHUNK : out;
+      if(sums[j] != out)
+        memset(sums[j], 0, len * sizeof(float));
+    }
     for(size_t m = 0; m < t->count[c]; ++m)
-      accumulate(data, mask, base - k[m], g[m], out, len);
+      accumulate(data, mask, base - k[m], g[m], sums[q[m]], len);
+    for(size_t j = 0; j < MAX_GROUPS; ++j){
+      if(!(active & (1u << j)))
+        continue;
+      const float b0 = t->b0[j], b1 = t->b1[j], a1 = t->a1[j];
+      const float* x = sums[j];
+      float s = t->state[c][j];
+      for(size_t i = 0; i < len; ++i){
+        float y = b0 * x[i] + s;
+        s = b1 * x[i] - a1 * y;
+        out[i] += y;
+      }
+      t->state[c][j] = s;
+    }
   }
 
   static float clampf(float x, float lo, float hi){
@@ -258,23 +373,60 @@ private:
   }
 
 public:
-  /** Output c's pattern: n taps at times (seconds, at size 1) with gains */
-  void setTaps(size_t c, const float* t, const float* g, size_t n){
+  /**
+   * Output c's pattern: n taps at times (seconds, at size 1) with gains, in
+   * groups (0 to MAX_GROUPS - 1; NULL: all in group 0)
+   */
+  void setTaps(size_t c, const float* t, const float* g, size_t n, const uint8_t* groups = NULL){
     if(c >= outputs)
       return;
     patternCount[c] = 0;
     for(size_t m = 0; m < n; ++m)
-      insert(c, max(t[m], 0.0f), g[m]);
+      insert(c, max(t[m], 0.0f), g[m], groups ? groups[m] : 0);
     update();
   }
   /** The same taps on every output */
-  void setTaps(const float* t, const float* g, size_t n){
+  void setTaps(const float* t, const float* g, size_t n, const uint8_t* groups = NULL){
     for(size_t c = 0; c < outputs; ++c){
       patternCount[c] = 0;
       for(size_t m = 0; m < n; ++m)
-        insert(c, max(t[m], 0.0f), g[m]);
+        insert(c, max(t[m], 0.0f), g[m], groups ? groups[m] : 0);
     }
     update();
+  }
+
+  /**
+   * Group `group`'s shelf: gain `low` at DC, `high` at Nyquist, the pole at
+   * `frequency` Hz (clamped to 1 Hz to 0.49 sr); low = high = 1 (the
+   * default) leaves the group unfiltered
+   */
+  void setGroupFilter(size_t group, float low, float high, float frequency){
+    if(group >= MAX_GROUPS)
+      return;
+    frequency = clampf(frequency, 1.0f, 0.49f * sr);
+    if(low == groupLow[group] && high == groupHigh[group] && frequency == groupFrequency[group])
+      return;
+    groupLow[group] = low;
+    groupHigh[group] = high;
+    groupFrequency[group] = frequency;
+    update();
+  }
+  /** As set, not necessarily the table in use (during a fade or a wait) */
+  float getGroupLow(size_t group) const {
+    return group < MAX_GROUPS ? groupLow[group] : 1;
+  }
+  float getGroupHigh(size_t group) const {
+    return group < MAX_GROUPS ? groupHigh[group] : 1;
+  }
+  float getGroupFrequency(size_t group) const {
+    return group < MAX_GROUPS ? groupFrequency[group] : 0;
+  }
+  /** The table in use's filter coefficients for a group (b0, b1, a1) */
+  void getGroupCoefficients(size_t group, float* b0, float* b1, float* a1) const {
+    group = min(group, MAX_GROUPS - 1);
+    *b0 = current->b0[group];
+    *b1 = current->b1[group];
+    *a1 = current->a1[group];
   }
 
   /**
@@ -291,6 +443,7 @@ public:
       RandomSource rng(seed + (uint32_t)c * 0x9e3779b9u);
       float* tc = times + c * capacity;
       float* ac = amps + c * capacity;
+      memset(groupOf + c * capacity, 0, count);
       float energy = 0;
       for(size_t m = 0; m < count; ++m){
         float t = ((float)m + rng.nextFloat()) * cell;
@@ -328,6 +481,7 @@ public:
                                (s[2] - r[2]) * (s[2] - r[2])), 0.01f);
     const float reach = maxLength * c0;
     const int order = max(room.order, 0);
+    const int groups = clamp(room.groups, 1, (int)MAX_GROUPS);
     for(size_t c = 0; c < outputs; ++c){
       patternCount[c] = 0;
       float rx = outputs > 1 ? r[0] + ((float)c - 0.5f * (outputs - 1)) * room.spacing : r[0];
@@ -346,7 +500,7 @@ public:
             if(d > reach)
               continue;
             float g = (n == 0 ? 1.0f : powf(beta, (float)n)) * d0 / max(d, 0.01f);
-            insert(c, d / c0, g);
+            insert(c, d / c0, g, (size_t)(min(max(n, 1), groups) - 1));
           }
         }
       }
@@ -393,6 +547,9 @@ public:
   float getPatternGain(size_t c, size_t m) const {
     return amps[c * capacity + m];
   }
+  size_t getPatternGroup(size_t c, size_t m) const {
+    return groupOf[c * capacity + m];
+  }
   /** Taps of output c in the table in use */
   size_t getTapCount(size_t c) const {
     return c < outputs ? current->count[c] : 0;
@@ -404,6 +561,9 @@ public:
   float getTapGain(size_t c, size_t m) const {
     return current->gains[c * capacity + m];
   }
+  size_t getTapGroup(size_t c, size_t m) const {
+    return current->groups[c * capacity + m];
+  }
   float getSampleRate() const {
     return sr;
   }
@@ -412,11 +572,13 @@ public:
     return maxLength;
   }
   /**
-   * Clear the line; a fade running completes at once, and the next change
-   * before process() applies at once
+   * Clear the line and the group filters; a fade running completes at once,
+   * and the next change before process() applies at once
    */
   void clear(){
     line->clear();
+    memset(tables[0].state, 0, sizeof(tables[0].state));
+    memset(tables[1].state, 0, sizeof(tables[1].state));
     if(fading){
       fading = false;
       swapTables();
