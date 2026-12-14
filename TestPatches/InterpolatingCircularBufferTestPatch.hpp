@@ -166,6 +166,33 @@ public:
       checkShortDelay<HERMITE_INTERPOLATION>(1);
     }
     {
+      TEST("ramped delay");
+      // on a ramp input, output = input - delay at every sample
+      LinearFloatBuffer* buffer = LinearFloatBuffer::create(128);
+      FloatArray input = FloatArray::create(32);
+      FloatArray output = FloatArray::create(32);
+      float v = 0;
+      for(int k=0; k<4; ++k){
+	for(size_t i=0; i<input.getSize(); ++i)
+	  input[i] = v++;
+	buffer->delay(input, output, input.getSize(), 10, 10);
+      }
+      for(size_t i=0; i<input.getSize(); ++i)
+	input[i] = v++;
+      buffer->delay(input, output, input.getSize(), 10, 20);
+      CHECK_CLOSE(output[0], input[0] - 10, 1e-3);
+      CHECK_CLOSE(output[31], input[31] - (10 + 31*10/32.0f), 1e-3); // 19.6875
+      for(size_t i=0; i<input.getSize(); ++i)
+	CHECK_CLOSE(output[i], input[i] - (10 + i*10/32.0f), 1e-3);
+      for(size_t i=0; i<input.getSize(); ++i)
+	input[i] = v++;
+      buffer->delay(input, output, input.getSize(), 20, 20);
+      CHECK_CLOSE(output[0], input[0] - 20, 1e-3);
+      LinearFloatBuffer::destroy(buffer);
+      FloatArray::destroy(input);
+      FloatArray::destroy(output);
+    }
+    {
       TEST("fractional rate read");
       LinearFloatBuffer* buffer = LinearFloatBuffer::create(5);
       FloatArray input = FloatArray::create(5);

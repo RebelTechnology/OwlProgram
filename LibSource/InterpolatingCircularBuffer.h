@@ -81,11 +81,13 @@ public:
   /**
    * Read with a delay that ramps up or down
    * from @param beginDelay to @param endDelay
+   * @note endDelay is reached at the sample after the last one read, so that
+   * the next block can start from it without a jump
    */
   void delay(float* out, size_t len, float beginDelay, float endDelay){
     // float pos = fmodf(writepos-beginDelay+size, size);
     float pos = writepos - beginDelay + size;
-    float incr = (len+endDelay-beginDelay)/len;
+    float incr = (len-endDelay+beginDelay)/len;
     // incr = clamp(incr, 0.5, 2);
     // delay_samples = beginDelay + incr*len - len;
     delay_samples = endDelay;

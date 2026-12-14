@@ -174,11 +174,13 @@ public:
   /**
    * Write to buffer and read with a delay that ramps up or down
    * from **beginDelay** to **endDelay**.
+   * endDelay is reached at the sample after the last one read, so that
+   * the next block can start from it without a jump.
    */
   void delay(T* in, T* out, size_t len, float beginDelay, float endDelay){
     setDelay(beginDelay);
     float pos = readpos;
-    float incr = (len+endDelay-beginDelay)/len;
+    float incr = (len-endDelay+beginDelay)/len;
     T previous = data[(writepos-1+size) % size];
     size_t rem = size-writepos;
     if(len > rem){
