@@ -1,9 +1,12 @@
 /*
  * Host micro-benchmark: FDN<N> at N = 4, 8, 16 with each attenuation design
  * (two-stage, shelf, one-pole), mono and stereo out, block size 32, and the
- * lossless and TVMatrix variants of the two-stage. Prints ns and timestamp
- * counter cycles (x86 only; the TSC runs at the nominal clock, not the
- * boosted one) per output sample, and the cost of one setT60(). Relative
+ * lossless and TVMatrix variants of the two-stage, and the two-stage while
+ * its delays crossfade without a break (setDelays() at every fade's end;
+ * the filter redesigns are in it). Prints ns and timestamp counter cycles
+ * (x86 only; the TSC runs at the nominal clock, not the boosted one) per
+ * output sample, the cost of one setT60(), and of picking the default
+ * delays at other sample rates (getDefaultDelays(sr)). Relative
  * figures for one machine only: device CPU comes from HIL.
  *
  * Build and run from the OwlProgram directory, with native.mk's Release flags:
@@ -64,10 +67,16 @@ static void print(const char* name, int n, Cost c){
   printf("%-28s %3d %10.2f %10.1f\n", name, n, c.ns, c.cycles);
 }
 
-// mode: 0 mono, 1 stereo, 2 lossless, 3 TVMatrix
+// mode: 0 mono, 1 stereo, 2 lossless, 3 TVMatrix, 4 fading
 template<size_t N, class A>
 static Cost run(int mode){
-  FDN<N, A>* f = FDN<N, A>::create(SR, T60);
+  FDN<N, A>* f = FDN<N, A>::create(SR, T60, 4096);
+  int sizes[2][N];
+  for(size_t i = 0; i < N; ++i){
+    sizes[0][i] = FDN<N, A>::getDefaultDelays()[i];
+    sizes[1][i] = sizes[0][i] * 5 / 4;
+  }
+  int size = 0;
   if(mode == 2)
     f->setLossless(true);
   if(mode == 3){
@@ -80,6 +89,8 @@ static Cost run(int mode){
     in[i] = (float)((i * 7919) % 113) / 113.0f - 0.5f;
   Cost c = best(SAMPLES, [&]{
     for(long i = 0; i < SAMPLES; i += BLOCK){
+      if(mode == 4 && !f->isFading())
+        f->setDelays(sizes[size ^= 1]);
       if(mode == 1)
         f->process(in, left, right, BLOCK);
       else
@@ -104,11 +115,23 @@ static Cost design(){
 }
 
 template<size_t N>
+static Cost pick(float sr){
+  int d[N];
+  const long picks = 5;
+  return best(picks, [&]{
+    for(long i = 0; i < picks; ++i)
+      FDN<N>::getDefaultDelays(sr, d);
+    sink = (float)d[0];
+  });
+}
+
+template<size_t N>
 static void rows(){
   print("two-stage, mono", N, run<N, TwoStageT60Filter>(0));
   print("two-stage, stereo", N, run<N, TwoStageT60Filter>(1));
   print("two-stage, TVMatrix", N, run<N, TwoStageT60Filter>(3));
   print("lossless", N, run<N, TwoStageT60Filter>(2));
+  print("two-stage, fading", N, run<N, TwoStageT60Filter>(4));
   print("shelf, mono", N, run<N, ShelfT60Filter>(0));
   print("one-pole, mono", N, run<N, OnePoleT60Filter>(0));
 }
@@ -123,5 +146,14 @@ int main(){
   print("two-stage", 8, design<8, TwoStageT60Filter>());
   print("two-stage", 16, design<16, TwoStageT60Filter>());
   print("shelf", 16, design<16, ShelfT60Filter>());
+  printf("%-28s %3s %10s %10s\n", "getDefaultDelays(sr)", "N", "ns/pick", "TSC cyc");
+  const float rates[] = {32000, 44100, 96000};
+  for(float sr : rates){
+    char name[32];
+    snprintf(name, sizeof(name), "%.0f Hz", sr);
+    print(name, 4, pick<4>(sr));
+    print(name, 8, pick<8>(sr));
+    print(name, 16, pick<16>(sr));
+  }
   return 0;
 }
