@@ -66,9 +66,13 @@
  *
  * with d the sign of dH/dt and dM 1 when M moves towards Man, else 0, in
  * units of the saturation magnetisation (Ms = 1): a = 0.0629, k = 0.0771,
- * alpha = 1.6e-3, c = 0.17, the paper's constants divided by its Ms. dH/dt
- * is the damped trapezoidal derivative of the paper, and M takes one
- * second-order Runge-Kutta step a sample, without oversampling; M is held
+ * alpha = 1.6e-3, c = 0.17, the ferric oxide constants of the paper's
+ * table (Ms 3.5e5 A/m, a 22 kA/m, k 27 kA/m) divided by its Ms. The paper
+ * takes dH/dt by the trapezoidal rule, hd = 2 fs (h - h1) - hd1, whose pole
+ * at Nyquist sits on the unit circle, and takes a fourth-order Runge-Kutta
+ * step at 16x oversampling. Here hd = (1 + D) fs (h - h1) - D hd1 with
+ * D = DERIVATIVE_DAMPING = 0.75, which moves that pole inside, and M takes
+ * one second-order Runge-Kutta step a sample, without oversampling; M is held
  * within +-Ms, which bounds the steps too large for RK2 that loud input at
  * high drive gives. The output is OUTPUT_GAIN M / g: with HSCALE = 3 a the
  * anhysteretic curve has unity slope, and OUTPUT_GAIN puts the gain of the
