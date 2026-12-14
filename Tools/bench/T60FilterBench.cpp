@@ -13,9 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <chrono>
-#include "T60Filter.h"
-#include "AudioBuffer.h"
 #include "BiquadFilter.h"
+#include "T60Filter.h"
 
 extern "C" void assert_failed(const char* msg, const char* location, int line){
   printf("assert failed: %s %s %d\n", msg, location, line);
