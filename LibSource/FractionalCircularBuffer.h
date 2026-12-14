@@ -96,7 +96,7 @@ public:
   T read(){
     size_t idx = (size_t)readpos;
     float fraction = readpos-idx;
-    T value = data[idx] - fraction*delta[(idx+1) % size];
+    T value = fromFloat(data[idx] - fraction*delta[(idx+1) % size]);
     readpos += 1;
     if(readpos >= size)
       readpos -= size;
@@ -122,9 +122,9 @@ public:
       T* pdata = data+idx;
       T* pdelta = delta+idx+1;
       while(run--)
-	*dst++ = *pdata++ - fraction*(*pdelta++);
+	*dst++ = fromFloat(*pdata++ - fraction*(*pdelta++));
       if(len){
-	*dst++ = data[size-1] - fraction*delta[0];
+	*dst++ = fromFloat(data[size-1] - fraction*delta[0]);
 	len--;
 	idx = 0;
       }
@@ -143,7 +143,7 @@ public:
     size_t next = idx+1;
     if(next == size)
       next = 0;
-    return data[idx] - fraction*delta[next];
+    return fromFloat(data[idx] - fraction*delta[next]);
   }
 
   size_t getWriteIndex(){
