@@ -153,6 +153,28 @@ public:
       }
     }
     {
+      TEST("antialiased triangle stable up to fs/2");
+      // The leaky integrator must stay stable and bounded at every frequency
+      // up to Nyquist, including above fs/pi where its coefficient would
+      // exceed 2.
+      const float sr = 48000;
+      for(float freq : {1000.0f, 7000.0f, 7639.4f, 10000.0f, 15000.0f, 15300.0f, 16000.0f, 17000.0f, 20000.0f, 23000.0f, 24000.0f}){
+	AntialiasedTriangleOscillator* aa = AntialiasedTriangleOscillator::create(sr);
+	aa->setFrequency(freq);
+	aa->reset();
+	bool finite = true;
+	float peak = 0;
+	for(int i=0; i<48000; ++i){
+	  float s = aa->generate();
+	  finite = finite && isfinite(s);
+	  peak = max(peak, fabsf(s));
+	}
+	CHECK(finite);
+	CHECK(peak <= 1.0f);
+	AntialiasedTriangleOscillator::destroy(aa);
+      }
+    }
+    {
       TEST("square is bipolar two valued");
       SquareWaveOscillator* osc = SquareWaveOscillator::create(48000);
       osc->setFrequency(500);
