@@ -10,8 +10,10 @@
  * the clock up to its cap, or stays fixed; a clock step is continuous and
  * scales the pitch by the clock ratio for one transit; a random clock stays
  * bounded; a long run keeps its level (the event recursion is resynced);
- * blocks match samples; the compander is near unity on a steady sine and
- * pushes the bucket noise down in silence; the leak is e^(-delay / tau);
+ * blocks match samples; the compander is near unity on a steady sine,
+ * pushes the bucket noise down in silence, passes an isolated burst's
+ * echo at the steady-state gain and lets a burst recirculated at loop gain
+ * 0.7 decay below -100 dBFS; the leak is e^(-delay / tau);
  * fewer stages shorten the delay; reset silences the line.
  */
 class BBDLineTestPatch : public TestPatch {
@@ -51,6 +53,14 @@ public:
       }
     }
     return 2 * sqrt(re * re + im * im) / len / amp;
+  }
+
+  // a Hann-windowed sine burst of len samples from n = 0
+  static float burst(int n, float freq, float amp, int len){
+    if(n >= len)
+      return 0;
+    double w = 0.5 - 0.5 * cos(2 * M_PI * n / len);
+    return amp * (float)(w * sin(2 * M_PI * freq * n / SR));
   }
 
   static double analytic(const BBDLine& b, double f, int order){
@@ -253,6 +263,41 @@ public:
       }
       CHECK(off > 0);
       CHECK(10 * log10(on / off) < -30);
+      BBDLine::destroy(b);
+    }
+    {
+      TEST("compander: a burst's echo has the steady-state gain");
+      BBDLine* b = BBDLine::create(SR);
+      b->setDelay(0.1f);
+      b->setCompander(true);
+      double steady = sineGain(*b, 1000, 0.25f, 9600, 9600);
+      for(float amp : {0.25f, 0.025f}){
+        b->reset();
+        double in = 0, out = 0;
+        for(int n = 0; n < 14400; ++n){
+          float x = burst(n, 1000, amp, 2400);
+          in += x * x;
+          float y = b->process(x);
+          out += y * y;
+        }
+        CHECK_CLOSE(10 * log10(out / in), 20 * log10(steady), 0.1);
+      }
+      BBDLine::destroy(b);
+    }
+    {
+      TEST("compander: a recirculated burst decays");
+      BBDLine* b = BBDLine::create(SR);
+      b->setDelay(0.3f);
+      b->setCompander(true);
+      b->setNoise(0.001f);
+      float y = 0, peak = 0;
+      for(int n = 0; n < 20 * 48000; ++n){
+        y = b->process(burst(n, 1000, 0.5f, 2400) + 0.7f * y);
+        if(n >= 19 * 48000)
+          peak = max(peak, fabsf(y));
+      }
+      CHECK(peak > 0);
+      CHECK(20 * log10(peak) < -100);
       BBDLine::destroy(b);
     }
     {

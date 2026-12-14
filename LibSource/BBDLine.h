@@ -42,10 +42,21 @@
  * (a DC gain off by up to 4% and 0.4% at 20 ms, against 2e-4 from order 3).
  *
  * What the paper leaves out, as options (all off by default):
- * - a 2:1 compander, NE570 style: the input scaled by sqrt(REF / e) with e
- *   the input's rectified average, the output by e' / REF with e' the
- *   output's (both one-pole, the compander time constant), so that noise
- *   added in the BBD falls with the signal, and the gain breathes;
+ * - a 2:1 compander in the NE570 arrangement, so that noise added in the
+ *   BBD falls with the signal, and the gain breathes. The compressor's
+ *   detector senses its own output, v = u REF / e(v), and the expander's
+ *   the line's output, y' = y e(y) / REF (e: a one-pole rectified average,
+ *   the compander time constant). Both detectors then follow the same
+ *   compressed signal, one transit apart, and both gains are taken from
+ *   the previous sample's envelope, so the expander's gain is the inverse
+ *   of the compressor's at write time, onsets included, and the round trip
+ *   is linear: a burst's echo has the steady-state gain, and in a feedback
+ *   loop a burst decays as the loop gain says. Detecting the input instead
+ *   gains at every onset (the compressor's envelope still low, the
+ *   expander's lagging), which in a loop sustains a pulse train. The
+ *   line's loss counts twice: a loss g in the line comes out as g^2. The
+ *   compressor's gain is at most 1 / COMPANDER_FLOOR; below that, in
+ *   silence, the expander pushes the line's noise down;
  * - bucket noise, white, of the given RMS, added to every output sample of
  *   the FIFO, then shaped by H_out;
  * - charge leakage, a loss of e^(-delay / tau) through the line, darker in
@@ -81,8 +92,8 @@ public:
   /** cutoffs above this fraction of the sample rate are clamped */
   static constexpr float CUTOFF_LIMIT = 0.45f;
   static constexpr float COMPANDER_REF = 0.5f;
-  /** the compressor's largest gain is 1 / sqrt(COMPANDER_FLOOR), 40 dB */
-  static constexpr float COMPANDER_FLOOR = 1e-4f;
+  /** the compressor's largest gain is 1 / COMPANDER_FLOOR, 40 dB */
+  static constexpr float COMPANDER_FLOOR = 0.01f;
   static constexpr float DEFAULT_COMPANDER_TIME = 0.01f;
   static constexpr int RESYNC_EVENTS = 1024;
 
@@ -146,8 +157,10 @@ private:
   // options
   bool compander = false;
   float compCoeff = 0;
-  float envIn = 0;
-  float envOut = 0;
+  // the compressor's envelope, of its output, and the expander's, of the
+  // line's output
+  float envComp = COMPANDER_REF * COMPANDER_FLOOR;
+  float envExp = 0;
   float noiseAmp = 0;
   uint32_t seed = 0x9e3779b9u;
   float leakTau = 0;
@@ -247,6 +260,11 @@ private:
     events = 0;
   }
 
+  void resetCompander(){
+    envComp = COMPANDER_REF * COMPANDER_FLOOR;
+    envExp = 0;
+  }
+
   float noise(){
     seed = seed * 1664525u + 1013904223u;
     // uniform in [-1, 1), RMS 1 / sqrt(3)
@@ -294,7 +312,7 @@ public:
     held = 0;
     next = 0;
     parity = 0;
-    envIn = envOut = 0;
+    resetCompander();
     resync();
   }
 
@@ -362,7 +380,7 @@ public:
 
   void setCompander(bool on){
     if(on && !compander)
-      envIn = envOut = 0;
+      resetCompander();
     compander = on;
   }
 
@@ -386,9 +404,9 @@ public:
 
   float process(float u){
     if(compander){
-      envIn = compCoeff * envIn + (1 - compCoeff) * fabsf(u);
-      float e = envIn > COMPANDER_REF * COMPANDER_FLOOR ? envIn : COMPANDER_REF * COMPANDER_FLOOR;
-      u *= sqrtf(COMPANDER_REF / e);
+      const float lo = COMPANDER_REF * COMPANDER_FLOOR;
+      u *= COMPANDER_REF / (envComp > lo ? envComp : lo);
+      envComp = compCoeff * envComp + (1 - compCoeff) * fabsf(u);
     }
     // clock events in [k - 1, k)
     while(next < 1.0f){
@@ -450,8 +468,9 @@ public:
     if(events >= RESYNC_EVENTS)
       resync();
     if(compander){
-      envOut = compCoeff * envOut + (1 - compCoeff) * fabsf(y);
-      y *= envOut * (1.0f / COMPANDER_REF);
+      const float e = envExp;
+      envExp = compCoeff * envExp + (1 - compCoeff) * fabsf(y);
+      y *= e * (1.0f / COMPANDER_REF);
     }
     return y;
   }
