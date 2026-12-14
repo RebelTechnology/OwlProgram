@@ -2,6 +2,7 @@
 #define __Freeze_h__
 
 #include <stddef.h>
+#include <stdint.h>
 #include "TimeChange.h"
 
 #define FREEZE_INLINE inline __attribute__((always_inline))
@@ -54,8 +55,10 @@ enum FreezeMode {
  * during a fade turns it round from where it is. A fade length of 0 switches
  * from one sample to the next (a hard switch, which clicks).
  *
- * Infinite mode with input still arriving grows without bound in a lossless
- * loop: put a limiter in the loop (Governor) when that can happen.
+ * The two modes are the freeze and infinite gestures of ambient reverb
+ * pedals (Strymon Cloudburst). Infinite mode with input still arriving
+ * grows without bound in a lossless loop: put a limiter in the loop
+ * (Governor) when that can happen.
  *
  * Memory: create() allocates the object only, a few words; nothing is
  * allocated while processing. Any placement.
@@ -82,6 +85,11 @@ private:
 
   size_t muteTarget() const {
     return frozen && mode == FREEZE_MODE_FREEZE ? fadeLength : 0;
+  }
+
+  /** Position p of the current fade length, rounded, at a fade of steps */
+  size_t rescale(size_t p, size_t steps) const {
+    return (size_t)(((uint64_t)p * steps + fadeLength / 2) / fadeLength);
   }
 
   static FREEZE_INLINE size_t toward(size_t p, size_t target){
@@ -121,10 +129,10 @@ private:
   }
 
 public:
-  Freeze(size_t fadeLength = DEFAULT_FADE, float feedback = 0.0f)
+  Freeze(size_t fade = DEFAULT_FADE, float feedback = 0.0f)
     : mode(FREEZE_MODE_FREEZE), frozen(false), feedback(feedback),
       fadeLength(1), requestedFade(1), invFade(1), hold(0), mute(0) {
-    setFadeLength(fadeLength);
+    setFadeLength(fade);
   }
 
   /**
@@ -176,9 +184,11 @@ public:
    */
   void setFadeLength(size_t len){
     size_t steps = len ? len : 1;
-    hold = (size_t)((hold * (double)steps) / fadeLength + 0.5);
-    mute = (size_t)((mute * (double)steps) / fadeLength + 0.5);
     requestedFade = len;
+    if(steps == fadeLength)
+      return;
+    hold = rescale(hold, steps);
+    mute = rescale(mute, steps);
     fadeLength = steps;
     invFade = 1.0f / steps;
   }
