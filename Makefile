@@ -90,7 +90,7 @@ DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/star
 
 all: libs patch web
 
-.PHONY: .FORCE patchcontrolstest patch libs faust gen heavy soul maximilian web minify map as native test run sanitize sanitize-tests lint lint-libs cppcheck cppcheck-libs check tables resource size clean realclean sysex load store docs tests help
+.PHONY: .FORCE patchcontrolstest compositepatchtest patch libs faust gen heavy soul maximilian web minify map as native test run sanitize sanitize-tests lint lint-libs cppcheck cppcheck-libs check tables resource size clean realclean sysex load store docs tests help
 
 .FORCE:
 	@mkdir -p $(BUILD)/Source
@@ -238,7 +238,19 @@ patchcontrolstest: ## test patches with their own controls (host-side, no hardwa
 		-lm -o $(BUILD)/Test/patchcontrolstest
 	@$(BUILD)/Test/patchcontrolstest
 
-check: tests header-check patchcontrolstest ## run test patches, unit tests and the header check
+compositepatchtest: ## test host patches that run other patches in place (host-side, no hardware)
+	@mkdir -p $(BUILD)/Test
+	@for f in basicmaths fastlog fastpow; do \
+		gcc -c -std=gnu11 -ILibSource -ISource -ILibraries LibSource/$$f.c -o $(BUILD)/Test/pc_$$f.o || exit; done
+	@g++ -std=gnu++17 -DUSE_PATCH_CONTROLS -include stddef.h -D__PROGRAM_START=1 \
+		-ISource -ILibSource -ILibraries -ILibraries/CMSIS/DSP/Include \
+		Tests/CompositePatchTest.cpp Source/Patch.cpp Source/PatchProcessor.cpp \
+		LibSource/FloatArray.cpp LibSource/Resource.cpp LibSource/SimpleValue.cpp LibSource/PatchParameter.cpp \
+		$(BUILD)/Test/pc_basicmaths.o $(BUILD)/Test/pc_fastlog.o $(BUILD)/Test/pc_fastpow.o \
+		-lm -o $(BUILD)/Test/compositepatchtest
+	@$(BUILD)/Test/compositepatchtest
+
+check: tests header-check patchcontrolstest compositepatchtest ## run test patches, unit tests and the header check
 	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/CppTest PATCHNAME=CppTest clean patch webtest run
 	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) USE_PATCH_CONTROLS=1 PATCHSOURCE=TestPatches/CppTest PATCHNAME=CppTest clean patch webtest run
 	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/DaisySPTest PATCHNAME=DaisySPTest clean patch webtest run
