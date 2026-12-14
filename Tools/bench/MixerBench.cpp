@@ -1,6 +1,6 @@
 /*
- * Host micro-benchmark: Mixer<N> of every type and TVMatrix<N> (Hadamard and
- * Householder bases), N = 2 to 16. Prints ns per sample, one sample being a
+ * Host micro-benchmark: Mixer<N> of every type and TVMatrix<N> (Hadamard,
+ * Householder and dense bases), N = 2 to 16. Prints ns per sample, one sample being a
  * frame of N channels, for two uses:
  *   frame  process(in, out) per frame, its output fed back as the next input
  *          (an FDN whose delays are shorter than a block)
@@ -71,6 +71,15 @@ static void rows(){
     Mixer<N> m(t.type);
     row<N>(t.name, m);
   }
+  // any values cost the same: the circulant's, as a dense matrix
+  float dense[N * N];
+  Mixer<N> circ(MIXER_CIRCULANT);
+  for(size_t i = 0; i < N; ++i)
+    for(size_t j = 0; j < N; ++j)
+      dense[i * N + j] = circ.getCirculantRow()[(j + N - i) % N];
+  Mixer<N> d;
+  d.setDenseMatrix(dense);
+  row<N>("Mixer dense", d);
   TVMatrix<N> tvh(48000, MIXER_HADAMARD);
   tvh.setRate(2);
   tvh.setDepth(1);
@@ -79,6 +88,11 @@ static void rows(){
   tvo.setRate(2);
   tvo.setDepth(1);
   row<N>("TVMatrix householder", tvo);
+  TVMatrix<N> tvd(48000, MIXER_HADAMARD);
+  tvd.getBase().setDenseMatrix(dense);
+  tvd.setRate(2);
+  tvd.setDepth(1);
+  row<N>("TVMatrix dense", tvd);
 }
 
 int main(){

@@ -16,18 +16,22 @@
  * | MIXER_HADAMARD     | Sylvester Hadamard / sqrt(N), symmetric   | N log2 N adds, N mul (24, 8) |
  * | MIXER_HOUSEHOLDER  | I - (2/N) 1 1^T, symmetric               | 2N adds, 1 mul             |
  * | MIXER_CIRCULANT    | circulant, every DFT bin of unit modulus | N^2 MAC (64)               |
+ * | MIXER_DENSE        | any matrix loaded with setDenseMatrix()  | N^2 MAC (64)               |
  *
  * Hadamard spreads every input over every output with equal weight; the
  * Householder reflection keeps 1 - 2/N of each input on its own output, so
  * it mixes less as N grows (at N = 4 it is the Hadamard-like +-1/2 matrix).
  * A circulant matrix commutes with channel rotation: its DFT phases set the
- * mixing.
+ * mixing. A dense matrix is any N x N matrix, such as one trained for a
+ * flat modal excitation (Dal Santo et al. 2024); it is orthogonal only if
+ * the one loaded is.
  */
 enum MixerType {
   MIXER_IDENTITY,
   MIXER_HADAMARD,
   MIXER_HOUSEHOLDER,
-  MIXER_CIRCULANT
+  MIXER_CIRCULANT,
+  MIXER_DENSE
 };
 
 // The butterflies of one fast Walsh-Hadamard stage of span H, then the next
@@ -62,9 +66,11 @@ struct MixerHadamardStage<N, N> {
  * for loops whose delays are at least a block long. The static hadamard()
  * and householder() transforms need no instance.
  *
- * Memory: 2N floats (the circulant row), and TVMatrix adds 8 floats per
- * channel pair; both are small and read every sample, so keep them in fast
- * memory (members of the patch, or created before any long delay line).
+ * Memory: 2N floats (the circulant row) and a pointer to the dense matrix,
+ * which the Mixer reads but does not own or copy; TVMatrix adds 8 floats
+ * per channel pair. All are read every sample, so keep them in fast memory
+ * (members of the patch, or created before any long delay line; a dense
+ * matrix copied to RAM rather than read from a const table in flash).
  * Host ns per sample for each type and N: Tools/bench/MixerBench.cpp.
  */
 template<size_t N>
@@ -74,6 +80,7 @@ private:
   MixerType type;
   // the circulant's first row, twice: row i of the matrix is circ[N - i .. 2N - i)
   float circ[2 * N];
+  const float* dense = NULL;
 public:
   Mixer(MixerType type = MIXER_HADAMARD): type(type) {
     setCirculantPhases(NULL);
@@ -108,6 +115,19 @@ public:
   /** The circulant's first row, N values */
   const float* getCirculantRow() const {
     return circ;
+  }
+  /**
+   * Use the N x N row-major matrix `matrix` (y_i = sum_j matrix[i N + j] x_j),
+   * and set the type to MIXER_DENSE. The Mixer keeps the pointer, not a
+   * copy: the matrix must outlive it, or the next setDenseMatrix(). NULL,
+   * the default, maps as the identity.
+   */
+  void setDenseMatrix(const float* matrix){
+    dense = matrix;
+    type = MIXER_DENSE;
+  }
+  const float* getDenseMatrix() const {
+    return dense;
   }
 
   /** In-place fast Walsh-Hadamard transform, scaled by 1/sqrt(N) to be orthogonal */
@@ -144,9 +164,36 @@ public:
     }
   }
 
+  /** y = M x for the dense matrix M (not NULL); y must not alias x */
+  MIXER_INLINE void denseProduct(const float* x, float* y) const {
+    for(size_t i = 0; i < N; ++i){
+      const float* row = dense + i * N;
+#ifdef ARM_CORTEX
+      if(N >= 8){
+        arm_dot_prod_f32((float*)row, (float*)x, N, y + i);
+        continue;
+      }
+#endif /* ARM_CORTEX */
+      float acc = 0;
+      for(size_t j = 0; j < N; ++j)
+        acc += row[j] * x[j];
+      y[i] = acc;
+    }
+  }
+
   /** Map one frame of N samples; in and out may be the same array */
   MIXER_INLINE void process(const float* in, float* out) const {
     switch(type){
+    case MIXER_DENSE:
+      if(dense){
+        float x[N];
+        for(size_t i = 0; i < N; ++i)
+          x[i] = in[i];
+        denseProduct(x, out);
+        break;
+      }
+      // no matrix maps as the identity
+      [[fallthrough]];
     case MIXER_IDENTITY:
       if(out != in)
         for(size_t i = 0; i < N; ++i)
@@ -180,6 +227,20 @@ public:
   void process(float* const* inputs, float* const* outputs, size_t len) const {
     float x[N];
     switch(type){
+    case MIXER_DENSE:
+      if(dense){
+        float y[N];
+        for(size_t n = 0; n < len; ++n){
+          for(size_t i = 0; i < N; ++i)
+            x[i] = inputs[i][n];
+          denseProduct(x, y);
+          for(size_t i = 0; i < N; ++i)
+            outputs[i][n] = y[i];
+        }
+        break;
+      }
+      // no matrix maps as the identity
+      [[fallthrough]];
     case MIXER_IDENTITY:
       for(size_t i = 0; i < N; ++i)
         if(outputs[i] != inputs[i])

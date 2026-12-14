@@ -1,7 +1,8 @@
 /*
  * Host micro-benchmark: FDN<N> at N = 4, 8, 16 with each attenuation design
  * (two-stage, shelf, one-pole), mono and stereo out, block size 32, and the
- * lossless and TVMatrix variants of the two-stage, and the two-stage while
+ * lossless, TVMatrix, static circulant and dense-matrix (N^2 MAC)
+ * variants of the two-stage (and lossless dense), and the two-stage while
  * its delays crossfade without a break (setDelays() at every fade's end;
  * the filter redesigns are in it). Prints ns and timestamp counter cycles
  * (x86 only; the TSC runs at the nominal clock, not the boosted one) per
@@ -69,7 +70,8 @@ static void print(const char* name, int n, Cost c){
   printf("%-28s %3d %10.2f %10.1f\n", name, n, c.ns, c.cycles);
 }
 
-// mode: 0 mono, 1 stereo, 2 lossless, 3 TVMatrix, 4 fading; grouped (G > 1)
+// mode: 0 mono, 1 stereo, 2 lossless, 3 TVMatrix, 4 fading, 5 dense matrix,
+// 6 lossless dense, 7 circulant (static Mixer); grouped (G > 1)
 // FDNs have their groups coupled, at T60 and T60B
 template<size_t N, class A, size_t G = 1>
 static Cost run(int mode){
@@ -84,8 +86,20 @@ static Cost run(int mode){
     sizes[1][i] = sizes[0][i] * 5 / 4;
   }
   int size = 0;
-  if(mode == 2)
+  if(mode == 2 || mode == 6)
     f->setLossless(true);
+  if(mode == 5 || mode == 6){
+    // any values cost the same: the default circulant, as a dense matrix
+    constexpr size_t M = FDN<N, A, G>::GROUP_SIZE;
+    Mixer<M> c(MIXER_CIRCULANT);
+    float m[M * M];
+    for(size_t i = 0; i < M; ++i)
+      for(size_t j = 0; j < M; ++j)
+        m[i * M + j] = c.getCirculantRow()[(j + M - i) % M];
+    f->setMatrix(m);
+  }
+  if(mode == 7)
+    f->setMatrix(MIXER_CIRCULANT);
   if(mode == 3){
     f->setTimeVarying(true);
     f->getTVMatrix().setRate(1.0f);
@@ -138,6 +152,9 @@ static void rows(){
   print("two-stage, stereo", N, run<N, TwoStageT60Filter>(1));
   print("two-stage, TVMatrix", N, run<N, TwoStageT60Filter>(3));
   print("lossless", N, run<N, TwoStageT60Filter>(2));
+  print("two-stage, circulant", N, run<N, TwoStageT60Filter>(7));
+  print("two-stage, dense", N, run<N, TwoStageT60Filter>(5));
+  print("lossless dense", N, run<N, TwoStageT60Filter>(6));
   print("two-stage, fading", N, run<N, TwoStageT60Filter>(4));
   print("shelf, mono", N, run<N, ShelfT60Filter>(0));
   print("one-pole, mono", N, run<N, OnePoleT60Filter>(0));

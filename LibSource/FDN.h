@@ -37,7 +37,9 @@
  * Lossless mode bypasses the attenuation filters and the tone corrector:
  * with an orthogonal matrix the energy stored in the lines then holds to
  * float rounding (an infinite reverb). The matrix is a Mixer (Hadamard by
- * default) or, with setTimeVarying(true), the TVMatrix around it.
+ * default; any MixerType, a circulant with phases set by setCirculantPhases,
+ * or a dense matrix loaded with setMatrix(const float*)) or, with
+ * setTimeVarying(true), the TVMatrix around it.
  *
  * Default delays are primes (so pairwise co-prime) spread log-uniformly, with
  * a geometric standard deviation of 1.32-1.39 and no dependency of order up
@@ -114,7 +116,8 @@
  * Memory: line i takes the next power of two above m_i floats (the default
  * delays at 48 kHz: 48, 80 and 116 kB at N = 4, 8, 16, which land in SDRAM;
  * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them)
- * and the scratch (N + 1) * CHUNK floats. At rates other than 48 kHz,
+ * and the scratch (N + 1) * CHUNK floats; the object holds GROUP_SIZE^2
+ * floats for a dense matrix (1 kB at N = 16). At rates other than 48 kHz,
  * create() also takes, and frees, 2 * DEPENDENCY_ORDER times the longest
  * delay in bytes to pick the delays. create() allocates the FDN object
  * (matrix, gains) first, then the filters and scratch, then the lines, so
@@ -325,6 +328,9 @@ private:
   bool coupled = false;
   Mixer<GROUP_SIZE> mixer;
   TVMatrix<GROUP_SIZE> tv[G];
+  /** The dense matrix the Mixers point at: in the object, with the hot state */
+  float dense[GROUP_SIZE * GROUP_SIZE];
+  bool hasDense = false;
   bool timeVarying = false;
   bool lossless = false;
   bool correcting = true;
@@ -757,6 +763,34 @@ public:
   }
   MixerType getMatrix() const {
     return mixer.getType();
+  }
+  /**
+   * A dense GROUP_SIZE x GROUP_SIZE row-major matrix (N x N at G = 1) as the
+   * static matrix, and the base of the time-varying one: setMatrix(MIXER_DENSE)
+   * with these values, which are copied. Orthogonal for a lossless loop
+   * (not checked). It costs GROUP_SIZE^2 multiply-adds per frame.
+   */
+  void setMatrix(const float* matrix){
+    memcpy(dense, matrix, sizeof(dense));
+    hasDense = true;
+    mixer.setDenseMatrix(dense);
+    for(size_t g = 0; g < G; ++g)
+      tv[g].getBase().setDenseMatrix(dense);
+  }
+  /** The dense matrix last set, or NULL */
+  const float* getDenseMatrix() const {
+    return hasDense ? dense : NULL;
+  }
+  /**
+   * The circulant's DFT phases (Mixer::setCirculantPhases, GROUP_SIZE / 2 - 1
+   * values; NULL the defaults) of the static matrix and the time-varying
+   * one's base, used while the matrix is MIXER_CIRCULANT. Calls cosf
+   * GROUP_SIZE^2 / 2 times per Mixer: at setup, not per block.
+   */
+  void setCirculantPhases(const float* phases){
+    mixer.setCirculantPhases(phases);
+    for(size_t g = 0; g < G; ++g)
+      tv[g].getBase().setCirculantPhases(phases);
   }
   /** Mix through getTVMatrix() (rate and depth set there) instead of the static Mixer */
   void setTimeVarying(bool value){
