@@ -6,6 +6,7 @@
 #include "basicmaths.h"
 #include "DelayLine.h"
 #include "RandomLFO.h"
+#include "TimeChange.h"
 
 /**
  * Velvet noise as a sparse FIR (Karjalainen & Jarvelainen 2007; Valimaki et
@@ -24,15 +25,20 @@
  *
  * Each output has its own sequence from the seed: the same seed, density,
  * length and T60 always give the same response. The pulse table is drawn
- * again by every setter, at once (a jump on a running signal: change it at
- * setup or while muted, or crossfade two instances), and costs a few RNG
- * calls and an expf() per pulse: not for per-block modulation.
+ * again by every setter, and costs a few RNG calls and an expf() per pulse:
+ * not for per-block modulation. By default the new table applies at once, to
+ * the whole history (a jump on a running signal). With setFadeLength() the
+ * setters fade instead: a second table, on the same line, takes the new
+ * settings and the output crossfades from the old table to it, both read
+ * from the one input history. A change that arrives during a fade waits for
+ * it to end, then fades from there to the newest settings.
  *
  * Memory: one DelayLine of maxLength + CHUNK + 1 samples, rounded up to a
  * power of two (create short sequences first to keep them out of SDRAM),
  * and 9 bytes per pulse per output for the table, sized at create() for
- * maxLength * maxDensity; nothing is allocated while processing. Block reads
- * per pulse are contiguous runs of the line, split only at the wrap.
+ * maxLength * maxDensity, twice once fading is set up; nothing is allocated
+ * while processing. Block reads per pulse are contiguous runs of the line,
+ * split only at the wrap. A fade reads the line for both tables' pulses.
  */
 class VelvetNoise {
 public:
@@ -54,10 +60,22 @@ protected:
   float t60;
   uint32_t seed;
   bool normalised;
+  // the outgoing table of a fade: allocated by the first setFadeLength()
+  uint32_t* oldOffsets;
+  float* oldGains;
+  uint8_t* oldSlots;
+  size_t oldCount;
+  size_t fadeLength;
+  size_t fadePos;
+  CrossfadeLaw law;
+  bool fading;
+  bool pending; // a change arrived during the fade
 
   VelvetNoise(float sr, float maxLength, float maxDensity, size_t outputs)
     : outputs(outputs), count(0), sr(sr), maxLength(maxLength), density(maxDensity),
-      length(maxLength), t60(INFINITY), seed(0), normalised(true) {
+      length(maxLength), t60(INFINITY), seed(0), normalised(true),
+      oldOffsets(NULL), oldGains(NULL), oldSlots(NULL), oldCount(0),
+      fadeLength(0), fadePos(0), law(XFADE_EQUAL_GAIN), fading(false), pending(false) {
     capacity = (size_t)ceilf(maxLength * maxDensity) + 1;
     line = DelayLine<DELAY_INTEGER>::create((size_t)ceilf(maxLength * sr) + CHUNK + 1);
     offsets = new uint32_t[outputs * capacity];
@@ -69,6 +87,9 @@ protected:
     delete[] offsets;
     delete[] gains;
     delete[] slots;
+    delete[] oldOffsets;
+    delete[] oldGains;
+    delete[] oldSlots;
   }
 
   /** DarkVelvet's filter for a pulse at u (0 to 1) of the length, r uniform */
@@ -122,16 +143,85 @@ protected:
       out[i] += g * p[i - n];
   }
 
-  /** Output c of one chunk; the chunk is the last len samples written */
-  virtual void render(size_t c, float* out, size_t len){
+  /** The n pulses k, g over one chunk, the last len samples written */
+  void sum(const uint32_t* k, const float* g, size_t n, float* out, size_t len) const {
     const float* data = line->getData();
     const size_t mask = line->getSize() - 1;
     const size_t base = line->getWriteIndex() - len;
-    const uint32_t* k = offsets + c * capacity;
-    const float* g = gains + c * capacity;
     memset(out, 0, len * sizeof(float));
-    for(size_t m = 0; m < count; ++m)
+    for(size_t m = 0; m < n; ++m)
       accumulate(data, mask, base - k[m], g[m], out, len);
+  }
+
+  /** Output c of one chunk; the chunk is the last len samples written */
+  virtual void render(size_t c, float* out, size_t len){
+    sum(offsets + c * capacity, gains + c * capacity, count, out, len);
+  }
+
+  /** As render(), the current table by gin and the outgoing one by gout */
+  virtual void renderFade(size_t c, float* out, size_t len, const float* gin, const float* gout){
+    float old[CHUNK];
+    sum(offsets + c * capacity, gains + c * capacity, count, out, len);
+    sum(oldOffsets + c * capacity, oldGains + c * capacity, oldCount, old, len);
+    for(size_t i = 0; i < len; ++i)
+      out[i] = gin[i] * out[i] + gout[i] * old[i];
+  }
+
+  /** The settings changed: draw the table at once, or fade to it */
+  void update(){
+    if(fadeLength == 0)
+      generate();
+    else if(fading)
+      pending = true;
+    else
+      startFade();
+  }
+  void startFade(){
+    uint32_t* k = offsets; offsets = oldOffsets; oldOffsets = k;
+    float* g = gains; gains = oldGains; oldGains = g;
+    uint8_t* sl = slots; slots = oldSlots; oldSlots = sl;
+    oldCount = count;
+    generate();
+    fadePos = 0;
+    fading = true;
+    pending = false;
+  }
+  /** Go to the newest settings at once, ending any fade */
+  void endFadeNow(){
+    if(pending)
+      generate();
+    fading = false;
+    pending = false;
+  }
+  /** The fade's gains over the next len samples (t at 1 holds 1 and 0 exactly) */
+  void ramp(float* gin, float* gout, size_t len) const {
+    const float inc = 1.0f / (float)fadeLength;
+    for(size_t i = 0; i < len; ++i){
+      size_t n = fadePos + i + 1;
+      if(n >= fadeLength){
+        gin[i] = 1.0f;
+        gout[i] = 0.0f;
+        continue;
+      }
+      float t = (float)n * inc;
+      if(law == XFADE_EQUAL_POWER){
+        gin[i] = TimeChange<>::quarterSine(t);
+        gout[i] = TimeChange<>::quarterSine(1.0f - t);
+      }else if(law == XFADE_EQUAL_GAIN){
+        float s = TimeChange<>::quarterSine(t);
+        gin[i] = s * s;
+        gout[i] = 1.0f - s * s;
+      }else{
+        gin[i] = t;
+        gout[i] = 1.0f - t;
+      }
+    }
+  }
+  /** Room for the outgoing table; DarkVelvet adds its filter buses */
+  virtual void allocateFade(){
+    oldOffsets = new uint32_t[outputs * capacity];
+    oldGains = new float[outputs * capacity];
+    oldSlots = new uint8_t[outputs * capacity];
   }
 
 public:
@@ -141,7 +231,7 @@ public:
    */
   void setDensity(float value){
     density = min(max(value, 1.0f), 0.5f * sr);
-    generate();
+    update();
   }
   float getDensity() const {
     return density;
@@ -149,7 +239,7 @@ public:
   /** Length of the sequence in seconds, at most the maximum given to create() */
   void setLength(float seconds){
     length = min(max(seconds, 0.0f), maxLength);
-    generate();
+    update();
   }
   float getLength() const {
     return length;
@@ -157,14 +247,14 @@ public:
   /** Broadband T60 of the envelope in seconds; INFINITY for a flat sequence */
   void setT60(float seconds){
     t60 = seconds > 0 ? seconds : INFINITY;
-    generate();
+    update();
   }
   float getT60() const {
     return t60;
   }
   void setSeed(uint32_t value){
     seed = value;
-    generate();
+    update();
   }
   uint32_t getSeed() const {
     return seed;
@@ -172,14 +262,14 @@ public:
   /** Scale the gains to a unit-energy response (default on) */
   void setNormalised(bool value){
     normalised = value;
-    generate();
+    update();
   }
   /** Density, length and T60 at once, drawing the table once */
   void configure(float pulsesPerSecond, float seconds, float t60Seconds){
     density = min(max(pulsesPerSecond, 1.0f), 0.5f * sr);
     length = min(max(seconds, 0.0f), maxLength);
     t60 = t60Seconds > 0 ? t60Seconds : INFINITY;
-    generate();
+    update();
   }
   size_t getOutputs() const {
     return outputs;
@@ -197,9 +287,37 @@ public:
   float getSampleRate() const {
     return sr;
   }
-  /** Clear the line and any filter state, keeping the table */
+  /**
+   * Crossfade table changes over samples (0, the default: apply them at
+   * once) by law: XFADE_EQUAL_GAIN for tables that share their pulse places
+   * and signs (a new T60 or length at the same density and seed: strongly
+   * correlated), XFADE_EQUAL_POWER for unrelated ones (a new seed or
+   * density), XFADE_LINEAR as equal gain with corners at the ends. The first
+   * call with samples > 0 allocates the second table: call it at setup,
+   * after the first configure(). 0 ends a running fade at once.
+   */
+  void setFadeLength(size_t samples, CrossfadeLaw fadeLaw = XFADE_EQUAL_GAIN){
+    if(samples > 0 && oldOffsets == NULL)
+      allocateFade();
+    fadeLength = samples;
+    law = fadeLaw;
+    if(samples == 0)
+      endFadeNow();
+  }
+  size_t getFadeLength() const {
+    return fadeLength;
+  }
+  CrossfadeLaw getFadeLaw() const {
+    return law;
+  }
+  /** A fade is running: both tables are read */
+  bool isFading() const {
+    return fading;
+  }
+  /** Clear the line and any filter state, keeping the newest table and ending any fade */
   virtual void clear(){
     line->clear();
+    endFadeNow();
   }
 
   /** Output 0 of in; in and out may be the same */
@@ -222,8 +340,21 @@ public:
     for(size_t done = 0; done < len; done += CHUNK){
       size_t m = min(CHUNK, len - done);
       line->write(in + done, m);
-      for(size_t c = 0; c < n; ++c)
-        render(c, buf[c], m);
+      if(fading){
+        float gin[CHUNK], gout[CHUNK];
+        ramp(gin, gout, m);
+        for(size_t c = 0; c < n; ++c)
+          renderFade(c, buf[c], m, gin, gout);
+        fadePos += m;
+        if(fadePos >= fadeLength){
+          fading = false;
+          if(pending)
+            startFade();
+        }
+      }else{
+        for(size_t c = 0; c < n; ++c)
+          render(c, buf[c], m);
+      }
       for(size_t c = 0; c < n; ++c)
         memcpy(outs[c] + done, buf[c], m * sizeof(float));
     }
@@ -262,7 +393,8 @@ protected:
  * the low end decays at the envelope's T60 and the highs faster. The pulses
  * of one filter are summed before it, so the cost over VelvetNoise is K
  * filters per output, not one per pulse: 4 multiply-adds per filter per
- * sample.
+ * sample. A fade (setFadeLength()) mixes the two tables' pulses on the
+ * buses, before the filters, and adds 2 KB of buses at its allocation.
  */
 class DarkVelvet : public VelvetNoise {
 public:
@@ -272,11 +404,16 @@ private:
   float bright, dark, spread;
   float coeff[MAX_FILTERS];
   float state[MAX_OUTPUTS][MAX_FILTERS][2];
+  float (*fadeBus)[CHUNK]; // the outgoing table's buses during a fade
 
   DarkVelvet(float sr, float maxLength, float maxDensity, size_t outputs)
-    : VelvetNoise(sr, maxLength, maxDensity, outputs), filters(4), bright(12000), dark(1000), spread(0.5f) {
+    : VelvetNoise(sr, maxLength, maxDensity, outputs), filters(4), bright(12000), dark(1000), spread(0.5f),
+      fadeBus(NULL) {
     design();
     clearFilters();
+  }
+  ~DarkVelvet(){
+    delete[] fadeBus;
   }
   void design(){
     for(size_t j = 0; j < filters; ++j){
@@ -293,18 +430,44 @@ protected:
     int j = (int)floorf(v + 0.5f);
     return (uint8_t)(j < 0 ? 0 : j >= (int)filters ? filters - 1 : j);
   }
-  void render(size_t c, float* out, size_t len) override {
+  /** The n pulses k, g, sl over one chunk, each on its filter's bus */
+  void bin(const uint32_t* k, const float* g, const uint8_t* sl, size_t n,
+           float (*bus)[CHUNK], size_t len) const {
     const float* data = line->getData();
     const size_t mask = line->getSize() - 1;
     const size_t base = line->getWriteIndex() - len;
-    const uint32_t* k = offsets + c * capacity;
-    const float* g = gains + c * capacity;
-    const uint8_t* sl = slots + c * capacity;
-    float bus[MAX_FILTERS][CHUNK];
     for(size_t j = 0; j < filters; ++j)
       memset(bus[j], 0, len * sizeof(float));
-    for(size_t m = 0; m < count; ++m)
+    for(size_t m = 0; m < n; ++m)
       accumulate(data, mask, base - k[m], g[m], bus[sl[m]], len);
+  }
+  void render(size_t c, float* out, size_t len) override {
+    float bus[MAX_FILTERS][CHUNK];
+    bin(offsets + c * capacity, gains + c * capacity, slots + c * capacity, count, bus, len);
+    filter(c, bus, out, len);
+  }
+  /**
+   * The fade mixes the two tables' buses before the filters, so the filters
+   * run on, with their state, through it
+   */
+  void renderFade(size_t c, float* out, size_t len, const float* gin, const float* gout) override {
+    float bus[MAX_FILTERS][CHUNK];
+    bin(offsets + c * capacity, gains + c * capacity, slots + c * capacity, count, bus, len);
+    bin(oldOffsets + c * capacity, oldGains + c * capacity, oldSlots + c * capacity, oldCount, fadeBus, len);
+    for(size_t j = 0; j < filters; ++j){
+      float* b = bus[j];
+      const float* o = fadeBus[j];
+      for(size_t i = 0; i < len; ++i)
+        b[i] = gin[i] * b[i] + gout[i] * o[i];
+    }
+    filter(c, bus, out, len);
+  }
+  void allocateFade() override {
+    VelvetNoise::allocateFade();
+    fadeBus = new float[MAX_FILTERS][CHUNK];
+  }
+  /** Output c: the buses through their filters, summed */
+  void filter(size_t c, float (*bus)[CHUNK], float* out, size_t len){
     memset(out, 0, len * sizeof(float));
     for(size_t j = 0; j < filters; ++j){
       const float a = coeff[j];
@@ -322,7 +485,8 @@ protected:
 public:
   /**
    * K filters (2 to MAX_FILTERS) with corners from bright to dark Hz; the
-   * pulses are assigned again, and the filters cleared
+   * pulses are assigned again, and the filters cleared, at once: this ends
+   * any fade, and does not fade
    */
   void setDictionary(size_t k, float brightHz, float darkHz){
     filters = min(max(k, (size_t)2), MAX_FILTERS);
@@ -330,6 +494,8 @@ public:
     dark = max(darkHz, 1.0f);
     design();
     clearFilters();
+    fading = false;
+    pending = false;
     generate();
   }
   size_t getFilterCount() const {
@@ -349,7 +515,7 @@ public:
    */
   void setSpread(float value){
     spread = max(value, 0.0f);
-    generate();
+    update();
   }
   float getSpread() const {
     return spread;
