@@ -58,6 +58,8 @@ int main(){
   const float delay = 2000;
   OnePoleT60Filter* op = OnePoleT60Filter::create(SR, delay, t60[0], t60[9]);
   ShelfT60Filter* sh = ShelfT60Filter::create(SR, delay, t60[0], t60[9]);
+  ThreeBandT60Filter* tb = ThreeBandT60Filter::create(SR, delay, t60);
+  ThreeBandT60Filter* tbr = ThreeBandT60Filter::create(SR, delay, t60);
   TwoStageT60Filter* ts = TwoStageT60Filter::create(SR, delay, t60);
   TwoStageT60Filter* tsr = TwoStageT60Filter::create(SR, delay, t60);
   BiquadFilter* bq = BiquadFilter::create(SR, T60Filter::BANDS);
@@ -73,6 +75,12 @@ int main(){
     })},
     {"OnePoleT60Filter", perSample([&](float* in, float* out){ op->process(in, out, BLOCK); })},
     {"ShelfT60Filter", perSample([&](float* in, float* out){ sh->process(in, out, BLOCK); })},
+    {"ThreeBandT60Filter", perSample([&](float* in, float* out){ tb->process(in, out, BLOCK); })},
+    {"ThreeBandT60Filter, ramping", perSample([&, k = 0L](float* in, float* out) mutable {
+      if(k++ % (1024 / BLOCK) == 0)
+        tbr->setT60((k / 32) & 1 ? t60 : t60b);
+      tbr->process(in, out, BLOCK);
+    })},
     {"BiquadFilter, 10 stages", perSample([&](float* in, float* out){ bq->process(in, out, BLOCK); })},
     {"TwoStageT60Filter", perSample([&](float* in, float* out){ ts->process(in, out, BLOCK); })},
     // a ramp of 1024 samples restarted every 1024: always interpolating
@@ -94,6 +102,9 @@ int main(){
     {"ShelfT60Filter::setT60", best(designs, [&]{
       for(long i = 0; i < designs; ++i) sh->setT60(i & 1 ? 3.0f : 2.0f, 0.5f);
     })},
+    {"ThreeBandT60Filter::setT60", best(designs, [&]{
+      for(long i = 0; i < designs; ++i) tb->setT60(i & 1 ? t60 : t60b);
+    })},
     {"TwoStageT60Filter::setT60", best(designs, [&]{
       for(long i = 0; i < designs; ++i) ts->setT60(i & 1 ? t60 : t60b);
     })},
@@ -104,6 +115,8 @@ int main(){
 
   OnePoleT60Filter::destroy(op);
   ShelfT60Filter::destroy(sh);
+  ThreeBandT60Filter::destroy(tb);
+  ThreeBandT60Filter::destroy(tbr);
   TwoStageT60Filter::destroy(ts);
   TwoStageT60Filter::destroy(tsr);
   BiquadFilter::destroy(bq);
