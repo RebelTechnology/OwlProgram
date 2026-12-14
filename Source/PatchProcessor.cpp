@@ -7,7 +7,11 @@
 #include "SmoothValue.h"
 
 PatchProcessor::PatchProcessor() 
-  : patch(NULL), bufferCount(0), parameterCount(0) {
+  : patch(NULL), bufferCount(0), parameterCount(0)
+#ifdef USE_PATCH_CONTROLS
+  , controls(NULL)
+#endif
+{
   for(int i=0; i<MAX_NUMBER_OF_PARAMETERS; ++i)
     parameters[i] = NULL;
 }
@@ -49,6 +53,13 @@ void PatchProcessor::setParameterValues(int16_t *params){
       parameters[i]->update(params[i]);
   }
 }
+
+#ifdef USE_PATCH_CONTROLS
+void PatchProcessor::updateParameterValues(){
+  for(int i=0; i<parameterCount; ++i)
+    parameters[i]->update((int16_t)(controls->getParameterValue((PatchParameterId)i)*4096.0f));
+}
+#endif
 
 template<typename T, typename V>
 class LinearParameterUpdater : public ParameterUpdater {
@@ -115,11 +126,20 @@ int PatchProcessor::getBlockSize(){
   return getProgramVector()->audio_blocksize;
 }
 
+// A host that supplies controls owns the parameter values, so defaults are not sent to the hardware.
 void PatchProcessor::setDefaultValue(int pid, float value){
+#ifdef USE_PATCH_CONTROLS
+  if(controls != NULL)
+    return;
+#endif
   doSetPatchParameter(pid, value*4096);
 }
 
 void PatchProcessor::setDefaultValue(int pid, int value){
+#ifdef USE_PATCH_CONTROLS
+  if(controls != NULL)
+    return;
+#endif
   doSetPatchParameter(pid, value);
 }
 
@@ -127,9 +147,19 @@ template<typename T>
 PatchParameter<T> PatchProcessor::getParameter(const char* name, T min, T max, T defaultValue, float lambda, float delta, float skew){
   int pid = 0;
   int blocksize = getBlockSize();
+#ifdef USE_PATCH_CONTROLS
+  const bool hosted = controls != NULL;
+#else
+  const bool hosted = false;
+#endif
   if(parameterCount < MAX_NUMBER_OF_PARAMETERS && 
-     parameterCount < getProgramVector()->parameters_size){
+     (hosted || parameterCount < getProgramVector()->parameters_size)){
     pid = parameterCount++;
+#ifdef USE_PATCH_CONTROLS
+    if(hosted)
+      controls->registerParameter((PatchParameterId)pid, name);
+    else
+#endif
     if(getProgramVector()->registerPatchParameter != NULL)
       getProgramVector()->registerPatchParameter(pid, name);
     setDefaultValue(pid, defaultValue);

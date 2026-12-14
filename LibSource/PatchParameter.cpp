@@ -36,8 +36,16 @@ template<typename T>
 PatchParameter<T>& PatchParameter<T>::operator=(const PatchParameter<T>& other){
   pid = other.pid;
   value = other.value;
-  if(pid != PATCH_PARAMETER_NO_PID)
+  if(pid != PATCH_PARAMETER_NO_PID){
+#ifdef USE_PATCH_CONTROLS
+    // a box under construction registers with its own processor
+    PatchControls* controls = Patch::getInitialControls();
+    if(controls != NULL)
+      controls->getParameterProcessor()->setPatchParameter(pid, this);
+    else
+#endif
     getInitialisingPatchProcessor()->setPatchParameter(pid, this);
+  }
   return *this;
 }
 
