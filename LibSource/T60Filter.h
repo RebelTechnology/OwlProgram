@@ -46,7 +46,7 @@
  * T60 of INFINITY gives unity gain (freeze); target gains are limited to
  * MIN_GAIN_DB. The sample rate must exceed 32 kHz (the 16 kHz band).
  *
- * Memory: 1.8 kB per TwoStageT60Filter, mostly the interaction tables; under
+ * Memory: 2.2 kB per TwoStageT60Filter, mostly the interaction tables; under
  * 100 bytes for the others. Any placement. No CMSIS path: the SVF sections
  * have none, and CMSIS's direct-form biquads lose about 1% of T60 to
  * rounding at 31-125 Hz.
