@@ -12,11 +12,31 @@ AudioBuffer::~AudioBuffer(){}
 
 PatchProcessor* getInitialisingPatchProcessor();
 
+#ifdef USE_PATCH_CONTROLS
+static PatchControls* initialControls = NULL;
+
+void Patch::setInitialControls(PatchControls* c){
+  initialControls = c;
+}
+
+PatchControls* Patch::getInitialControls(){
+  return initialControls;
+}
+
+Patch::Patch() : controls(initialControls) {}
+#else
 Patch::Patch(){}
+#endif
 
 Patch::~Patch(){}
 
 void Patch::registerParameter(PatchParameterId pid, const char* name){
+#ifdef USE_PATCH_CONTROLS
+  if(controls != NULL){
+    controls->registerParameter(pid, name);
+    return;
+  }
+#endif
   if(getProgramVector()->registerPatchParameter != NULL)
     getProgramVector()->registerPatchParameter(pid, name);
 }
@@ -41,6 +61,10 @@ int Patch::getNumberOfChannels(){
 }
 
 float Patch::getParameterValue(PatchParameterId pid){
+#ifdef USE_PATCH_CONTROLS
+  if(controls != NULL)
+    return controls->getParameterValue(pid);
+#endif
   //  return getInitialisingPatchProcessor()->getParameterValue(pid);
   // if(pid < getProgramVector()->parameters_size)
   if(pid < getProgramVector()->parameters_size){
@@ -54,6 +78,10 @@ float Patch::getParameterValue(PatchParameterId pid){
 }
 
 void Patch::setParameterValue(PatchParameterId pid, float value){
+#ifdef USE_PATCH_CONTROLS
+  if(controls != NULL)
+    return; // the host owns the parameters
+#endif
   if(getProgramVector()->hardware_version == OWL_MODULAR_HARDWARE && pid < 4)
     doSetPatchParameter(pid, 4095 - (int16_t)(value*4096.0f));
   else
@@ -61,10 +89,20 @@ void Patch::setParameterValue(PatchParameterId pid, float value){
 }
 
 void Patch::setButton(PatchButtonId bid, uint16_t value, uint16_t samples){
+#ifdef USE_PATCH_CONTROLS
+  if(controls != NULL){
+    controls->setButton(bid, value, samples);
+    return;
+  }
+#endif
   doSetButton(bid, value, samples);
 }
 
 bool Patch::isButtonPressed(PatchButtonId bid){
+#ifdef USE_PATCH_CONTROLS
+  if(controls != NULL)
+    return controls->isButtonPressed(bid);
+#endif
   return getProgramVector()->buttons & (1<<bid);
 }
 
@@ -91,6 +129,12 @@ int Patch::getElapsedCycles(){
 void Patch::processMidi(MidiMessage msg){}
 
 void Patch::sendMidi(MidiMessage msg){
+#ifdef USE_PATCH_CONTROLS
+  if(controls != NULL){
+    controls->sendMidi(msg);
+    return;
+  }
+#endif
   doMidiSend(msg.data[0], msg.data[1], msg.data[2], msg.data[3]);
 }
 
@@ -112,16 +156,22 @@ void AudioBuffer::destroy(AudioBuffer* buffer){
   delete buffer;
 }
 
+#ifdef USE_PATCH_CONTROLS
+#define PARAMETER_PROCESSOR() (controls != NULL ? controls->getParameterProcessor() : getInitialisingPatchProcessor())
+#else
+#define PARAMETER_PROCESSOR() getInitialisingPatchProcessor()
+#endif
+
 FloatParameter Patch::getParameter(const char* name, float defaultValue){
   return getFloatParameter(name, 0.0f, 1.0f, defaultValue, 0.0f, 0.0f, LIN);
 }
 
 FloatParameter Patch::getFloatParameter(const char* name, float min, float max, float defaultValue, float lambda, float delta, float skew){
-  return getInitialisingPatchProcessor()->getParameter(name, min, max, defaultValue, lambda, delta, skew);
+  return PARAMETER_PROCESSOR()->getParameter(name, min, max, defaultValue, lambda, delta, skew);
 }
 
 IntParameter Patch::getIntParameter(const char* name, int min, int max, int defaultValue, float lambda, float delta, float skew){
-  return getInitialisingPatchProcessor()->getParameter(name, min, max, defaultValue, lambda, delta, skew);
+  return PARAMETER_PROCESSOR()->getParameter(name, min, max, defaultValue, lambda, delta, skew);
 }
 
 const float Patch::EXP = 0.5;

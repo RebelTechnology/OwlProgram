@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "Patch.h"
 #include "device.h"
+#include "PatchControls.h"
 
 class ParameterUpdater {
 public:
@@ -25,6 +26,14 @@ public:
   int getBlockSize();
   double getSampleRate();
   void setParameterValues(int16_t* parameters);
+#ifdef USE_PATCH_CONTROLS
+  /** Take parameter values, registration and defaults from `controls` instead of the program vector. */
+  void setControls(PatchControls* c){
+    controls = c;
+  }
+  /** Update the parameters from the controls' parameter values. */
+  void updateParameterValues();
+#endif
   Patch* patch;
   uint8_t index;
   void setPatchParameter(int pid, FloatParameter* param);
@@ -39,6 +48,9 @@ private:
   uint8_t parameterCount;
   AudioBuffer* buffers[MAX_BUFFERS_PER_PATCH];
   const char* name;
+#ifdef USE_PATCH_CONTROLS
+  PatchControls* controls;
+#endif
 };
 
 
