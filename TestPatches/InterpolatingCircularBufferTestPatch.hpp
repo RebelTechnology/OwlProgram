@@ -29,6 +29,39 @@ public:
     FloatArray::destroy(output);
   }
 
+  /**
+   * readAt() near index 0 of a buffer whose size is not a power of two:
+   * the previous sample is the last one in the buffer
+   */
+  template<InterpolationMethod im>
+  void checkReadAtWrap(float (*interpolate)(float, float, float, float, float)){
+    const size_t size = 100;
+    auto* buffer = InterpolatingCircularFloatBuffer<im>::create(size);
+    for(size_t i=0; i<size; ++i)
+      buffer->writeAt(i, sinf(i*0.3f));
+    for(float index : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f, 1.5f}){
+      size_t i = (size_t)index;
+      float y0 = sinf(((i+size-1) % size)*0.3f);
+      float y1 = sinf(i*0.3f);
+      float y2 = sinf((i+1)*0.3f);
+      float y3 = sinf((i+2)*0.3f);
+      CHECK_CLOSE(buffer->readAt(index), interpolate(y0, y1, y2, y3, index-i), 1e-5);
+    }
+    InterpolatingCircularFloatBuffer<im>::destroy(buffer);
+  }
+  static float cubic3p(float y0, float y1, float y2, float, float mu){
+    return Interpolator::cubic(y0, y1, y2, mu);
+  }
+  static float cubic4p(float y0, float y1, float y2, float y3, float mu){
+    return Interpolator::cubic(y0, y1, y2, y3, mu);
+  }
+  static float cubic4pSmooth(float y0, float y1, float y2, float y3, float mu){
+    return Interpolator::cubicSmooth(y0, y1, y2, y3, mu);
+  }
+  static float hermite(float y0, float y1, float y2, float y3, float mu){
+    return Interpolator::hermite(y0, y1, y2, y3, mu);
+  }
+
   typedef InterpolatingCircularFloatBuffer<LINEAR_INTERPOLATION> LinearFloatBuffer;
   // typedef InterpolatingCircularFloatBuffer<COSINE_INTERPOLATION> CosineFloatBuffer;
   // typedef InterpolatingCircularFloatBuffer<HERMITE_INTERPOLATION> HermiteFloatBuffer;
@@ -164,6 +197,13 @@ public:
       checkShortDelay<CUBIC_4P_INTERPOLATION>(1);
       checkShortDelay<CUBIC_4P_SMOOTH_INTERPOLATION>(1);
       checkShortDelay<HERMITE_INTERPOLATION>(1);
+    }
+    {
+      TEST("cubic and Hermite readAt at the wrap");
+      checkReadAtWrap<CUBIC_3P_INTERPOLATION>(cubic3p);
+      checkReadAtWrap<CUBIC_4P_INTERPOLATION>(cubic4p);
+      checkReadAtWrap<CUBIC_4P_SMOOTH_INTERPOLATION>(cubic4pSmooth);
+      checkReadAtWrap<HERMITE_INTERPOLATION>(hermite);
     }
     {
       TEST("ramped delay");
