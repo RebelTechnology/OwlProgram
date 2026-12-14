@@ -1,6 +1,10 @@
 #ifndef __TapTempo_h__
 #define __TapTempo_h__
 
+#include <stddef.h>
+#include <stdint.h>
+#include "basicmaths.h"
+
 class TapTempo {
 protected:
   const float sr;

@@ -2,6 +2,7 @@
 #define __SampleOscillator_h
 
 #include "Oscillator.h"
+#include "Interpolator.h"
 
 template<InterpolationMethod im>
 class SampleOscillator : public Oscillator {

@@ -1,6 +1,13 @@
 #ifndef __VoiceAllocator_h__
 #define __VoiceAllocator_h__
 
+#include <stddef.h>
+#include <type_traits>
+#include "MidiProcessor.h"
+#include "FloatArray.h"
+#include "SignalGenerator.h"
+#include "SignalProcessor.h"
+
 template<class SynthVoice, int VOICES>
 class VoiceAllocator : public MidiProcessor {
 protected:

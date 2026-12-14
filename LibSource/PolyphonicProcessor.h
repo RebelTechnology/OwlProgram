@@ -1,6 +1,7 @@
 #ifndef __PolyphonicProcessor_h__
 #define __PolyphonicProcessor_h__
 
+#include <limits.h>
 #include "MidiProcessor.h"
 #include "SignalGenerator.h"
 #include "VoiceAllocator.h"
