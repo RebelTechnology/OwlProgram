@@ -250,9 +250,12 @@ private:
 
 /**
  * The playback head's response: a head-bump peak (gain dB at freq, width
- * q) and a 2nd-order Butterworth lowpass for the gap and HF losses, -3 dB
- * at the loss frequency, both bilinear with prewarping, so the set
- * frequencies are exact. Transposed direct form II; nothing is allocated.
+ * q), a 2nd-order Butterworth lowpass for the gap and HF losses, -3 dB at
+ * the loss frequency, and a 1st-order low cut, -3 dB at its frequency (the
+ * playback chain's LF roll-off; it also keeps DC out of an echo loop with
+ * a gain above 1, which would otherwise latch). All bilinear with
+ * prewarping, so the set frequencies are exact. Transposed direct form
+ * II; nothing is allocated.
  *
  * gapLoss() and spacingLoss() give the -3 dB frequency of the two
  * physical losses for a tape speed, gap length and head-to-tape spacing:
@@ -267,10 +270,12 @@ public:
   static constexpr float DEFAULT_BUMP_GAIN = 3.0f;
   static constexpr float DEFAULT_BUMP_Q = 1.0f;
   static constexpr float DEFAULT_LOSS = 10000.0f;
+  static constexpr float DEFAULT_LOW_CUT = 20.0f;
 
-  TapeEQ(float sr = 48000): sr(sr) {
+  TapeEQ(float sr = 48000): sr(sr), lowCut(0) {
     setHeadBump(DEFAULT_BUMP_FREQ, DEFAULT_BUMP_GAIN, DEFAULT_BUMP_Q);
     setLoss(DEFAULT_LOSS);
+    setLowCut(DEFAULT_LOW_CUT);
     reset();
   }
 
@@ -278,6 +283,7 @@ public:
     sr = value;
     setHeadBump(bumpFreq, bumpGain, bumpQ);
     setLoss(loss);
+    setLowCut(lowCut);
   }
   float getSampleRate() const {
     return sr;
@@ -306,6 +312,26 @@ public:
     return loss;
   }
 
+  /** -3 dB frequency of the low cut, at most 0.45 fs; 0 or less is no low cut */
+  void setLowCut(float freq){
+    lowCut = min(max(freq, 0.0f), 0.45f * sr);
+    if(lowCut > 0.0f){
+      float K = tanf(lowCut * float(M_PI) / sr);
+      float b0 = 1.0f / (1.0f + K);
+      highpass.c[0] = b0;
+      highpass.c[1] = -b0;
+      highpass.c[2] = 0;
+      highpass.c[3] = (1.0f - K) * b0;
+      highpass.c[4] = 0;
+    }else{
+      highpass.c[0] = 1;
+      highpass.c[1] = highpass.c[2] = highpass.c[3] = highpass.c[4] = 0;
+    }
+  }
+  float getLowCut() const {
+    return lowCut;
+  }
+
   static float gapLoss(float speed, float gap){
     return 0.443f * speed / gap;
   }
@@ -316,10 +342,11 @@ public:
   void reset(){
     bump.clear();
     lowpass.clear();
+    highpass.clear();
   }
 
   float process(float x){
-    return lowpass.process(bump.process(x));
+    return highpass.process(lowpass.process(bump.process(x)));
   }
 
   void process(FloatArray input, FloatArray output){
@@ -354,8 +381,8 @@ private:
     }
   };
   float sr;
-  float bumpFreq, bumpGain, bumpQ, loss;
-  Section bump, lowpass;
+  float bumpFreq, bumpGain, bumpQ, loss, lowCut;
+  Section bump, lowpass, highpass;
 };
 
 /**
@@ -550,7 +577,7 @@ private:
  * line is created first, so it lands in fast memory.
  *
  * Defaults: drive 1, bias 0, TANH_ADAA, head bump +3 dB at 100 Hz, loss
- * at 10 kHz, no wow or flutter. Cost on the host, with wow and flutter:
+ * at 10 kHz, low cut at 20 Hz, no wow or flutter. Cost on the host, with wow and flutter:
  * 63 ns a sample (TANH_ADAA 31, TapeEQ 5, the transport and the Hermite
  * read the rest). Memory: the line, 2 excursion + 8 samples rounded up to a
  * power of two (4 KB at 48 kHz and 10 ms); a TapeTransport with heads adds
