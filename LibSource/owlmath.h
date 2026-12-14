@@ -45,7 +45,7 @@ extern "C" {
   // fast approximations
   float fast_atan2f(float a, float b);
 
-  /** generate a random number between 0 and 1 */
+  /** generate a random number in the range [0, 1) */
   float randf();
 
   float fast_fmodf(float x, float y);
