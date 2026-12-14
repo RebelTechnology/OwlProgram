@@ -61,7 +61,9 @@
  * 5), plus 19 mul a sample of audio-rate updates. With 4096 stages (a
  * Memory Man-like line) that is 0.28 events a sample at 300 ms and 4.3 at
  * 20 ms. A clock change costs 7 complex exponentials per complex section
- * and 7 expf for the real one. Host figures: Tools/bench/BBDLineBench.cpp.
+ * and 7 expf for the real one. On the host (Tools/bench/BBDLineBench.cpp,
+ * order 5) 8 ns a sample at 300 ms and 32 ns at 20 ms, 17 and 41 ns with
+ * a clock change every block; order 3, 6 and 25 ns.
  * Memory: the FIFO, maxStages / 2 floats, allocated in create() (any
  * segment: it is touched twice per clock period); nothing is allocated
  * while processing.
