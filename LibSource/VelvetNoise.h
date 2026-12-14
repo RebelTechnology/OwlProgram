@@ -88,7 +88,7 @@ protected:
       uint32_t* k = offsets + c * capacity;
       float* g = gains + c * capacity;
       uint8_t* sl = slots + c * capacity;
-      double energy = 0;
+      float energy = 0.0f;
       for(size_t m = 0; m < count; ++m){
         float r1 = rng.nextFloat();
         uint32_t bits = rng.next();
@@ -100,10 +100,10 @@ protected:
         float v = expf(decay * (float)pos);
         g[m] = (bits & 0x80000000u) ? v : -v;
         sl[m] = slot((float)pos / end, r3);
-        energy += (double)v * v;
+        energy += v * v;
       }
       if(normalised && energy > 0){
-        float scale = 1.0f / sqrtf((float)energy);
+        float scale = 1.0f / sqrtf(energy);
         for(size_t m = 0; m < count; ++m)
           g[m] *= scale;
       }
