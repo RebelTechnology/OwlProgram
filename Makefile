@@ -1,7 +1,8 @@
 BUILDROOT ?= .
 
 ifndef CONFIG
-ifdef TEST
+# CONFIG is exported, so the suite targets set it here for the per-test makes they run
+ifneq ($(TEST)$(filter tests sanitize-tests,$(MAKECMDGOALS)),)
   CONFIG=Debug
 else
   CONFIG=Release

@@ -69,6 +69,7 @@ public:
       }
       AudioBuffer::destroy(s1);
       AudioBuffer::destroy(s2);
+      ComplexFloatArray::destroy(cmp);
       QuadratureSineOscillator::destroy(osc1);
       QuadratureSineOscillator::destroy(osc2);
     }

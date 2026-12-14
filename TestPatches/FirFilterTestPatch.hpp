@@ -17,6 +17,7 @@ public:
   }
   ~FirFilterTestPatch(){
     FloatArray::destroy(temp);
+    FirFilter::destroy(filter);
   }
   void processAudio(AudioBuffer &buffer){
     FloatArray fa=buffer.getSamples(0);
