@@ -108,23 +108,27 @@ public:
    */
   void read(T* dst, size_t len){
     size_t idx = (size_t)readpos;
-    float fraction = 1 - (readpos-idx);
-    idx = (idx+1) % size;
+    float fraction = readpos-idx;
     readpos += len;
     if(readpos >= size)
       readpos -= size;
-    size_t rem = size-idx;
-    T* pdata = data+idx;
-    T* pdelta = delta+idx;
-    if(len > rem){
-      len -= rem;
-      while(rem--)
-	*dst++ = *pdata++ + fraction*(*pdelta++);
-      pdata = data;
-      pdelta = delta;
+    // data and delta are read one slot apart, so they wrap at different samples:
+    // runs up to the last slot, which pairs with delta[0]
+    while(len){
+      size_t run = size-1-idx;
+      if(run > len)
+	run = len;
+      len -= run;
+      T* pdata = data+idx;
+      T* pdelta = delta+idx+1;
+      while(run--)
+	*dst++ = *pdata++ - fraction*(*pdelta++);
+      if(len){
+	*dst++ = data[size-1] - fraction*delta[0];
+	len--;
+	idx = 0;
+      }
     }
-    while(len--)
-      *dst++ = *pdata++ + fraction*(*pdelta++);
   }
 
   /**
@@ -139,7 +143,7 @@ public:
     size_t next = idx+1;
     if(next == size)
       next = 0;
-    return fromFloat(data[idx] - fraction*delta[next]);
+    return data[idx] - fraction*delta[next];
   }
 
   size_t getWriteIndex(){
