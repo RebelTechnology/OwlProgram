@@ -222,6 +222,7 @@ public:
     {
       TEST("head bump and loss");
       TapeEQ eq(SR);
+      eq.setLowCut(0);
       eq.setHeadBump(100, 3, 1);
       eq.setLoss(10000);
       CHECK_CLOSE((float)responseDb(eq, 100), 3.0f, 0.05f);
@@ -234,11 +235,20 @@ public:
       eq.setHeadBump(100, 0);
       eq.setLoss(30000);
       CHECK_CLOSE(eq.getLoss(), 0.45f * SR, 1e-3f);
+      // the low cut: -3 dB at its frequency, and no DC through
+      eq.setLowCut(40);
+      CHECK_CLOSE((float)responseDb(eq, 40), -3.01f, 0.05f);
+      eq.reset();
+      float dc = 0;
+      for(int n = 0; n < 48000; ++n)
+        dc = eq.process(1.0f);
+      CHECK(fabsf(dc) < 1e-3f);
       // the helpers: sinc and exp at -3 dB
       float v = 0.1905f, gap = 4e-6f, d = 1e-6f;
       float fg = TapeEQ::gapLoss(v, gap), x = float(M_PI) * fg * gap / v;
       CHECK_CLOSE(sinf(x) / x, (float)M_SQRT1_2, 1e-3f);
       CHECK_CLOSE(expf(-2 * float(M_PI) * TapeEQ::spacingLoss(v, d) * d / v), (float)M_SQRT1_2, 1e-4f);
+      CHECK_EQUAL(TapeEQ(SR).getLowCut(), TapeEQ::DEFAULT_LOW_CUT);
     }
     {
       TEST("transport depth, excursion and seeds");
