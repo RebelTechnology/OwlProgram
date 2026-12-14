@@ -180,6 +180,59 @@ public:
       FractionalCircularFloatBuffer::destroy(buffer);
       FloatArray::destroy(input);
     }
+    {
+      TEST("int16_t readAt rounds to nearest");
+      FractionalCircularShortBuffer* buffer = FractionalCircularShortBuffer::create(8);
+      int16_t input[] = {0, 10, -10, 3};
+      buffer->write(input, 4);
+      CHECK_EQUAL(buffer->readAt(0.25f), 3); // 2.5
+      CHECK_EQUAL(buffer->readAt(0.1f), 1); // 1.0
+      CHECK_EQUAL(buffer->readAt(1.25f), 5);
+      CHECK_EQUAL(buffer->readAt(1.75f), -5);
+      CHECK_EQUAL(buffer->readAt(2.25f), -7); // -6.75
+      CHECK_EQUAL(buffer->readAt(2.5f), -4); // -3.5
+      CHECK_EQUAL(buffer->readAt(2.9f), 2); // 1.7
+      for(size_t j=0; j<4; ++j)
+	CHECK_EQUAL(buffer->readAt(j), input[j]);
+      FractionalCircularShortBuffer::destroy(buffer);
+    }
+    {
+      TEST("int16_t reads match the float buffer rounded");
+      const size_t size = 16;
+      FractionalCircularShortBuffer* ibuf = FractionalCircularShortBuffer::create(size);
+      FractionalCircularFloatBuffer* fbuf = FractionalCircularFloatBuffer::create(size);
+      for(int i=0; i<24; ++i){ // wrap, so the delta at 0 is from a written sample
+	int16_t v = (int16_t)((i*i*37) % 2001 - 1000);
+	ibuf->write(v);
+	fbuf->write(v);
+      }
+      int16_t output[8];
+      for(float pos : {0.25f, 3.5f, 7.3f, 10.75f, 14.6f, 15.5f}){
+	int expected = (int)lroundf(fbuf->readAt(pos));
+	CHECK_EQUAL(ibuf->readAt(pos), expected);
+	ibuf->setReadIndex(pos);
+	CHECK_EQUAL(ibuf->read(), expected);
+	ibuf->setReadIndex(pos);
+	ibuf->read(output, 8); // crosses the wrap from 10.75 on
+	for(size_t i=0; i<8; ++i)
+	  CHECK_EQUAL(output[i], (int)lroundf(fbuf->readAt(fmodf(pos+i, size))));
+      }
+      FractionalCircularShortBuffer::destroy(ibuf);
+      FractionalCircularFloatBuffer::destroy(fbuf);
+    }
+    {
+      TEST("int32_t fractional delay rounds");
+      FractionalCircularIntBuffer* buffer = FractionalCircularIntBuffer::create(16);
+      int32_t input[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+      int32_t output[8];
+      buffer->delay(input, output, 8, 0.5f);
+      for(size_t i=1; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i]); // input[i] - 0.5, halves away from zero
+      buffer->delay(input, output, 8, 0.75f);
+      for(size_t i=1; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - 1); // input[i] - 0.75
+      FractionalCircularIntBuffer::destroy(buffer);
+    }
   }
 };
 
