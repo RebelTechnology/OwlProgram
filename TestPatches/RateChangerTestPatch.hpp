@@ -114,7 +114,7 @@ public:
       TEST("internal count");
       memset(in, 0, LEN*sizeof(float));
       for(float r : ratios){
-        RateChanger* rc = RateChanger::create(BLOCK, 0.5f);
+        RateChanger* rc = RateChanger::create(33, 0.5f);
         rc->setRatio(r);
         size_t k = render(rc, LEN, 33);
         CHECK(fabsf((float)k - r*LEN) <= 1.0f);
