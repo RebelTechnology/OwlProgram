@@ -218,12 +218,15 @@ cppcheck-libs: $(DEPS) ## static analysis of the patch libraries with cppcheck (
 grind: $(DEPS) ## run valgrind on patch natively
 	@$(MAKE) -s -f native.mk grind
 
+header-check: ## check that every LibSource header compiles on its own
+	@$(MAKE) -s -f native.mk header-check
+
 tests: ## run all unit tests
 	@for nm in $(TESTS) ; do \
 		$(MAKE) -s TEST=$$nm test || exit;\
 	done
 
-check: tests ## run test patches and unit tests
+check: tests header-check ## run test patches, unit tests and the header check
 	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/CppTest PATCHNAME=CppTest clean patch webtest run
 	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/DaisySPTest PATCHNAME=DaisySPTest clean patch webtest run
 	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/GenTest GEN=MIDItestMinMax clean patch webtest run
