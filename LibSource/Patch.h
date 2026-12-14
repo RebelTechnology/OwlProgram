@@ -8,6 +8,7 @@
 #include "PatchParameter.h"
 #include "AudioBuffer.h"
 #include "OpenWareMidiControl.h"
+#include "PatchControls.h"
 
 #ifdef USE_MIDI_CALLBACK
 #include "MidiMessage.h"
@@ -70,6 +71,21 @@ public:
    * If the resource exists but is not memory mapped, this will allocate new memory.
    */
   Resource* getResource(const char* name);
+#ifdef USE_PATCH_CONTROLS
+  /** Read parameters, buttons and MIDI from `controls` instead of the hardware; NULL for the hardware. */
+  void setControls(PatchControls* controls){
+    this->controls = controls;
+  }
+  PatchControls* getControls(){
+    return controls;
+  }
+  /** Controls given to every Patch constructed after this call, so that a constructor can read parameters
+   * and its Patch::getParameter() objects are registered with the controls' processor. */
+  static void setInitialControls(PatchControls* controls);
+  static PatchControls* getInitialControls();
+private:
+  PatchControls* controls;
+#endif /* USE_PATCH_CONTROLS */
 };
 
 #endif // __Patch_h__
