@@ -43,8 +43,10 @@ public:
     fftsize=getBlockSize();
     fftArm.init(fftsize);
     inout=ComplexFloatArray::create(fftsize);
-    
-  };
+  }
+  ~ComplexFourierTransformTestPatch(){
+    ComplexFloatArray::destroy(inout);
+  }
   void processAudio(AudioBuffer &buffer){
     FloatArray samples=buffer.getSamples(0);
     inout.fromFloat(samples); // copies only real values 

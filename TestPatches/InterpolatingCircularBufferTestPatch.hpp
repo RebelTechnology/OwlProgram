@@ -182,6 +182,7 @@ public:
       CHECK(!buffer->isFull());
       LinearFloatBuffer::destroy(buffer);
       FloatArray::destroy(input);
+      FloatArray::destroy(output);
     }
   }
 };

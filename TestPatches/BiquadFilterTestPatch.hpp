@@ -89,6 +89,8 @@ public:
     FloatArray::destroy(x1);
     FloatArray::destroy(y);
     FloatArray::destroy(y1);
+    FloatArray::destroy(coefficients);
+    FloatArray::destroy(states);
     debugMessage("All tests passed");
   }
   ~BiquadFilterTestPatch(){

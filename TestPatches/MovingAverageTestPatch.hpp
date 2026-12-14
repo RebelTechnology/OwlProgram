@@ -31,6 +31,8 @@ public:
       for(size_t i=32; i<len; ++i)
 	CHECK_CLOSE(b[i], 10, 0.1); // ensure average stays within 10% of bias
       ExponentialMovingAverage::destroy(ema);
+      FloatArray::destroy(a);
+      FloatArray::destroy(b);
     }
     {
       TEST("sma");
@@ -43,6 +45,8 @@ public:
       for(size_t i=16; i<len; i+=16)
 	CHECK_CLOSE(b[i], i-16+8.5, DEFAULT_TOLERANCE);
       SimpleMovingAverage::destroy(sma);
+      FloatArray::destroy(a);
+      FloatArray::destroy(b);
     }
   }
 };
