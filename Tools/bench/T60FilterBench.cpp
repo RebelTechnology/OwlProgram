@@ -1,6 +1,7 @@
 /*
  * Host micro-benchmark: the T60Filter.h designs against a plain one-pole
- * and a 10-stage BiquadFilter, block size 32; also the cost of one redesign
+ * and a 10-stage BiquadFilter (the same EQ as direct-form biquads), block
+ * size 32; also the cost of one redesign
  * (a setter call). Prints ns/sample (ns/design), for relative comparison on
  * one machine only: device CPU comes from HIL.
  *
@@ -13,6 +14,8 @@
 #include <stdlib.h>
 #include <chrono>
 #include "T60Filter.h"
+#include "AudioBuffer.h"
+#include "BiquadFilter.h"
 
 extern "C" void assert_failed(const char* msg, const char* location, int line){
   printf("assert failed: %s %s %d\n", msg, location, line);
@@ -59,8 +62,9 @@ int main(){
   TwoStageT60Filter* ts = TwoStageT60Filter::create(SR, delay, t60);
   TwoStageT60Filter* tsr = TwoStageT60Filter::create(SR, delay, t60);
   BiquadFilter* bq = BiquadFilter::create(SR, T60Filter::BANDS);
-  memcpy(bq->getCoefficients().getData(), ts->getEqCoefficients(),
-         T60Filter::BANDS * BIQUAD_COEFFICIENTS_PER_STAGE * sizeof(float));
+  for(size_t k = 0; k < T60Filter::BANDS; ++k)
+    bq->getFilterStage(k).setPeak(T60Filter::getBandFrequency(k), TwoStageT60Filter::Q,
+                                  ts->getBandGains()[k], SR);
   float y1 = 0;
 
   struct { const char* name; double ns; } rows[] = {
