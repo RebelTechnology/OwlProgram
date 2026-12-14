@@ -6,7 +6,9 @@
  * the filter redesigns are in it). Prints ns and timestamp counter cycles
  * (x86 only; the TSC runs at the nominal clock, not the boosted one) per
  * output sample, the cost of one setT60(), and of picking the default
- * delays at other sample rates (getDefaultDelays(sr)). Relative
+ * delays at other sample rates (getDefaultDelays(sr)); then GroupedFDN at
+ * G = 2 and 4, its groups coupled (the coupling's cost is in the gap to the
+ * FDN<N> rows; its lossless rows are mixing and coupling only). Relative
  * figures for one machine only: device CPU comes from HIL.
  *
  * Build and run from the OwlProgram directory, with native.mk's Release flags:
@@ -67,13 +69,18 @@ static void print(const char* name, int n, Cost c){
   printf("%-28s %3d %10.2f %10.1f\n", name, n, c.ns, c.cycles);
 }
 
-// mode: 0 mono, 1 stereo, 2 lossless, 3 TVMatrix, 4 fading
-template<size_t N, class A>
+// mode: 0 mono, 1 stereo, 2 lossless, 3 TVMatrix, 4 fading; grouped (G > 1)
+// FDNs have their groups coupled, at T60 and T60B
+template<size_t N, class A, size_t G = 1>
 static Cost run(int mode){
-  FDN<N, A>* f = FDN<N, A>::create(SR, T60, 4096);
+  FDN<N, A, G>* f = FDN<N, A, G>::create(SR, T60, 4096);
+  if(G > 1){
+    f->setGroupT60(1, T60B);
+    f->setCoupling(0.1f);
+  }
   int sizes[2][N];
   for(size_t i = 0; i < N; ++i){
-    sizes[0][i] = FDN<N, A>::getDefaultDelays()[i];
+    sizes[0][i] = FDN<N, A, G>::getDefaultDelays()[i];
     sizes[1][i] = sizes[0][i] * 5 / 4;
   }
   int size = 0;
@@ -98,7 +105,7 @@ static Cost run(int mode){
       sink = left[0];
     }
   });
-  FDN<N, A>::destroy(f);
+  FDN<N, A, G>::destroy(f);
   return c;
 }
 
@@ -141,6 +148,14 @@ int main(){
   rows<4>();
   rows<8>();
   rows<16>();
+  printf("%-28s %3s %10s %10s\n", "GroupedFDN (block 32)", "N", "ns/sample", "TSC cyc");
+  print("G 2, two-stage, mono", 8, run<8, TwoStageT60Filter, 2>(0));
+  print("G 2, two-stage, stereo", 8, run<8, TwoStageT60Filter, 2>(1));
+  print("G 2, lossless", 8, run<8, TwoStageT60Filter, 2>(2));
+  print("G 2, shelf, mono", 8, run<8, ShelfT60Filter, 2>(0));
+  print("G 2, two-stage, mono", 16, run<16, TwoStageT60Filter, 2>(0));
+  print("G 4, two-stage, mono", 16, run<16, TwoStageT60Filter, 4>(0));
+  print("G 4, lossless", 16, run<16, TwoStageT60Filter, 4>(2));
   printf("%-28s %3s %10s %10s\n", "setT60", "N", "ns/design", "TSC cyc");
   print("two-stage", 4, design<4, TwoStageT60Filter>());
   print("two-stage", 8, design<8, TwoStageT60Filter>());
