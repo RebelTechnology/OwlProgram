@@ -1,0 +1,497 @@
+#ifndef __EarlyReflections_h__
+#define __EarlyReflections_h__
+
+#include <stdint.h>
+#include <string.h>
+#include "basicmaths.h"
+#include "DelayLine.h"
+#include "RandomLFO.h"
+#include "TimeChange.h"
+
+/**
+ * Early reflections as a sparse tapped FIR (Moorer 1979): each output is
+ *
+ *   y_c(n) = sum_m g_c(m) x(n - k_c(m))
+ *
+ * over its own table of taps, read from one shared DelayLine in contiguous
+ * block runs. A table comes from one of three sources:
+ *
+ * - setTaps(): times (seconds) and gains as given.
+ * - scatter(): `count` seeded taps over `length` seconds, one in each grid
+ *   cell at a random place, random signs, with a DECAY (10^(-3 t / T60)),
+ *   GATE (flat) or REVERSE (10^(-3 (length - t) / T60)) envelope, scaled to
+ *   unit energy: the gated and reverse programs of the 80s units. Each
+ *   output has its own sequence from the seed.
+ * - setRoom(): a shoebox room's image sources (Allen & Berkley 1979) up to
+ *   a reflection order, the geometry-to-taps half of a scattering delay
+ *   network (De Sena et al. 2015) without its recursive part: a source and
+ *   a listener inside a room of Lx by Ly by Lz metres, the two outputs'
+ *   receivers spaced along x. The image of order n = |i| + |j| + |k| has,
+ *   along x (y and z alike),
+ *
+ *     x_i = i Lx + xs (i even),  x_i = (i + 1) Lx - xs (i odd),
+ *
+ *   delay d / c and gain beta^n d0 / d, with d its distance to the
+ *   receiver, d0 the source's distance to the listener (the direct path
+ *   at gain 1 for a receiver at the listener) and beta the walls' pressure
+ *   reflection coefficient. The direct path is a tap only if asked for.
+ *   The image count grows as 4 pi (c t)^3 / (3 V): the echo density's
+ *   build-up, complete up to the time the order limit reaches.
+ *
+ * Every table is a pattern at size 1; setSize() scales its times (the
+ * "size spreads the taps" control) and keeps the gains. Taps land on whole
+ * samples: taps that share one are summed, and taps past the line (maxLength
+ * seconds, after the size) are dropped, as are a pattern's taps past
+ * maxTaps (setRoom() and setTaps() keep the earliest).
+ *
+ * A change to the table while running (any setter but setFadeLength())
+ * crossfades from the old table to the new over setFadeLength() samples
+ * (default DEFAULT_FADE, sin^2, equal gain), so a size control can move
+ * live; a change during a fade waits for it to end. Before the first
+ * process() after create() or clear(), or with a fade length of 0, a change
+ * applies at once. The getters show the table in use.
+ *
+ * Cost: one multiply-add per tap per output per sample, twice that during a
+ * fade. A setter costs a few operations per tap (setRoom(): per image, with
+ * a sqrtf and a powf), plus sorting: not for per-block modulation, but fine
+ * for a knob, since the fade hides the jump.
+ *
+ * Memory: one DelayLine of maxLength * sr + CHUNK + 1 samples rounded up to
+ * a power of two (lands in SDRAM past a few hundred ms), and 24 bytes per
+ * tap per output (pattern, current and next table), sized at create();
+ * nothing is allocated while processing.
+ */
+class EarlyReflections {
+public:
+  /** Block process() works on chunks of at most CHUNK frames */
+  static constexpr size_t CHUNK = 64;
+  static constexpr size_t MAX_OUTPUTS = 2;
+  static constexpr size_t DEFAULT_FADE = 1024;
+
+  enum Shape {
+    DECAY,
+    GATE,
+    REVERSE
+  };
+
+  /** A shoebox room for setRoom(); positions in metres from one corner */
+  struct Room {
+    float size[3] = {6.0f, 4.0f, 3.0f};
+    float source[3] = {1.5f, 1.3f, 1.2f};
+    float listener[3] = {4.1f, 2.2f, 1.5f};
+    /** Distance between the two outputs' receivers along x (metres) */
+    float spacing = 0.2f;
+    /** Pressure reflection coefficient of every wall, 0 to 1 */
+    float reflection = 0.8f;
+    /** Highest reflection order */
+    int order = 3;
+    /** Include the direct path as a tap */
+    bool direct = false;
+    /** Speed of sound (m/s) */
+    float c = 343.0f;
+  };
+
+private:
+  struct Table {
+    uint32_t* offsets; // outputs * capacity, ascending per output
+    float* gains;
+    size_t count[MAX_OUTPUTS];
+  };
+
+  DelayLine<DELAY_INTEGER>* line;
+  size_t outputs;
+  size_t capacity;  // taps per output
+  float sr;
+  float maxLength;
+  size_t maxOffset;
+  float size;
+  // the pattern at size 1, ascending in time per output
+  float* times;
+  float* amps;
+  size_t patternCount[MAX_OUTPUTS];
+  Table tables[2];
+  Table* current;
+  Table* next;
+  size_t fadeLength;
+  size_t fadeTotal, fadePosition;
+  bool fading, pending, running;
+
+  EarlyReflections(float sr, float maxLength, size_t maxTaps, size_t outputs)
+    : outputs(outputs), capacity(max(maxTaps, (size_t)1)), sr(sr), maxLength(maxLength), size(1),
+      fadeLength(DEFAULT_FADE), fadeTotal(0), fadePosition(0), fading(false), pending(false), running(false) {
+    maxOffset = (size_t)ceilf(maxLength * sr);
+    line = DelayLine<DELAY_INTEGER>::create(maxOffset + CHUNK + 1);
+    times = new float[outputs * capacity];
+    amps = new float[outputs * capacity];
+    for(size_t t = 0; t < 2; ++t){
+      tables[t].offsets = new uint32_t[outputs * capacity];
+      tables[t].gains = new float[outputs * capacity];
+      memset(tables[t].count, 0, sizeof(tables[t].count));
+    }
+    memset(patternCount, 0, sizeof(patternCount));
+    current = &tables[0];
+    next = &tables[1];
+  }
+  ~EarlyReflections(){
+    DelayLine<DELAY_INTEGER>::destroy(line);
+    delete[] times;
+    delete[] amps;
+    for(size_t t = 0; t < 2; ++t){
+      delete[] tables[t].offsets;
+      delete[] tables[t].gains;
+    }
+  }
+
+  /**
+   * Insert a tap into output c's pattern in time order (after any equal
+   * time); a full pattern keeps its earliest taps. False if not kept.
+   */
+  bool insert(size_t c, float t, float g){
+    float* tc = times + c * capacity;
+    float* ac = amps + c * capacity;
+    size_t n = patternCount[c];
+    if(n == capacity){
+      if(t >= tc[n - 1])
+        return false;
+      --n;
+    }
+    size_t i = n;
+    while(i > 0 && tc[i - 1] > t){
+      tc[i] = tc[i - 1];
+      ac[i] = ac[i - 1];
+      --i;
+    }
+    tc[i] = t;
+    ac[i] = g;
+    patternCount[c] = n + 1;
+    return true;
+  }
+
+  /** The pattern at the current size into table t */
+  void derive(Table* t){
+    for(size_t c = 0; c < outputs; ++c){
+      const float* tc = times + c * capacity;
+      const float* ac = amps + c * capacity;
+      uint32_t* k = t->offsets + c * capacity;
+      float* g = t->gains + c * capacity;
+      size_t n = 0;
+      const float scale = size * sr;
+      for(size_t m = 0; m < patternCount[c]; ++m){
+        float pos = tc[m] * scale + 0.5f;
+        if(!(pos < (float)maxOffset + 1.0f))
+          break;
+        uint32_t off = (uint32_t)max(pos, 0.0f);
+        if(n > 0 && k[n - 1] == off){
+          g[n - 1] += ac[m];
+        }else{
+          k[n] = off;
+          g[n] = ac[m];
+          ++n;
+        }
+      }
+      t->count[c] = n;
+    }
+  }
+
+  /** Apply the pattern: at once, or by a fade, or after the fade running */
+  void update(){
+    if(fading){
+      pending = true;
+      return;
+    }
+    derive(next);
+    if(!running || fadeLength == 0){
+      swapTables();
+    }else{
+      fading = true;
+      fadeTotal = fadeLength;
+      fadePosition = 0;
+    }
+  }
+
+  void swapTables(){
+    Table* t = current;
+    current = next;
+    next = t;
+  }
+
+  void endFade(){
+    swapTables();
+    fading = false;
+    if(pending){
+      pending = false;
+      update();
+    }
+  }
+
+  /** out[i] += g x(first + i), wrapping */
+  static void accumulate(const float* data, size_t mask, size_t first, float g, float* out, size_t len){
+    size_t start = first & mask;
+    size_t n = min(len, mask + 1 - start);
+    const float* p = data + start;
+    for(size_t i = 0; i < n; ++i)
+      out[i] += g * p[i];
+    p = data;
+    for(size_t i = n; i < len; ++i)
+      out[i] += g * p[i - n];
+  }
+
+  /** Output c of table t for the chunk, the last len samples written */
+  void render(const Table* t, size_t c, float* out, size_t len){
+    const float* data = line->getData();
+    const size_t mask = line->getSize() - 1;
+    const size_t base = line->getWriteIndex() - len;
+    const uint32_t* k = t->offsets + c * capacity;
+    const float* g = t->gains + c * capacity;
+    memset(out, 0, len * sizeof(float));
+    for(size_t m = 0; m < t->count[c]; ++m)
+      accumulate(data, mask, base - k[m], g[m], out, len);
+  }
+
+  static float clampf(float x, float lo, float hi){
+    return x < lo ? lo : x > hi ? hi : x;
+  }
+
+  /** Image coordinate i along an axis of length l, source at s */
+  static float image(int i, float l, float s){
+    return (i & 1) ? (float)(i + 1) * l - s : (float)i * l + s;
+  }
+
+public:
+  /** Output c's pattern: n taps at times (seconds, at size 1) with gains */
+  void setTaps(size_t c, const float* t, const float* g, size_t n){
+    if(c >= outputs)
+      return;
+    patternCount[c] = 0;
+    for(size_t m = 0; m < n; ++m)
+      insert(c, max(t[m], 0.0f), g[m]);
+    update();
+  }
+  /** The same taps on every output */
+  void setTaps(const float* t, const float* g, size_t n){
+    for(size_t c = 0; c < outputs; ++c){
+      patternCount[c] = 0;
+      for(size_t m = 0; m < n; ++m)
+        insert(c, max(t[m], 0.0f), g[m]);
+    }
+    update();
+  }
+
+  /**
+   * `count` seeded taps (at most maxTaps) over `length` seconds, one per
+   * grid cell of length / count, with the envelope `shape` (t60 for DECAY
+   * and REVERSE; INFINITY or GATE for flat), unit energy per output
+   */
+  void scatter(size_t count, float length, Shape shape, float t60, uint32_t seed){
+    count = min(count, capacity);
+    length = max(length, 0.0f);
+    const float cell = count ? length / count : 0;
+    const float rate = shape != GATE && t60 > 0 && isfinite(t60) ? -6.907755279f / t60 : 0.0f; // ln(10^-3)
+    for(size_t c = 0; c < outputs; ++c){
+      RandomSource rng(seed + (uint32_t)c * 0x9e3779b9u);
+      float* tc = times + c * capacity;
+      float* ac = amps + c * capacity;
+      float energy = 0;
+      for(size_t m = 0; m < count; ++m){
+        float t = ((float)m + rng.nextFloat()) * cell;
+        uint32_t bits = rng.next();
+        float v = expf(rate * (shape == REVERSE ? length - t : t));
+        tc[m] = t;
+        ac[m] = (bits & 0x80000000u) ? v : -v;
+        energy += v * v;
+      }
+      if(energy > 0){
+        float scale = 1.0f / sqrtf(energy);
+        for(size_t m = 0; m < count; ++m)
+          ac[m] *= scale;
+      }
+      patternCount[c] = count;
+    }
+    update();
+  }
+
+  /**
+   * The image sources of a shoebox room up to room.order, within maxLength
+   * seconds at size 1, the earliest maxTaps per output. Positions are
+   * clamped inside the room. Returns the taps kept for output 0.
+   */
+  size_t setRoom(const Room& room){
+    float l[3], s[3], r[3];
+    for(int a = 0; a < 3; ++a){
+      l[a] = max(room.size[a], 0.01f);
+      s[a] = clampf(room.source[a], 0.0f, l[a]);
+      r[a] = clampf(room.listener[a], 0.0f, l[a]);
+    }
+    const float beta = clampf(room.reflection, 0.0f, 1.0f);
+    const float c0 = max(room.c, 1.0f);
+    const float d0 = max(sqrtf((s[0] - r[0]) * (s[0] - r[0]) + (s[1] - r[1]) * (s[1] - r[1]) +
+                               (s[2] - r[2]) * (s[2] - r[2])), 0.01f);
+    const float reach = maxLength * c0;
+    const int order = max(room.order, 0);
+    for(size_t c = 0; c < outputs; ++c){
+      patternCount[c] = 0;
+      float rx = outputs > 1 ? r[0] + ((float)c - 0.5f * (outputs - 1)) * room.spacing : r[0];
+      for(int i = -order; i <= order; ++i){
+        float dx = image(i, l[0], s[0]) - rx;
+        int oi = abs(i);
+        for(int j = oi - order; j <= order - oi; ++j){
+          float dy = image(j, l[1], s[1]) - r[1];
+          int oj = oi + abs(j);
+          for(int k = oj - order; k <= order - oj; ++k){
+            int n = oj + abs(k);
+            if(n == 0 && !room.direct)
+              continue;
+            float dz = image(k, l[2], s[2]) - r[2];
+            float d = sqrtf(dx * dx + dy * dy + dz * dz);
+            if(d > reach)
+              continue;
+            float g = (n == 0 ? 1.0f : powf(beta, (float)n)) * d0 / max(d, 0.01f);
+            insert(c, d / c0, g);
+          }
+        }
+      }
+    }
+    update();
+    return patternCount[0];
+  }
+
+  /** Scale the pattern's times (0.01 to 16; default 1), keeping the gains */
+  void setSize(float scale){
+    scale = clampf(scale, 0.01f, 16.0f);
+    if(scale != size){
+      size = scale;
+      update();
+    }
+  }
+  float getSize() const {
+    return size;
+  }
+  /** Crossfade length for table changes, in samples; 0 changes at once */
+  void setFadeLength(size_t samples){
+    fadeLength = samples;
+  }
+  size_t getFadeLength() const {
+    return fadeLength;
+  }
+  bool isFading() const {
+    return fading;
+  }
+
+  size_t getOutputs() const {
+    return outputs;
+  }
+  size_t getMaxTaps() const {
+    return capacity;
+  }
+  /** Taps of output c in the pattern, before rounding, merging and the size */
+  size_t getPatternCount(size_t c) const {
+    return c < outputs ? patternCount[c] : 0;
+  }
+  float getPatternTime(size_t c, size_t m) const {
+    return times[c * capacity + m];
+  }
+  float getPatternGain(size_t c, size_t m) const {
+    return amps[c * capacity + m];
+  }
+  /** Taps of output c in the table in use */
+  size_t getTapCount(size_t c) const {
+    return c < outputs ? current->count[c] : 0;
+  }
+  /** Delay of tap m of output c, in samples */
+  uint32_t getTapOffset(size_t c, size_t m) const {
+    return current->offsets[c * capacity + m];
+  }
+  float getTapGain(size_t c, size_t m) const {
+    return current->gains[c * capacity + m];
+  }
+  float getSampleRate() const {
+    return sr;
+  }
+  /** Longest tap delay in seconds */
+  float getMaxLength() const {
+    return maxLength;
+  }
+  /**
+   * Clear the line; a fade running completes at once, and the next change
+   * before process() applies at once
+   */
+  void clear(){
+    line->clear();
+    if(fading){
+      fading = false;
+      swapTables();
+      if(pending){
+        pending = false;
+        derive(next);
+        swapTables();
+      }
+    }
+    running = false;
+  }
+
+  /** Output 0 of in; in and out may be the same */
+  void process(const float* in, float* out, size_t len){
+    float* outs[1] = {out};
+    process(in, outs, len, 1);
+  }
+  /** Outputs 0 and 1 (create() with 2 outputs); in may be left or right */
+  void process(const float* in, float* left, float* right, size_t len){
+    float* outs[2] = {left, right};
+    process(in, outs, len, 2);
+  }
+  void process(FloatArray input, FloatArray output){
+    process(input.getData(), output.getData(), output.getSize());
+  }
+  /** The first n outputs (at most getOutputs()) */
+  void process(const float* in, float* const* outs, size_t len, size_t n){
+    n = min(n, outputs);
+    running = true;
+    float buf[MAX_OUTPUTS][CHUNK];
+    float other[CHUNK];
+    float fade[CHUNK];
+    for(size_t done = 0; done < len;){
+      size_t m = min(CHUNK, len - done);
+      if(fading)
+        m = min(m, fadeTotal - fadePosition);
+      line->write(in + done, m);
+      if(fading){
+        const float inc = 1.0f / fadeTotal;
+        for(size_t i = 0; i < m; ++i){
+          float s = TimeChange<DELAY_INTEGER>::quarterSine((fadePosition + i + 1) * inc);
+          fade[i] = s * s;
+        }
+      }
+      for(size_t c = 0; c < n; ++c){
+        render(current, c, buf[c], m);
+        if(fading){
+          render(next, c, other, m);
+          float* a = buf[c];
+          for(size_t i = 0; i < m; ++i)
+            a[i] += fade[i] * (other[i] - a[i]);
+        }
+      }
+      for(size_t c = 0; c < n; ++c)
+        memcpy(outs[c] + done, buf[c], m * sizeof(float));
+      done += m;
+      if(fading){
+        fadePosition += m;
+        if(fadePosition >= fadeTotal)
+          endFade();
+      }
+    }
+  }
+
+  /**
+   * Taps up to maxLength seconds (after setSize()), at most maxTaps per
+   * output, with 1 or 2 outputs; the table starts empty
+   */
+  static EarlyReflections* create(float sr, float maxLength, size_t maxTaps, size_t outputs = 1){
+    size_t n = outputs < 1 ? 1 : outputs > MAX_OUTPUTS ? MAX_OUTPUTS : outputs;
+    return new EarlyReflections(sr, max(maxLength, 0.0f), maxTaps, n);
+  }
+  static void destroy(EarlyReflections* obj){
+    delete obj;
+  }
+};
+
+#endif /* __EarlyReflections_h__ */

@@ -1,0 +1,349 @@
+#include "TestPatch.hpp"
+#include "EarlyReflections.h"
+
+/*
+ * Unit test for EarlyReflections (EarlyReflections.h).
+ *
+ * Taps: a set table lands on the rounded sample times with its gains,
+ * sorted, coincident taps summed, taps past the line dropped, a full table
+ * keeping its earliest; setSize() scales the times only. Processing: the
+ * impulse response is the table exactly at every block length, and noise
+ * gives a direct sparse convolution. Room: the six first-order taps match
+ * mirror images worked out by hand, the image count of order <= N is the
+ * octahedral number, gains are beta^n d0 / d, and the count arriving by t
+ * follows 4 pi (c t)^3 / (3 V). Scatter: one tap per cell, unit energy,
+ * DECAY / REVERSE / GATE envelopes, seeds. Fades: a change while running
+ * is the sin^2 blend of the old and new tables, a change during a fade
+ * follows it, and with no fade or before running a change is immediate.
+ */
+class EarlyReflectionsTestPatch : public TestPatch {
+public:
+  static constexpr float SR = 48000;
+
+  static void impulse(EarlyReflections* er, float* h, size_t n, size_t len, size_t output = 0){
+    er->clear();
+    float* other = new float[n];
+    memset(h, 0, n * sizeof(float));
+    h[0] = 1;
+    for(size_t i = 0; i < n; i += len){
+      size_t m = min(len, n - i);
+      if(er->getOutputs() > 1){
+        if(output == 0)
+          er->process(h + i, h + i, other + i, m);
+        else
+          er->process(h + i, other + i, h + i, m);
+      }else{
+        er->process(h + i, h + i, m);
+      }
+    }
+    delete[] other;
+  }
+
+  void checkImpulse(EarlyReflections* er, size_t n){
+    float* h = new float[n];
+    float* ref = new float[n];
+    const size_t lens[] = {1, 7, 32, 64, 65, 100, 256};
+    for(size_t c = 0; c < er->getOutputs(); ++c){
+      memset(ref, 0, n * sizeof(float));
+      for(size_t m = 0; m < er->getTapCount(c); ++m)
+        ref[er->getTapOffset(c, m)] += er->getTapGain(c, m);
+      for(size_t len : lens){
+        impulse(er, h, n, len, c);
+        float worst = 0;
+        for(size_t i = 0; i < n; ++i)
+          worst = max(worst, fabsf(h[i] - ref[i]));
+        CHECK(worst == 0);
+        if(worst != 0)
+          debugMessage("output, block, worst", (float)c, (float)len, worst);
+      }
+    }
+    delete[] h;
+    delete[] ref;
+  }
+
+  void testTaps(){
+    TEST("EarlyReflections taps: rounded times, gains, order, merging, length, capacity");
+    EarlyReflections* er = EarlyReflections::create(SR, 0.05f, 8, 2);
+    CHECK_EQUAL((float)er->getTapCount(0), 0.0f);
+    const float t[] = {0.010f, 0.0031f, 0.02f, 0.0100104f, 0.06f, 0};
+    const float g[] = {0.5f, -0.8f, 0.25f, 0.125f, 1.0f, 0.3f};
+    er->setTaps(t, g, 6);
+    // 0, 148.8 -> 149, 480 (with 480.5 -> 480 summed), 960; 2880 past 0.05 s
+    CHECK_EQUAL((float)er->getPatternCount(0), 6.0f);
+    CHECK_EQUAL((float)er->getTapCount(0), 4.0f);
+    CHECK_EQUAL((float)er->getTapCount(1), 4.0f);
+    const uint32_t offsets[] = {0, 149, 480, 960};
+    const float gains[] = {0.3f, -0.8f, 0.625f, 0.25f};
+    for(size_t m = 0; m < 4; ++m){
+      CHECK_EQUAL((float)er->getTapOffset(0, m), (float)offsets[m]);
+      CHECK_CLOSE(er->getTapGain(0, m), gains[m], 1e-7f);
+    }
+    // one output only
+    const float t1[] = {0.001f};
+    const float g1[] = {2.0f};
+    er->setTaps(1, t1, g1, 1);
+    CHECK_EQUAL((float)er->getTapCount(0), 4.0f);
+    CHECK_EQUAL((float)er->getTapCount(1), 1.0f);
+    CHECK_EQUAL((float)er->getTapOffset(1, 0), 48.0f);
+    // a full pattern keeps the earliest
+    float many[12], ones[12];
+    for(int i = 0; i < 12; ++i){
+      many[i] = (12 - i) * 0.001f;
+      ones[i] = 1;
+    }
+    er->setTaps(many, ones, 12);
+    CHECK_EQUAL((float)er->getTapCount(0), 8.0f);
+    CHECK_EQUAL((float)er->getTapOffset(0, 0), 48.0f);
+    CHECK_EQUAL((float)er->getTapOffset(0, 7), 384.0f);
+
+    TEST("EarlyReflections size: times scale, gains kept, taps past the line dropped");
+    er->setTaps(t, g, 6);
+    er->setSize(2);
+    const uint32_t doubled[] = {0, 298, 960, 961, 1920};
+    const float kept[] = {0.3f, -0.8f, 0.5f, 0.125f, 0.25f};
+    CHECK_EQUAL((float)er->getTapCount(0), 5.0f);
+    for(size_t m = 0; m < 5; ++m){
+      CHECK_EQUAL((float)er->getTapOffset(0, m), (float)doubled[m]);
+      CHECK_CLOSE(er->getTapGain(0, m), kept[m], 1e-7f);
+    }
+    er->setSize(10);
+    CHECK_EQUAL((float)er->getTapCount(0), 2.0f); // 0 and 1488; 0.01 s * 10 is past the line
+    er->setSize(0.5f);
+    CHECK_EQUAL((float)er->getTapOffset(0, 3), 480.0f);
+    CHECK_CLOSE(er->getSize(), 0.5f, 0);
+    EarlyReflections::destroy(er);
+  }
+
+  void testProcess(){
+    TEST("EarlyReflections processing: impulse response is the table at every block length");
+    EarlyReflections* er = EarlyReflections::create(SR, 0.1f, 64, 2);
+    er->setFadeLength(0);
+    er->scatter(40, 0.08f, EarlyReflections::DECAY, 0.3f, 5);
+    checkImpulse(er, 6000);
+    EarlyReflections::Room room;
+    room.direct = true;
+    er->setRoom(room);
+    checkImpulse(er, 6000);
+
+    TEST("EarlyReflections processing: noise matches a direct sparse convolution");
+    const size_t n = 32768;
+    float* x = new float[n];
+    float* y = new float[n];
+    RandomSource rng(3);
+    for(size_t i = 0; i < n; ++i)
+      x[i] = rng.nextBipolar();
+    er->clear();
+    for(size_t i = 0; i < n; i += 32)
+      er->process(x + i, y + i, 32);
+    double worst = 0;
+    for(size_t i = 0; i < n; i += 37){
+      double acc = 0;
+      for(size_t m = 0; m < er->getTapCount(0); ++m){
+        size_t k = er->getTapOffset(0, m);
+        if(k <= i)
+          acc += (double)er->getTapGain(0, m) * x[i - k];
+      }
+      worst = max(worst, fabs(acc - y[i]));
+    }
+    CHECK(worst < 1e-5);
+    delete[] x;
+    delete[] y;
+    EarlyReflections::destroy(er);
+  }
+
+  static double dist(const double* a, const double* b){
+    return sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+  }
+
+  void testRoom(){
+    TEST("EarlyReflections room: first-order taps against hand-computed mirror images");
+    EarlyReflections* er = EarlyReflections::create(SR, 0.2f, 1024, 1);
+    EarlyReflections::Room room;
+    room.size[0] = 5; room.size[1] = 4; room.size[2] = 3;
+    room.source[0] = 1; room.source[1] = 1; room.source[2] = 1;
+    room.listener[0] = 3; room.listener[1] = 2; room.listener[2] = 1.4f;
+    room.reflection = 0.7f;
+    room.order = 1;
+    size_t kept = er->setRoom(room);
+    CHECK_EQUAL((float)kept, 6.0f);
+    // the source mirrored in the walls x = 0, x = 5, y = 0, y = 4, z = 0, z = 3
+    const double images[6][3] = {{-1, 1, 1}, {9, 1, 1}, {1, -1, 1}, {1, 7, 1}, {1, 1, -1}, {1, 1, 5}};
+    const double src[3] = {1, 1, 1}, lis[3] = {3, 2, 1.4};
+    const double d0 = dist(src, lis);
+    double d[6];
+    for(int i = 0; i < 6; ++i)
+      d[i] = dist(images[i], lis);
+    for(int i = 0; i < 6; ++i) // sort
+      for(int j = i + 1; j < 6; ++j)
+        if(d[j] < d[i]){ double s = d[i]; d[i] = d[j]; d[j] = s; }
+    for(size_t m = 0; m < 6; ++m){
+      CHECK_CLOSE(er->getPatternTime(0, m), (float)(d[m] / 343.0), 1e-6f);
+      CHECK_CLOSE(er->getPatternGain(0, m), (float)(0.7 * d0 / d[m]), 1e-6f);
+      CHECK_EQUAL((float)er->getTapOffset(0, m), floorf((float)(d[m] / 343.0 * SR) + 0.5f));
+    }
+    room.direct = true;
+    er->setRoom(room);
+    CHECK_CLOSE(er->getPatternTime(0, 0), (float)(d0 / 343.0), 1e-6f);
+    CHECK_CLOSE(er->getPatternGain(0, 0), 1.0f, 1e-6f);
+
+    TEST("EarlyReflections room: image counts, gains by order, echo density build-up");
+    // order N: (2N + 1)(2N^2 + 2N + 3) / 3 images with the direct path
+    for(int order = 0; order <= 4; ++order){
+      room.order = order;
+      er->setRoom(room);
+      CHECK_EQUAL((float)er->getPatternCount(0), (float)((2 * order + 1) * (2 * order * order + 2 * order + 3) / 3));
+    }
+    // gains times distance over d0 are powers of beta
+    bool powers = true;
+    for(size_t m = 0; m < er->getPatternCount(0); ++m){
+      double n = log(er->getPatternGain(0, m) * er->getPatternTime(0, m) * 343.0 / d0) / log(0.7);
+      powers = powers && fabs(n - floor(n + 0.5)) < 1e-3;
+    }
+    CHECK(powers);
+    // complete to 30 ms (10.3 m) with N >= 10.3 (1/5 + 1/4 + 1/3) + 3
+    room.order = 12;
+    er->setRoom(room);
+    const double V = 60;
+    const float ts[] = {0.015f, 0.02f, 0.03f};
+    for(float tt : ts){
+      size_t count = 0;
+      for(size_t m = 0; m < er->getPatternCount(0); ++m)
+        count += er->getPatternTime(0, m) <= tt;
+      double model = 4 * M_PI * pow(343.0 * tt, 3) / (3 * V);
+      CHECK(fabs(count / model - 1) < 0.15);
+      if(fabs(count / model - 1) >= 0.15)
+        debugMessage("t, count, model", tt, (float)count, (float)model);
+    }
+
+    TEST("EarlyReflections room: two receivers spaced along x");
+    EarlyReflections* st = EarlyReflections::create(SR, 0.1f, 256, 2);
+    room.order = 0;
+    room.spacing = 0.5f;
+    st->setRoom(room);
+    const double left[3] = {2.75, 2, 1.4}, right[3] = {3.25, 2, 1.4};
+    CHECK_CLOSE(st->getPatternTime(0, 0), (float)(dist(src, left) / 343.0), 1e-6f);
+    CHECK_CLOSE(st->getPatternTime(1, 0), (float)(dist(src, right) / 343.0), 1e-6f);
+    CHECK_CLOSE(st->getPatternGain(1, 0), (float)(d0 / dist(src, right)), 1e-6f);
+    EarlyReflections::destroy(st);
+    EarlyReflections::destroy(er);
+  }
+
+  void testScatter(){
+    TEST("EarlyReflections scatter: cells, unit energy, envelopes, seeds");
+    EarlyReflections* er = EarlyReflections::create(SR, 0.2f, 128, 2);
+    const EarlyReflections::Shape shapes[] = {EarlyReflections::DECAY, EarlyReflections::REVERSE,
+                                              EarlyReflections::GATE};
+    for(EarlyReflections::Shape shape : shapes){
+      er->scatter(100, 0.15f, shape, 0.2f, 9);
+      for(size_t c = 0; c < 2; ++c){
+        CHECK_EQUAL((float)er->getPatternCount(c), 100.0f);
+        bool cells = true;
+        double energy = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+        int positive = 0;
+        for(size_t m = 0; m < 100; ++m){
+          double t = er->getPatternTime(c, m), g = er->getPatternGain(c, m);
+          cells = cells && t >= m * 0.0015 - 1e-7 && t < (m + 1) * 0.0015 + 1e-7;
+          energy += g * g;
+          positive += g > 0;
+          double y = log(fabs(g));
+          sx += t; sy += y; sxx += t * t; sxy += t * y;
+        }
+        CHECK(cells);
+        CHECK_CLOSE((float)energy, 1.0f, 1e-5f);
+        CHECK(positive > 30 && positive < 70);
+        double slope = (100 * sxy - sx * sy) / (100 * sxx - sx * sx);
+        double expected = shape == EarlyReflections::DECAY ? -log(1000.0) / 0.2 :
+          shape == EarlyReflections::REVERSE ? log(1000.0) / 0.2 : 0;
+        CHECK(fabs(slope - expected) < 1e-3 * log(1000.0) / 0.2);
+      }
+    }
+    er->scatter(100, 0.15f, EarlyReflections::GATE, 0.2f, 9);
+    float t0 = er->getPatternTime(0, 50), t1 = er->getPatternTime(1, 50);
+    CHECK(t0 != t1);
+    er->scatter(100, 0.15f, EarlyReflections::DECAY, 0.5f, 9);
+    CHECK_CLOSE(er->getPatternTime(0, 50), t0, 0);
+    er->scatter(100, 0.15f, EarlyReflections::DECAY, 0.5f, 10);
+    CHECK(er->getPatternTime(0, 50) != t0);
+    er->scatter(500, 0.15f, EarlyReflections::DECAY, 0.5f, 10);
+    CHECK_EQUAL((float)er->getPatternCount(0), 128.0f);
+    EarlyReflections::destroy(er);
+  }
+
+  void testFade(){
+    TEST("EarlyReflections fade: a change while running blends old and new tables");
+    const size_t F = 300, n = 4096, at = 1024;
+    EarlyReflections* er = EarlyReflections::create(SR, 0.05f, 64, 1);
+    EarlyReflections* a = EarlyReflections::create(SR, 0.05f, 64, 1);
+    EarlyReflections* b = EarlyReflections::create(SR, 0.05f, 64, 1);
+    er->setFadeLength(F);
+    er->scatter(30, 0.03f, EarlyReflections::DECAY, 0.1f, 2);
+    a->scatter(30, 0.03f, EarlyReflections::DECAY, 0.1f, 2);
+    b->scatter(30, 0.03f, EarlyReflections::DECAY, 0.1f, 2);
+    b->setSize(1.4f);
+    CHECK(!er->isFading()); // before running: at once
+    float* x = new float[n];
+    float* y = new float[n];
+    float* ya = new float[n];
+    float* yb = new float[n];
+    RandomSource rng(4);
+    for(size_t i = 0; i < n; ++i)
+      x[i] = rng.nextBipolar();
+    bool queued = false;
+    for(size_t i = 0; i < n; i += 32){
+      if(i == at)
+        er->setSize(1.4f);
+      if(i == at + 64)
+        er->setSize(0.8f); // waits for the fade
+      er->process(x + i, y + i, 32);
+      if(i == (at + F) / 32 * 32 + 32) // in the second fade
+        queued = er->isFading();
+    }
+    a->process(x, ya, n);
+    b->process(x, yb, n);
+    float worst = 0;
+    for(size_t i = 0; i < at + F; ++i){
+      float w = 0;
+      if(i >= at){
+        float s = TimeChange<DELAY_INTEGER>::quarterSine((float)(i - at + 1) / F);
+        w = s * s;
+      }
+      worst = max(worst, fabsf(y[i] - (ya[i] + w * (yb[i] - ya[i]))));
+    }
+    CHECK(worst < 1e-5f);
+    if(worst >= 1e-5f)
+      debugMessage("fade worst", worst);
+    // the queued change starts as the first ends, and finishes
+    CHECK(queued);
+    CHECK(!er->isFading());
+    CHECK_CLOSE(er->getSize(), 0.8f, 0);
+    a->setFadeLength(0);
+    a->setSize(0.8f);
+    bool same = er->getTapCount(0) == a->getTapCount(0);
+    for(size_t m = 0; same && m < a->getTapCount(0); ++m)
+      same = er->getTapOffset(0, m) == a->getTapOffset(0, m);
+    CHECK(same);
+
+    TEST("EarlyReflections fade: clear() ends a fade, the next change is at once");
+    er->setSize(1.0f);
+    CHECK(er->isFading());
+    er->clear();
+    CHECK(!er->isFading());
+    er->setSize(1.2f);
+    CHECK(!er->isFading());
+    delete[] x;
+    delete[] y;
+    delete[] ya;
+    delete[] yb;
+    EarlyReflections::destroy(er);
+    EarlyReflections::destroy(a);
+    EarlyReflections::destroy(b);
+  }
+
+  EarlyReflectionsTestPatch(){
+    testTaps();
+    testProcess();
+    testRoom();
+    testScatter();
+    testFade();
+  }
+};
