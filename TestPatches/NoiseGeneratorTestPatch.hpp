@@ -63,5 +63,38 @@ public:
       }
       BrownNoiseGenerator::destroy(ng);
     }
+    {
+      TEST("randf below 1 at extreme rand32 values");
+      const uint32_t extremes[] = {1, 0xffffff7fu, 0xffffff80u, 0xfffffffeu, 0xffffffffu};
+      for(uint32_t r : extremes){
+	arm_srand32(xorshiftPredecessor(r));
+	CHECK_EQUAL(arm_rand32(), r); // seeding reproduces r
+	arm_srand32(xorshiftPredecessor(r));
+	float f = randf();
+	CHECK(f >= 0.0f && f < 1.0f);
+	arm_srand32(xorshiftPredecessor(r));
+	float w = WhiteNoiseGenerator().generate();
+	CHECK(w >= -1.0f && w < 1.0f);
+      }
+    }
+    {
+      TEST("gaussian index stays in its table");
+      // generate() picks the next index with randf()*size, so randf() == 1
+      // would read past the table (caught by sanitize-tests).
+      GaussianNoiseGenerator* gn = GaussianNoiseGenerator::create(64);
+      arm_srand32(xorshiftPredecessor(0xffffffffu));
+      gn->generate();
+      float s = gn->generate();
+      CHECK(s >= -1.0f && s <= 1.0f); // the table is normalised to +/-1
+      GaussianNoiseGenerator::destroy(gn);
+    }
+  }
+
+  /* The state that makes arm_rand32() return y next: inverts the xorshift32 step. */
+  static uint32_t xorshiftPredecessor(uint32_t y){
+    y ^= y << 5; y ^= y << 10; y ^= y << 20; // undo y ^= y << 5
+    y ^= y >> 17;                            // undo y ^= y >> 17
+    y ^= y << 13; y ^= y << 26;              // undo y ^= y << 13
+    return y;
   }
 };

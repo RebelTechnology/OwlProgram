@@ -72,7 +72,9 @@ uint32_t arm_rand32(){
 }
 
 float randf(){
-  return arm_rand32()*(1/4294967296.0f);
+  // Keep the top 24 bits so the product is exact: a full 32-bit value
+  // times 2^-32 rounds up to 1.0f for the largest 128 inputs.
+  return (arm_rand32() >> 8)*(1/16777216.0f);
 }
 
 float arm_sqrtf(float in){
