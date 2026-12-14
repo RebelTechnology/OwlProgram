@@ -5,6 +5,9 @@
 #include <string.h>
 #include "basicmaths.h"
 
+// the per-sample helpers must inline at -Os (native Release) as at -O3
+#define DELAYLINE_INLINE inline __attribute__((always_inline))
+
 /**
  * Read interpolation of a DelayLine.
  *
@@ -51,7 +54,7 @@ struct DelayTime {
     return samples + fraction;
   }
   /** Bring fraction back into [0, 1), moving whole samples into samples */
-  void normalise(){
+  DELAYLINE_INLINE void normalise(){
     if(fraction >= 1.0f || fraction < 0.0f){
       float n = floorf(fraction);
       samples += (int32_t)n;
@@ -123,7 +126,7 @@ private:
     float w[4];
   };
 
-  static Read prepare(DelayTime d){
+  DELAYLINE_INLINE static Read prepare(DelayTime d){
     Read r;
     r.base = d.samples;
     float f = d.fraction;
@@ -161,7 +164,7 @@ private:
 
   /** One output from p[0] at delay base, p[-1] older, p[1] newer */
   template<typename Sample>
-  static float kernel(Sample x, const Read& r, DelayLineHead& h){
+  DELAYLINE_INLINE static float kernel(Sample x, const Read& r, DelayLineHead& h){
     if constexpr(im == DELAY_INTEGER){
       return x(0);
     }else if constexpr(im == DELAY_LINEAR){
@@ -176,7 +179,7 @@ private:
     }
   }
 
-  float sampleAt(size_t index) const {
+  DELAYLINE_INLINE float sampleAt(size_t index) const {
     return data[index & mask];
   }
 
@@ -202,12 +205,12 @@ private:
           out += n;
         }else{
           for(size_t i=0; i<n; ++i, ++p)
-            *out++ = kernel([p](int k){ return p[k]; }, r, h);
+            *out++ = kernel([p](int k) __attribute__((always_inline)) { return p[k]; }, r, h);
         }
         index += n;
         len -= n;
       }else{
-        *out++ = kernel([this, b](int k){ return sampleAt(b + k); }, r, h);
+        *out++ = kernel([this, b](int k) __attribute__((always_inline)) { return sampleAt(b + k); }, r, h);
         index++;
         len--;
       }
@@ -262,7 +265,7 @@ public:
   float read(DelayTime delay, DelayLineHead& h) const {
     Read r = prepare(clamp(delay, 1));
     size_t b = writeIndex - 1 - r.base;
-    return kernel([this, b](int k){ return sampleAt(b + k); }, r, h);
+    return kernel([this, b](int k) __attribute__((always_inline)) { return sampleAt(b + k); }, r, h);
   }
 
   float read(DelayTime delay){
@@ -292,7 +295,7 @@ public:
     for(size_t i=0; i<len; ++i){
       Read r = prepare(d);
       size_t b = index + i - r.base;
-      out[i] = kernel([this, b](int k){ return sampleAt(b + k); }, r, h);
+      out[i] = kernel([this, b](int k) __attribute__((always_inline)) { return sampleAt(b + k); }, r, h);
       d.fraction += step;
       d.normalise();
     }
