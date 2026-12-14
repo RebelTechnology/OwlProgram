@@ -32,6 +32,22 @@ enum RateScale {
  * a whole sample): at most len, about `ratio*len`. A tank must take any
  * count from 0 to len; up() must follow each down() with the same len.
  *
+ * A tank with several outputs (a stereo tank fed one mono input) takes one
+ * RateChanger created with that many channels: one down() sets the block's
+ * clock, then each channel's up() reads it, once per channel per down(),
+ * with its own internal history:
+ *
+ *     size_t m = rc->down(in, internal, len);
+ *     tank.process(internal, left, right, m);
+ *     rc->up(left, m, outL, len, 0);
+ *     rc->up(right, m, outR, len, 1);
+ *
+ * getPhase() gives the clock's fraction after the last down(): the
+ * block's newest internal sample was produced getPhase() internal samples
+ * (getPhase()/ratio fs samples) before the block's end, so the count of
+ * internal samples so far plus getPhase() is the internal time, which
+ * advances by `ratio*len` each block.
+ *
  * Both directions are windowed-sinc interpolators on one Kaiser-windowed
  * prototype, `taps` internal samples long, read from a 128-per-sample table
  * with linear interpolation. Its stopband starts at the internal Nyquist
@@ -70,11 +86,12 @@ enum RateScale {
  *
  * Memory: create() allocates the prototype table (`64 taps + 2` floats),
  * an input history of `ceil((taps + 1)/minRatio) + 2 + blocksize` floats,
- * an internal history of `taps + blocksize` floats and the block's clock
- * (`2 blocksize` words); 32 taps, minimum ratio 1/4 and block 32: 9.2 KB.
- * Nothing is allocated while processing. Per fs sample down() costs about
- * `taps + ratio` interpolated table reads and multiply-adds and up() `taps`,
- * whatever the ratio.
+ * an internal history of `taps + blocksize` floats per channel and the
+ * block's clock (`2 blocksize` words); 32 taps, minimum ratio 1/4, block 32
+ * and one channel: 9.2 KB, each further channel 256 bytes. Nothing is
+ * allocated while processing. Per fs sample down() costs about
+ * `taps + ratio` interpolated table reads and multiply-adds and up() `taps`
+ * per channel, whatever the ratio.
  */
 class RateChanger {
 public:
@@ -90,11 +107,12 @@ public:
 private:
   float* table;   // h(k/oversample), k in [0, taps*oversample/2 + 1]
   float* history; // fs input: H past samples then the block
-  float* internalHistory; // taps past internal samples then the block's
+  float* internalHistory; // per channel: taps past internal samples then the block's
   float* clock;   // the internal clock's fraction after each fs sample of the block
   int32_t* ticks; // internal samples produced up to and including each fs sample
   size_t blocksize;
   size_t taps;
+  size_t channels;
   size_t past;    // H
   float minRatio;
   float stopband;
@@ -109,15 +127,15 @@ private:
   float phase;
   size_t pending;
 
-  RateChanger(size_t blocksize, float minRatio, size_t taps, float stopband)
-    : blocksize(blocksize), taps(taps), minRatio(minRatio), stopband(stopband),
+  RateChanger(size_t blocksize, float minRatio, size_t taps, float stopband, size_t channels)
+    : blocksize(blocksize), taps(taps), channels(channels), minRatio(minRatio), stopband(stopband),
       ratio(1), target(1), requested(1), glide(0), hysteresis(default_hysteresis),
       scale(RATE_FREE), phase(0), pending(0) {
     past = (size_t)ceilf((taps + 1)/minRatio) + 2;
     downDelay = taps/(2*minRatio);
     table = new float[taps*oversample/2 + 2];
     history = new float[past + blocksize];
-    internalHistory = new float[taps + blocksize];
+    internalHistory = new float[channels*(taps + blocksize)];
     clock = new float[blocksize];
     ticks = new int32_t[blocksize];
     design();
@@ -230,12 +248,14 @@ public:
    * @param minRatio the lowest ratio, in (0, 1]: it sets the input history and the fixed part of the latency
    * @param taps the prototype's length in internal samples (even, at least 4)
    * @param stopband the prototype's stopband attenuation in dB
+   * @param channels the up() channels that follow each down(), at least 1
    */
   static RateChanger* create(size_t blocksize, float minRatio = default_min_ratio,
-                             size_t taps = default_taps, float stopband = default_stopband){
+                             size_t taps = default_taps, float stopband = default_stopband,
+                             size_t channels = 1){
     minRatio = clamp(minRatio, 1.0f/64, 1.0f);
     taps = max(taps & ~(size_t)1, (size_t)4);
-    return new RateChanger(blocksize, minRatio, taps, stopband);
+    return new RateChanger(blocksize, minRatio, taps, stopband, max(channels, (size_t)1));
   }
 
   static void destroy(RateChanger* rc){
@@ -245,7 +265,7 @@ public:
   /** Clear the histories and move the ratio to its target at once */
   void reset(){
     memset(history, 0, (past + blocksize)*sizeof(float));
-    memset(internalHistory, 0, (taps + blocksize)*sizeof(float));
+    memset(internalHistory, 0, channels*(taps + blocksize)*sizeof(float));
     ratio = target;
     phase = 0;
     pending = 0;
@@ -269,6 +289,18 @@ public:
 
   float getMinRatio() const {
     return minRatio;
+  }
+
+  /**
+   * The internal clock's fraction after the last down(), in [0, 1) internal
+   * samples: how long before the block's end its newest internal sample fell
+   */
+  float getPhase() const {
+    return phase;
+  }
+
+  size_t getChannels() const {
+    return channels;
   }
 
   void setScale(RateScale s){
@@ -362,16 +394,18 @@ public:
   }
 
   /**
-   * Resample the internal samples of the last down() (count of them, processed
-   * in place or copied) back to len fs samples, the len that down() took
+   * Resample one channel's internal samples of the last down() (count of
+   * them, processed in place or copied) back to len fs samples, the len that
+   * down() took; each channel once per down()
    */
-  void up(const float* internal, size_t count, float* out, size_t len){
+  void up(const float* internal, size_t count, float* out, size_t len, size_t channel = 0){
     len = min(len, pending);
-    memcpy(internalHistory + taps, internal, count*sizeof(float));
+    float* hist = internalHistory + min(channel, channels - 1)*(taps + blocksize);
+    memcpy(hist + taps, internal, count*sizeof(float));
     const int32_t half = (int32_t)taps/2;
     for(size_t i=0; i<len; ++i){
       // read at internal time (taps + ticks - 1 + clock) - taps/2: the newest tap is the newest sample
-      const float* u = internalHistory + ticks[i];
+      const float* u = hist + ticks[i];
       float x = (clock[i] + (half - 1))*oversample; // first tap's table index, decreasing by oversample
       float sum = 0;
       for(int32_t j=0; j<(int32_t)taps; ++j){
@@ -383,8 +417,7 @@ public:
       }
       out[i] = sum;
     }
-    memmove(internalHistory, internalHistory + count, taps*sizeof(float));
-    pending = 0;
+    memmove(hist, hist + count, taps*sizeof(float));
   }
 
   /** The nearest ratio of a scale to r, without hysteresis, within [minRatio, 1] */
