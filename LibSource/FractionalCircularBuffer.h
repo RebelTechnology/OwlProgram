@@ -74,37 +74,42 @@ public:
     update(data[pos], value, index);
   }
 
+  /**
+   * Read at the read index, interpolating towards the next sample like readAt(),
+   * but exact at whole indices even when the next sample is not written yet
+   */
   T read(){
     size_t idx = (size_t)readpos;
-    T current = data[idx];
-    T diff = delta[idx];
     float fraction = readpos-idx;
+    T value = data[idx] - fraction*delta[(idx+1) % size];
     readpos += 1;
     if(readpos >= size)
       readpos -= size;
-    return current + fraction*diff;
+    return value;
   }
 
+  /**
+   * Read @param len samples, at most the buffer size, from the read index
+   */
   void read(T* dst, size_t len){
     size_t idx = (size_t)readpos;
     float fraction = 1 - (readpos-idx);
     idx = (idx+1) % size;
-
+    readpos += len;
+    if(readpos >= size)
+      readpos -= size;
     size_t rem = size-idx;
     T* pdata = data+idx;
     T* pdelta = delta+idx;
     if(len > rem){
-      readpos += len - size;
-      for(size_t i=idx; i<size; ++i)
+      len -= rem;
+      while(rem--)
 	*dst++ = *pdata++ + fraction*(*pdelta++);
-      idx = (size_t)readpos;
-      for(size_t i=0; i<idx; ++i)
-	*dst++ = *pdata++ + fraction*(*pdelta++);	
-    }else{
-      readpos += len;
-      while(len--)
-      	*dst++ = *pdata++ + fraction*(*pdelta++);
+      pdata = data;
+      pdelta = delta;
     }
+    while(len--)
+      *dst++ = *pdata++ + fraction*(*pdelta++);
   }
   
   T readAt(float index){
@@ -174,11 +179,13 @@ public:
   /**
    * Write to buffer and read with a delay that ramps up or down
    * from **beginDelay** to **endDelay**.
+   * endDelay is reached at the sample after the last one read, so that
+   * the next block can start from it without a jump.
    */
   void delay(T* in, T* out, size_t len, float beginDelay, float endDelay){
     setDelay(beginDelay);
     float pos = readpos;
-    float incr = (len+endDelay-beginDelay)/len;
+    float incr = (len-endDelay+beginDelay)/len;
     T previous = data[(writepos-1+size) % size];
     size_t rem = size-writepos;
     if(len > rem){

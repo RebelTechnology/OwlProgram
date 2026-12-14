@@ -70,6 +70,63 @@ public:
       FloatArray::destroy(delay);
     }
     {
+      TEST("read at fractional positions");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(16);
+      for(size_t i=0; i<24; ++i) // wrap, so the delta at 0 is from a written sample
+	buffer->write(i*i*0.1f);
+      for(float pos : {0.0f, 0.25f, 3.5f, 10.25f, 14.75f, 15.5f}){
+	buffer->setReadIndex(pos);
+	CHECK_CLOSE(buffer->read(), buffer->readAt(pos), DEFAULT_TOLERANCE);
+	CHECK_CLOSE(buffer->getReadIndex(), fmodf(pos+1, 16), DEFAULT_TOLERANCE);
+      }
+      FractionalCircularFloatBuffer::destroy(buffer);
+    }
+    {
+      TEST("block read across the wrap");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(16);
+      for(size_t i=0; i<24; ++i) // wrap, so the delta at 0 is from a written sample
+	buffer->write(i*i*0.1f);
+      float output[9];
+      for(float pos : {12.25f, 15.0f, 15.5f}){
+	for(size_t i=0; i<9; ++i)
+	  output[i] = -1000;
+	buffer->setReadIndex(pos);
+	buffer->read(output, 8);
+	for(size_t i=0; i<8; ++i)
+	  CHECK_CLOSE(output[i], buffer->readAt(pos+i), DEFAULT_TOLERANCE);
+	CHECK_EQUAL(output[8], -1000);
+	CHECK_CLOSE(buffer->getReadIndex(), fmodf(pos+8, 16), DEFAULT_TOLERANCE);
+      }
+      FractionalCircularFloatBuffer::destroy(buffer);
+    }
+    {
+      TEST("ramped delay");
+      // on a ramp input, output = input - delay at every sample
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(128);
+      FloatArray input = FloatArray::create(32);
+      FloatArray output = FloatArray::create(32);
+      float v = 0;
+      for(int k=0; k<4; ++k){
+	for(size_t i=0; i<input.getSize(); ++i)
+	  input[i] = v++;
+	buffer->delay(input, output, input.getSize(), 10, 10);
+      }
+      for(size_t i=0; i<input.getSize(); ++i)
+	input[i] = v++;
+      buffer->delay(input, output, input.getSize(), 10, 20);
+      CHECK_CLOSE(output[0], input[0] - 10, 1e-3);
+      CHECK_CLOSE(output[31], input[31] - (10 + 31*10/32.0f), 1e-3); // 19.6875
+      for(size_t i=0; i<input.getSize(); ++i)
+	CHECK_CLOSE(output[i], input[i] - (10 + i*10/32.0f), 1e-3);
+      for(size_t i=0; i<input.getSize(); ++i)
+	input[i] = v++;
+      buffer->delay(input, output, input.getSize(), 20, 20);
+      CHECK_CLOSE(output[0], input[0] - 20, 1e-3);
+      FractionalCircularFloatBuffer::destroy(buffer);
+      FloatArray::destroy(input);
+      FloatArray::destroy(output);
+    }
+    {
       TEST("fractional readAt");
       FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(7);
       FloatArray input = FloatArray::create(7);
