@@ -72,6 +72,87 @@ public:
       TriangleOscillator::destroy(osc);
     }
     {
+      TEST("antialiased triangle follows the naive triangle");
+      // A leaky-integrated polyblep square: a rounded triangle, lagging the
+      // naive one by a fraction of a period.
+      const float sr = 48000, freq = 440;
+      AntialiasedTriangleOscillator* aa = AntialiasedTriangleOscillator::create(sr);
+      TriangleOscillator naive(sr);
+      aa->setFrequency(freq);
+      naive.setFrequency(freq);
+      aa->reset();
+      naive.reset();
+      const int settle = 4800, n = 2400, period = sr/freq;
+      FloatArray a = FloatArray::create(n);
+      FloatArray t = FloatArray::create(n + period);
+      for(int i=0; i<settle; ++i){
+	aa->generate();
+	naive.generate();
+      }
+      aa->generate(a);
+      naive.generate(t);
+      float best = 0, peak = 0;
+      for(int lag=0; lag<period; ++lag){
+	float ab = 0, aa2 = 0, tt = 0;
+	for(int i=0; i<n; ++i){
+	  ab += a[i]*t[i+lag];
+	  aa2 += a[i]*a[i];
+	  tt += t[i+lag]*t[i+lag];
+	}
+	float corr = ab/sqrtf(aa2*tt);
+	if(corr > best)
+	  best = corr;
+      }
+      for(int i=0; i<n; ++i)
+	peak = max(peak, fabsf(a[i]));
+      CHECK(best > 0.95f);              // same shape and period
+      CHECK(peak > 0.85f && peak < 1.0f); // close to the naive +/-1 range
+      FloatArray::destroy(a);
+      FloatArray::destroy(t);
+      AntialiasedTriangleOscillator::destroy(aa);
+    }
+    {
+      TEST("antialiased triangle corrects both square edges");
+      // Undo the leaky integrator to recover the square it integrates. That
+      // square differs from the naive one only within one sample of its
+      // rising (phase 0) and falling (phase 0.5) edges, by at most 1.
+      const float sr = 48000;
+      for(float freq : {50.0f, 440.0f, 2000.0f}){
+	AntialiasedTriangleOscillator* aa = AntialiasedTriangleOscillator::create(sr);
+	aa->setFrequency(freq);
+	aa->reset();
+	const float incr = freq*(1.0f/sr); // as Oscillator::setFrequency
+	const float lambda = incr*2*float(M_PI);
+	float phase = 0, prev = 0, maxOff = 0, maxOn = 0;
+	int rising = 0, falling = 0;
+	for(int i=0; i<9600; ++i){
+	  float y = aa->generate();
+	  float square = (y - prev)/lambda + prev;
+	  float b = square - (phase < 0.5f ? 1 : -1);
+	  prev = y;
+	  float fromRising = min(phase, 1 - phase);
+	  float fromFalling = fabsf(phase - 0.5f);
+	  if(fromRising < incr){
+	    if(fabsf(b) > 0.01f) ++rising;
+	    maxOn = max(maxOn, fabsf(b));
+	  }else if(fromFalling < incr){
+	    if(fabsf(b) > 0.01f) ++falling;
+	    maxOn = max(maxOn, fabsf(b));
+	  }else{
+	    maxOff = max(maxOff, fabsf(b));
+	  }
+	  phase += incr;
+	  if(phase >= 1)
+	    phase -= 1;
+	}
+	CHECK(rising > 0);         // rising edge corrected
+	CHECK(falling > 0);        // falling edge corrected
+	CHECK(maxOn <= 1.001f);    // polyblep is at most 1
+	CHECK(maxOff < 0.001f);    // naive square elsewhere
+	AntialiasedTriangleOscillator::destroy(aa);
+      }
+    }
+    {
       TEST("square is bipolar two valued");
       SquareWaveOscillator* osc = SquareWaveOscillator::create(48000);
       osc->setFrequency(500);

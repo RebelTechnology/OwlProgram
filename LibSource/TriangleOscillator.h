@@ -25,7 +25,10 @@ public:
   float getSample(){
     float sample = phase < 0.5f ? 1 : -1; // naive square wave
     sample += polyblep(phase, incr);
-    sample -= polyblep(fmod(phase + 0.5f, 1), incr); // polyblep square wave
+    float phase2 = phase + 0.5f; // phase of the falling edge, wrapped to [0, 1)
+    if(phase2 >= 1)
+      phase2 -= 1;
+    sample -= polyblep(phase2, incr); // polyblep square wave
     // Leaky integrator: y[n] = A * x[n] + (1 - A) * y[n-1] = A * (x[n] - y[n-1]) + y[n-1]
     float lambda = incr*2*float(M_PI);
     sample = lambda * (sample - previousSample) + previousSample;
