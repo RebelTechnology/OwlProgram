@@ -20,32 +20,41 @@
 #endif
 
 /**
+ * The weights of a read at fraction f past delay base, of the samples at
+ * delays base - 1, base, base + 1, base + 2: Hermite or, if lagrange,
+ * Lagrange-3 (as DelayLine's)
+ */
+static inline __attribute__((always_inline)) void fdnInterpolationWeights(float f, bool lagrange, float& w0,
+                                                                          float& w1, float& w2, float& w3){
+  if(lagrange){
+    const float fm1 = f - 1, fm2 = f - 2, fp1 = f + 1;
+    const float a = fm1 * fm2, b = fp1 * f;
+    w0 = -f * a * (1.0f / 6);
+    w1 = fp1 * a * 0.5f;
+    w2 = -b * fm2 * 0.5f;
+    w3 = b * fm1 * (1.0f / 6);
+  }else{
+    const float f2 = f * f, f3 = f2 * f;
+    w0 = 0.5f * (-f3 + 2 * f2 - f);
+    w1 = 0.5f * (3 * f3 - 5 * f2 + 2);
+    w2 = 0.5f * (-3 * f3 + 4 * f2 + f);
+    w3 = 0.5f * (f3 - f2);
+  }
+}
+
+/**
  * One line, data[mask + 1] with the next write at w: out[n] is the sample
  * at delay centre + o[n] (integer and fraction) from chunk sample n, whose
  * input is written at w + n, through Hermite or, if lagrange, Lagrange-3
- * weights (as DelayLine's)
+ * weights
  */
 FDN_SHARED void fdnFractionalRead(const float* data, size_t mask, size_t w, float* out,
                                                         int centre, const float* o, size_t len, bool lagrange){
   for(size_t n = 0; n < len; ++n){
     const float fl = floorf(o[n]);
     const float f = o[n] - fl;
-    // weights of the samples at delays base - 1, base, base + 1, base + 2
     float w0, w1, w2, w3;
-    if(lagrange){
-      const float fm1 = f - 1, fm2 = f - 2, fp1 = f + 1;
-      const float a = fm1 * fm2, b = fp1 * f;
-      w0 = -f * a * (1.0f / 6);
-      w1 = fp1 * a * 0.5f;
-      w2 = -b * fm2 * 0.5f;
-      w3 = b * fm1 * (1.0f / 6);
-    }else{
-      const float f2 = f * f, f3 = f2 * f;
-      w0 = 0.5f * (-f3 + 2 * f2 - f);
-      w1 = 0.5f * (3 * f3 - 5 * f2 + 2);
-      w2 = 0.5f * (-3 * f3 + 4 * f2 + f);
-      w3 = 0.5f * (f3 - f2);
-    }
+    fdnInterpolationWeights(f, lagrange, w0, w1, w2, w3);
     // the sample at delay base
     const size_t b = w + n - (size_t)(centre + (int)fl);
     out[n] = w0 * data[(b + 1) & mask] + w1 * data[b & mask]
@@ -111,6 +120,61 @@ FDN_SHARED bool fdnModulationStep(size_t n, RandomLFO* wander, const float* span
   return still;
 }
 
+/**
+ * Where, as a fraction of each octave band centre, fdnInterpolationLoss
+ * takes the loss the line filters make up. The loss climbs steeply through
+ * the top octaves (Hermite: 0.44 dB at 11 kHz, 1.5 at 16, 5.1 at 22), and
+ * the filters' make-up follows the band centres smoothly, so made up at
+ * the centres it overshoots in the lower half of each octave, whose slower
+ * decay the octave's T60 follows: the hall rows' 16 kHz octave then decays
+ * 11-15% long. Taken at 0.9 times the centre, their 8 and 16 kHz octaves
+ * land within 2.1% of their T60s (a calibration, at 0.3 ms and 2.5 Hz).
+ */
+constexpr float FDN_LOSS_FREQUENCY = 0.9f;
+
+/**
+ * The modulated reads' mean loss in dB per pass (positive) for each octave
+ * band, at FDN_LOSS_FREQUENCY times its centre, into
+ * loss[T60Filter::BANDS]: -20 log10 |H_f| averaged over the fractions f
+ * that offsets spread evenly over [-depth, depth] samples pass through
+ * (every fraction alike from a sample's depth up; near 0 and 1 only below
+ * that). Above 0.45 sr, the loss at 0.45 sr.
+ */
+FDN_SHARED void fdnInterpolationLoss(float sr, float depth, bool lagrange, float* loss){
+  constexpr size_t B = T60Filter::BANDS;
+  constexpr size_t K = 32;
+  float c1[B], s1[B], c2[B], s2[B];
+  for(size_t k = 0; k < B; ++k){
+    const float w = 2 * (float)M_PI * min(T60Filter::getBandFrequency(k) * FDN_LOSS_FREQUENCY, 0.45f * sr) / sr;
+    c1[k] = cosf(w);
+    s1[k] = sinf(w);
+    c2[k] = cosf(2 * w);
+    s2[k] = sinf(2 * w);
+    loss[k] = 0;
+  }
+  float total = 0;
+  for(size_t j = 0; j < K; ++j){
+    const float f = ((float)j + 0.5f) * (1.0f / K);
+    // how many whole-sample shifts of f lie in [-d, d]: 2 for every f at d = 1
+    const float d = min(depth, 1.0f);
+    const float count = max(0.0f, floorf(d - f) - ceilf(-d - f) + 1);
+    if(count == 0)
+      continue;
+    total += count;
+    float w0, w1, w2, w3;
+    fdnInterpolationWeights(f, lagrange, w0, w1, w2, w3);
+    for(size_t k = 0; k < B; ++k){
+      // H = w0 z + w1 + w2 / z + w3 / z^2 at z = e^jw
+      const float re = (w0 + w2) * c1[k] + w1 + w3 * c2[k];
+      const float im = (w0 - w2) * s1[k] - w3 * s2[k];
+      loss[k] -= count * 10 * log10f(max(re * re + im * im, 1e-12f));
+    }
+  }
+  if(total > 0)
+    for(size_t k = 0; k < B; ++k)
+      loss[k] /= total;
+}
+
 /** The state of ModulatedFDN's reads; nothing for FDN's */
 template<size_t N, bool on>
 struct FDNModulation {
@@ -126,6 +190,10 @@ struct FDNModulation {
   size_t control = 32;
   bool active = false;
   DelayInterpolation interpolation = DELAY_HERMITE;
+  /** Whether the line filters make up the interpolation's loss */
+  bool compensate = true;
+  /** The loss per pass the line filters make up, dB per band: 0 while the reads are integer */
+  float loss[T60Filter::BANDS] = {};
 };
 template<size_t N>
 struct FDNModulation<N, false> {};
@@ -222,9 +290,25 @@ struct FDNModulation<N, false> {};
  * crossfaded move, the read passes every sample at gain one, so the
  * modulation takes no energy from the loop; only the interpolation's
  * lowpass does (Hermite, the default, or Lagrange-3: both passive, |H| <=
- * 1, and at 4 kHz 0.015 dB per pass at worst, -0.23 dB at 8 kHz, against
- * the 2-4 dB per pass of a 0.5-1 s T60). The attenuation filters stay
- * designed for the centre delays m_i: the offsets, a fraction of a
+ * 1). Over the fractions the offsets pass through, Hermite loses a mean
+ * 0.008 dB per pass at 4 kHz, 0.12 dB at 8 kHz and 1.5 dB at 16 kHz
+ * (Lagrange-3 0.010, 0.14, 1.9), against the 2-5 dB per pass of a 0.5-1 s
+ * T60: left alone, the 16 kHz octave's T60 would fall 13-21% short. So the
+ * line filters make up that mean loss (setModulationCompensation, on by
+ * default): each band's per-pass gain is the T60's plus the loss just
+ * below its centre (FDN_LOSS_FREQUENCY), at most 0 dB (a band the loss
+ * would need gain for, a frozen one say, keeps 0 dB and decays by the
+ * loss alone). The loss is the mean of -20 log10 |H| over the fractions of
+ * offsets spread evenly over [-depth, depth] (fdnInterpolationLoss); in
+ * blk_fdn's hall rows the 8 and 16 kHz octaves' T60s then come within
+ * 2.1% of their targets. Making it up costs nothing per sample; a change of depth or
+ * interpolation redesigns the filters, as setT60() does, only if it moves
+ * the loss by more than LOSS_TOLERANCE, and once the reads are integer
+ * again the filters return to the T60s' design. The loop stays passive
+ * (filter gains at most 0 dB, |H| <= 1 at every fraction); a fraction's
+ * loss differs from the mean (at 16 kHz, 0 to 3.3 dB), which the passes
+ * average out. The attenuation filters are designed for the centre
+ * delays m_i: the offsets, a fraction of a
  * millisecond, move a line's T60 by depth / m_i at most. Control points
  * fall every CONTROL samples of the stream, whatever the block size; the
  * offset ramps linearly between them, so the pitch is constant within a
@@ -270,7 +354,8 @@ struct FDNModulation<N, false> {};
  * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them)
  * and the scratch (N + 1) * CHUNK floats; the object holds GROUP_SIZE^2
  * floats for a dense matrix (1 kB at N = 16) and, in a ModulatedFDN, a
- * RandomLFO and three floats per line (under 1 kB at N = 16). At rates
+ * RandomLFO and three floats per line and BANDS floats of loss (under 1 kB
+ * at N = 16). At rates
  * other than 48 kHz, create() also takes, and frees, 2 * DEPENDENCY_ORDER times the longest
  * delay in bytes to pick the delays. create() allocates the FDN object
  * (matrix, gains) first, then the filters and scratch, then the lines, so
@@ -302,6 +387,12 @@ public:
   static_assert(CONTROL <= 32, "FDN: fdnModulatedRead reads at most 32 samples");
   /** The default rate limit of the modulated reads, in cents */
   static constexpr float DEFAULT_MAX_CENTS = 100.0f;
+  /**
+   * How far, in dB per pass in any band, the interpolation loss may move
+   * before a depth change redesigns the line filters: 0.2% of a 0.5 s T60
+   * on a 40 ms line
+   */
+  static constexpr float LOSS_TOLERANCE = 0.01f;
 
   /** The default delays at 48 kHz */
   static const int* getDefaultDelays(){
@@ -568,9 +659,33 @@ private:
     return sqrtf(e[REFERENCE_BAND] / bottom);
   }
 
+  /**
+   * Line i's design T60s: its group's, or in a ModulatedFDN the T60s whose
+   * per-pass gain, less the interpolation loss being made up, gives them
+   * (into c); infinite where that would take a gain above 0 dB
+   */
+  const float* lineT60s(size_t i, float* c) const {
+    const float* t = t60s[i / GROUP_SIZE];
+    if constexpr(Modulated){
+      const float delay = (float)target[i];
+      for(size_t k = 0; k < BANDS; ++k){
+        if(mod.loss[k] == 0){
+          c[k] = t[k];
+          continue;
+        }
+        const float db = T60Filter::gainDb(t[k], delay, sr) + mod.loss[k];
+        c[k] = db < 0 ? T60Filter::t60(db, delay, sr) : INFINITY;
+      }
+      return c;
+    }
+    return t;
+  }
+
   void redesign(bool snap){
-    for(size_t i = 0; i < N; ++i)
-      design(filters[i], t60s[i / GROUP_SIZE], (float)target[i]);
+    for(size_t i = 0; i < N; ++i){
+      float c[BANDS];
+      design(filters[i], lineT60s(i, c), (float)target[i]);
+    }
     float t[BANDS];
     gainTarget = correctorDesign(t);
     for(size_t c = 0; c < 2; ++c)
@@ -658,6 +773,29 @@ private:
     updateMinDelay();
   }
 
+  /**
+   * Redesign the line filters if the loss to make up has moved by more
+   * than LOSS_TOLERANCE in any band: none while the reads are integer or
+   * compensation is off, and while the offsets glide back to 0 the loss of
+   * the depth they had
+   */
+  void updateCompensation(){
+    float loss[BANDS] = {};
+    if(mod.compensate && mod.active){
+      if(mod.depth > 0)
+        fdnInterpolationLoss(sr, mod.depth, mod.interpolation == DELAY_LAGRANGE3, loss);
+      else
+        memcpy(loss, mod.loss, sizeof(loss));
+    }
+    bool moved = false;
+    for(size_t k = 0; k < BANDS; ++k)
+      moved = moved || (loss[k] == 0) != (mod.loss[k] == 0) || fabsf(loss[k] - mod.loss[k]) > LOSS_TOLERANCE;
+    if(moved){
+      memcpy(mod.loss, loss, sizeof(loss));
+      redesign(false);
+    }
+  }
+
   /** The next control point; once depth is 0 and every offset has reached 0, the integer reads take over */
   void controlStep(){
     const bool still = fdnModulationStep(N, mod.wander, mod.span, mod.offsetFrom, mod.offsetTo, mod.depth,
@@ -666,6 +804,7 @@ private:
     if(still){
       mod.active = false;
       updateMinDelay();
+      updateCompensation();
     }
   }
 
@@ -1081,6 +1220,7 @@ public:
       startModulation();
     else
       updateMinDelay();
+    updateCompensation();
   }
   float getModulationDepth() const {
     static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
@@ -1115,10 +1255,30 @@ public:
   void setModulationInterpolation(DelayInterpolation im){
     static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
     mod.interpolation = im == DELAY_LAGRANGE3 ? DELAY_LAGRANGE3 : DELAY_HERMITE;
+    updateCompensation();
   }
   DelayInterpolation getModulationInterpolation() const {
     static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
     return mod.interpolation;
+  }
+  /**
+   * Whether the line filters make up the interpolation's mean loss while
+   * the reads are modulated (true, the default); false leaves the filters
+   * designed for the T60s alone, the top octaves then decaying faster
+   */
+  void setModulationCompensation(bool value){
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    mod.compensate = value;
+    updateCompensation();
+  }
+  bool isModulationCompensation() const {
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    return mod.compensate;
+  }
+  /** The interpolation loss the line filters make up at band k, dB per pass (0 while not compensating) */
+  float getModulationLoss(size_t k) const {
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    return mod.loss[k];
   }
   /** Restart every line's LFO sequence from this seed (line i from seed * N + i) */
   void setModulationSeed(uint32_t value){
@@ -1183,6 +1343,7 @@ public:
         mod.active = false;
         updateMinDelay();
       }
+      updateCompensation();
     }
     silent = true;
     for(size_t i = 0; i < N; ++i){
