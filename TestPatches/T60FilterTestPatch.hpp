@@ -8,14 +8,14 @@
  *
  *   OnePoleT60Filter, ShelfT60Filter  DC and Nyquist within 0.1%; the shelf's
  *                                     lowest and highest bands within 8%
- *   TwoStageT60Filter                 every band within 0.5% where no band needs
+ *   TwoStageT60Filter                 every band within 0.2% where no band needs
  *                                     more than 30 dB per pass (T60 >= 2 delays);
  *                                     over all profiles, 99% of bands within 1%,
  *                                     all within 10%
  *
- * with |H| < 1 everywhere. The rendered impulse response must match the
- * design, and output must stay continuous while the coefficients ramp to a
- * new design.
+ * with |H| < 1 everywhere. Rendered impulse responses must give the designed
+ * T60s within 0.005%, and output must
+ * stay continuous while the coefficients ramp to a new design.
  */
 class T60FilterTestPatch : public TestPatch {
 public:
@@ -51,16 +51,19 @@ public:
     double dr = 1 - c[2] * cos(w), di = c[2] * sin(w);
     return sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
   }
-  static double mag2(const float* c, double hz){
-    double w = 2 * M_PI * hz / SR;
-    double nr = c[0] + c[1] * cos(w) + c[2] * cos(2 * w), ni = -c[1] * sin(w) - c[2] * sin(2 * w);
-    double dr = 1 - c[3] * cos(w) - c[4] * cos(2 * w), di = c[3] * sin(w) + c[4] * sin(2 * w);
-    return sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
-  }
+  // the designed two-stage response: the shelf, and the sections' analog
+  // prototypes at their fitted gains through the prewarped bilinear transform
   static double magTwoStage(const TwoStageT60Filter* f, double hz){
     double m = mag1(f->getShelfCoefficients(), hz);
-    for(size_t k = 0; k < BANDS; ++k)
-      m *= mag2(f->getEqCoefficients() + k * TwoStageT60Filter::STAGE, hz);
+    const double q = TwoStageT60Filter::Q;
+    for(size_t k = 0; k < BANDS; ++k){
+      double g = f->getBandGains()[k];
+      double v = pow(10, fabs(g) / 20);
+      double o = tan(M_PI * hz / SR) / tan(M_PI * T60Filter::getBandFrequency(k) / SR);
+      double x = (1 - o * o) * (1 - o * o);
+      double h = sqrt((x + v * v * o * o / (q * q)) / (x + o * o / (q * q)));
+      m *= g >= 0 ? h : 1 / h;
+    }
     return m;
   }
   // T60 error in percent of the target, for an achieved magnitude
@@ -178,7 +181,7 @@ public:
       double fraction = within / (double)(TRIALS * BANDS);
       debugMessage("worst % (<= 30 dB), worst %, within 1%", (float)worst30, (float)worst, (float)fraction);
       debugMessage("max |H|", (float)peak);
-      CHECK(worst30 < 0.5);
+      CHECK(worst30 < 0.2);
       CHECK(worst < 10);
       CHECK(fraction >= 0.99);
       CHECK(peak < 1 - 1e-6);
@@ -201,30 +204,41 @@ public:
     }
     {
       TEST("rendered impulse responses match the designs");
-      const size_t n = 1 << 16;
+      // the realised filters, rounding and all, against the designs in double
+      const size_t n = 1 << 15;
       float* x = new float[n];
       float* y = new float[n];
-      float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
-      const float delay = 2000;
-      OnePoleT60Filter* op = OnePoleT60Filter::create(SR, delay, t60[0], t60[9]);
-      ShelfT60Filter* sh = ShelfT60Filter::create(SR, delay, t60[0], t60[9]);
-      TwoStageT60Filter* ts = TwoStageT60Filter::create(SR, delay, t60);
-      T60Filter* filters[] = {op, sh, ts};
-      for(T60Filter* f : filters){
-        memset(x, 0, n * sizeof(float));
-        x[0] = 1;
-        for(size_t i = 0; i < n; i += 32) // in blocks, as on the device
-          f->process(x + i, y + i, 32);
-        double err = 0;
-        for(size_t k = 0; k < BANDS; ++k){
-          double hz = T60Filter::getBandFrequency(k);
-          err = max(err, fabs(20 * log10(dft(y, n, hz) / f->getMagnitude(hz))));
+      Rng rng(4);
+      double worst[3] = {0, 0, 0};
+      for(int t = 0; t < 12; ++t){
+        float delay, t60[BANDS];
+        randomProfile(rng, delay, t60);
+        OnePoleT60Filter* op = OnePoleT60Filter::create(SR, delay, t60[0], t60[9]);
+        ShelfT60Filter* sh = ShelfT60Filter::create(SR, delay, t60[0], t60[9]);
+        TwoStageT60Filter* ts = TwoStageT60Filter::create(SR, delay, t60);
+        T60Filter* filters[] = {op, sh, ts};
+        for(int d = 0; d < 3; ++d){
+          memset(x, 0, n * sizeof(float));
+          x[0] = 1;
+          for(size_t i = 0; i < n; i += 32) // in blocks, as on the device
+            filters[d]->process(x + i, y + i, 32);
+          for(size_t k = 0; k < BANDS; ++k){
+            double hz = T60Filter::getBandFrequency(k);
+            double design = d == 0 ? mag1(op->getCoefficients(), hz)
+              : d == 1 ? mag1(sh->getCoefficients(), hz) : magTwoStage(ts, hz);
+            // the T60 change the rendering makes, in percent
+            double rendered = 20 * log10(dft(y, n, hz)), designed = 20 * log10(design);
+            worst[d] = max(worst[d], fabs(rendered / designed - 1) * 100);
+          }
         }
-        CHECK(err < 0.01);
+        OnePoleT60Filter::destroy(op);
+        ShelfT60Filter::destroy(sh);
+        TwoStageT60Filter::destroy(ts);
       }
-      OnePoleT60Filter::destroy(op);
-      ShelfT60Filter::destroy(sh);
-      TwoStageT60Filter::destroy(ts);
+      debugMessage("rendered vs designed T60 %", (float)worst[0], (float)worst[1], (float)worst[2]);
+      CHECK(worst[0] < 0.005);
+      CHECK(worst[1] < 0.005);
+      CHECK(worst[2] < 0.005);
       delete[] x;
       delete[] y;
     }
@@ -324,3 +338,4 @@ public:
     }
   }
 };
+

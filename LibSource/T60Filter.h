@@ -4,8 +4,6 @@
 #include <string.h>
 #include "basicmaths.h"
 #include "SignalProcessor.h"
-#include "AudioBuffer.h" // BiquadFilter.h uses it without including it
-#include "BiquadFilter.h"
 
 /**
  * Attenuation filters for feedback delay lines, designed from reverberation
@@ -17,15 +15,15 @@
  * |-----------------------|-------------------------------------|------------------------|----------|
  * | OnePoleT60Filter      | T60 at DC and Nyquist                | 3 mul, 1 state      | DC, Nyquist |
  * | ShelfT60Filter        | T60 at DC and Nyquist, crossover     | 3 mul, 1 state      | DC, Nyquist; dB midpoint at the crossover |
- * | TwoStageT60Filter     | T60 per octave band, 31.25 Hz-16 kHz | shelf + 10 biquads  | every band within a few percent |
+ * | TwoStageT60Filter     | T60 per octave band, 31.25 Hz-16 kHz | shelf + 10 SVF bells: 53 mul, 21 states | every band within 0.2% |
  *
  * The two-stage design (Valimaki, Prawda & Schlecht 2024) is a first-order
  * low shelf that sets the DC and Nyquist gains exactly, followed by an octave
- * graphic EQ, ten peaking biquads (Q 1), fitted to the remaining error at the
+ * graphic EQ, ten peaking sections (Q 1), fitted to the remaining error at the
  * band centres through their interaction matrix (after Valimaki & Liski
  * 2017), re-evaluated at the fitted gains for up to four passes. Over 1000
  * random octave T60 profiles (0.2-20 s, each octave 22% shorter to 10%
- * longer) with delays of 0.01-0.3 s at 48 kHz, the T60 error is within 0.5%
+ * longer) with delays of 0.01-0.3 s at 48 kHz, the T60 error is within 0.2%
  * at every band where no band needs more than 30 dB per pass, and within 1%
  * at 99% of all bands (TestPatches/T60FilterTestPatch.hpp). The fit
  * loosens, to about 10%, only for loops losing 40-60 dB per pass, where the
@@ -40,15 +38,18 @@
  * for the two-stage, about 400 log10f and three 10 x 10 solves) and the
  * coefficients then move linearly, sample by sample, to the new design over
  * the ramp length (default 1024 samples), starting from wherever they are.
- * Direct-form coefficients interpolated linearly stay stable: first- and
- * second-order stability regions are convex. Nothing is allocated outside
- * create().
+ * First-order coefficients interpolated linearly stay stable (|a1| < 1 is
+ * convex); the EQ sections interpolate their damping and gain, with the
+ * SVF coefficients recomputed from them every RAMP_CHUNK samples and
+ * interpolated in between. Nothing is allocated outside create().
  *
  * T60 of INFINITY gives unity gain (freeze); target gains are limited to
  * MIN_GAIN_DB. The sample rate must exceed 32 kHz (the 16 kHz band).
  *
  * Memory: 1.8 kB per TwoStageT60Filter, mostly the interaction tables; under
- * 100 bytes for the others. Any placement.
+ * 100 bytes for the others. Any placement. No CMSIS path: the SVF sections
+ * have none, and CMSIS's direct-form biquads lose about 1% of T60 to
+ * rounding at 31-125 Hz.
  */
 class T60Filter : public SignalProcessor {
 public:
@@ -338,15 +339,22 @@ public:
 /**
  * Two-stage attenuation filter (Valimaki, Prawda & Schlecht 2024): a
  * first-order low shelf from the lowest and highest band targets, then an
- * octave graphic EQ of ten peaking biquads, Q = 1, at 31.25 Hz-16 kHz,
- * fitted to the residual. The EQ runs through BiquadFilter (CMSIS
- * biquad cascade on ARM) except while the coefficients ramp.
+ * octave graphic EQ of ten peaking sections, Q = 1, at 31.25 Hz-16 kHz,
+ * fitted to the residual. Each section is a trapezoidal (TPT) state-variable
+ * filter (Simper 2013), out = x + m1 * bandpass, with the transfer function
+ * of FilterStage::setPeak: (s^2 + s V / Q + 1) / (s^2 + s / Q + 1) for a
+ * boost of V, its inverse for a cut. Direct-form biquads at these low
+ * frequencies round to about 0.01 dB of error per pass in float; the SVF
+ * keeps it below 0.001 dB.
  */
 class TwoStageT60Filter : public T60Filter {
 public:
   using T60Filter::process;
   static constexpr float Q = 1.0f;
-  static constexpr size_t STAGE = BIQUAD_COEFFICIENTS_PER_STAGE;
+  /** SVF coefficients per section: a1, a2, a3, m1 */
+  static constexpr size_t STAGE = 4;
+  /** Samples between exact SVF coefficients while ramping */
+  static constexpr size_t RAMP_CHUNK = 32;
   /** Fit passes, of which the design keeps the best */
   static constexpr size_t PASSES = 4;
 private:
@@ -355,8 +363,15 @@ private:
   float crossover;
   float shelfCur[3], shelfTgt[3], shelfInc[3];
   float shelfState = 0;
-  BiquadFilter* geq;
-  float geqTgt[BANDS * STAGE], geqInc[BANDS * STAGE];
+  float bandG[BANDS];                    // tan(pi fc / sr)
+  float eqParams[2 * BANDS];             // current {k, m1} per section
+  float eqTarget[2 * BANDS];
+  float eqInc[2 * BANDS];                // per sample
+  float eqCoeffs[STAGE * BANDS];         // current {a1, a2, a3, m1}
+  float eqEnd[STAGE * BANDS];            // at the end of the current ramp chunk
+  float eqDc[STAGE * BANDS];             // their per-sample steps over it
+  size_t chunkLeft = 0;
+  float eqState[2 * BANDS];              // {ic1eq, ic2eq}
   float bandGains[BANDS];
   float phis[BANDS];
   float omega2[BANDS * BANDS];  // warped frequency ratios of the band centres (rows) to the bands
@@ -384,12 +399,61 @@ private:
     return r * r;
   }
 
-  void peak(float* c, size_t band, float db) const {
-    FilterStage::setPeak(c, float(M_PI) * getBandFrequency(band) / sr, Q, db);
-    // a peaking filter has unity gain at DC and Nyquist when b0 + b2 = 1 + a2
-    // (b1 = a1); rounded, the lowest bands miss it by ~0.01 dB, so restore
-    // it. 1 - b0 and a2 + (1 - b0) are exact in float for b0 near 1.
-    c[2] = -c[4] + (1.0f - c[0]);
+  /** Section damping k and bandpass gain m1 for a gain of db */
+  static void sectionParams(float* p, float db){
+    float v = exp10f(fabsf(db) / 20.0f);
+    if(db >= 0){
+      p[0] = 1.0f / Q;
+      p[1] = (v - 1.0f) / Q;
+    }else{
+      p[0] = v / Q;
+      p[1] = (1.0f - v) / Q;
+    }
+  }
+  /** SVF coefficients {a1, a2, a3, m1} of band k from p = {k, m1} */
+  void sectionCoefficients(size_t band, const float* p, float* c) const {
+    float g = bandG[band];
+    float a1 = 1.0f / (1.0f + g * (g + p[0]));
+    c[0] = a1;
+    c[1] = g * a1;
+    c[2] = g * g * a1;
+    c[3] = p[1];
+  }
+  /** One SVF section over len samples in place; c moves by dc per sample if dc is set */
+  static void section(float* io, size_t len, float* c, const float* dc, float* state){
+    float a1 = c[0], a2 = c[1], a3 = c[2], m1 = c[3];
+    float ic1 = state[0], ic2 = state[1];
+    if(dc){
+      for(size_t n = 0; n < len; ++n){
+        a1 += dc[0];
+        a2 += dc[1];
+        a3 += dc[2];
+        m1 += dc[3];
+        float x = io[n];
+        float v3 = x - ic2;
+        float v1 = a1 * ic1 + a2 * v3;
+        float v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0f * v1 - ic1;
+        ic2 = 2.0f * v2 - ic2;
+        io[n] = x + m1 * v1;
+      }
+      c[0] = a1;
+      c[1] = a2;
+      c[2] = a3;
+      c[3] = m1;
+    }else{
+      for(size_t n = 0; n < len; ++n){
+        float x = io[n];
+        float v3 = x - ic2;
+        float v1 = a1 * ic1 + a2 * v3;
+        float v2 = ic2 + a2 * ic1 + a3 * v3;
+        ic1 = 2.0f * v1 - ic1;
+        ic2 = 2.0f * v2 - ic2;
+        io[n] = x + m1 * v1;
+      }
+    }
+    state[0] = ic1;
+    state[1] = ic2;
   }
 
   /**
@@ -448,7 +512,9 @@ private:
 
   void init(){
     const float pv = v2(PROTOTYPE_DB);
+    memset(eqState, 0, sizeof(eqState));
     for(size_t i = 0; i < BANDS; ++i){
+      bandG[i] = tanf(float(M_PI) * getBandFrequency(i) / sr);
       phis[i] = phi(2.0f * float(M_PI) * getBandFrequency(i) / sr);
       for(size_t k = 0; k < BANDS; ++k){
         omega2[i * BANDS + k] = warped(getBandFrequency(i), k);
@@ -508,52 +574,59 @@ private:
       r[i] = target[i] - 20.0f * log10f(firstOrderMagnitude(shelfTgt, phis[i]));
     fit(r);
     for(size_t k = 0; k < BANDS; ++k)
-      peak(geqTgt + k * STAGE, k, bandGains[k]);
+      sectionParams(eqTarget + 2 * k, bandGains[k]);
     if(snap || ramp == 0){
-      memcpy(shelfCur, shelfTgt, sizeof(shelfTgt));
-      memcpy(geq->getCoefficients().getData(), geqTgt, sizeof(geqTgt));
-      remaining = 0;
+      endRamp();
     }else{
       float scale = 1.0f / ramp;
-      const float* cur = geq->getCoefficients().getData();
-      for(size_t i = 0; i < BANDS * STAGE; ++i)
-        geqInc[i] = (geqTgt[i] - cur[i]) * scale;
+      for(size_t i = 0; i < 2 * BANDS; ++i)
+        eqInc[i] = (eqTarget[i] - eqParams[i]) * scale;
       for(size_t i = 0; i < 3; ++i)
         shelfInc[i] = (shelfTgt[i] - shelfCur[i]) * scale;
       remaining = ramp;
+      chunkLeft = 0;
     }
   }
 
-  /** The EQ cascade with every coefficient moving by geqInc per sample */
-  void rampGeq(float* io, size_t len){
-    float* coeffs = geq->getCoefficients().getData();
-    float* state = geq->getState().getData();
+  void endRamp(){
+    memcpy(shelfCur, shelfTgt, sizeof(shelfTgt));
+    memcpy(eqParams, eqTarget, sizeof(eqTarget));
+    for(size_t k = 0; k < BANDS; ++k)
+      sectionCoefficients(k, eqParams + 2 * k, eqCoeffs + STAGE * k);
+    remaining = 0;
+    chunkLeft = 0;
+  }
+
+  /**
+   * Start a ramp chunk of len samples, the last if len == remaining: the
+   * parameters advance by len steps (to the target on the last chunk), and
+   * each section's coefficients will move linearly to the exact ones for
+   * them. Chunks start every RAMP_CHUNK samples of the ramp whatever the
+   * block size, so the output does not depend on it.
+   */
+  void startChunk(size_t len){
+    const bool last = len == remaining;
+    const float scale = 1.0f / len;
     for(size_t k = 0; k < BANDS; ++k){
-      float* c = coeffs + k * STAGE;
-      const float* dc = geqInc + k * STAGE;
-      float b0 = c[0], b1 = c[1], b2 = c[2], a1 = c[3], a2 = c[4];
-      float d1 = state[2 * k], d2 = state[2 * k + 1];
-      for(size_t n = 0; n < len; ++n){
-        b0 += dc[0];
-        b1 += dc[1];
-        b2 += dc[2];
-        a1 += dc[3];
-        a2 += dc[4];
-        float x = io[n];
-        float y = b0 * x + d1;
-        d1 = b1 * x + a1 * y + d2;
-        d2 = b2 * x + a2 * y;
-        io[n] = y;
+      float* p = eqParams + 2 * k;
+      if(last){
+        p[0] = eqTarget[2 * k];
+        p[1] = eqTarget[2 * k + 1];
+      }else{
+        p[0] += eqInc[2 * k] * len;
+        p[1] += eqInc[2 * k + 1] * len;
       }
-      c[0] = b0; c[1] = b1; c[2] = b2; c[3] = a1; c[4] = a2;
-      state[2 * k] = d1;
-      state[2 * k + 1] = d2;
+      float* end = eqEnd + STAGE * k;
+      sectionCoefficients(k, p, end);
+      for(size_t i = 0; i < STAGE; ++i)
+        eqDc[STAGE * k + i] = (end[i] - eqCoeffs[STAGE * k + i]) * scale;
     }
+    chunkLeft = len;
   }
 
 public:
-  TwoStageT60Filter(float sr, float delay, const float* bands, float crossover, BiquadFilter* geq)
-    : T60Filter(sr, delay), crossover(crossover), geq(geq) {
+  TwoStageT60Filter(float sr, float delay, const float* bands, float crossover)
+    : T60Filter(sr, delay), crossover(crossover) {
     for(size_t k = 0; k < BANDS; ++k)
       t60s[k] = bands[k];
     init();
@@ -591,9 +664,9 @@ public:
   const float* getShelfCoefficients() const {
     return shelfTgt;
   }
-  /** Target EQ coefficients, BANDS stages of {b0, b1, b2, -a1, -a2} */
+  /** Current EQ section coefficients, BANDS times {a1, a2, a3, m1} */
   const float* getEqCoefficients() const {
-    return geqTgt;
+    return eqCoeffs;
   }
   /** The designed response: the shelf and the band gains, without coefficient rounding */
   float getMagnitude(float hz) const override {
@@ -604,32 +677,37 @@ public:
   }
   void reset() override {
     shelfState = 0;
-    memset(geq->getState().getData(), 0, BANDS * BIQUAD_STATE_VARIABLES_PER_STAGE * sizeof(float));
+    memset(eqState, 0, sizeof(eqState));
   }
   void process(float* input, float* output, size_t len) override {
     size_t n = 0;
-    if(remaining > 0){
-      n = min(len, remaining);
-      firstOrder(input, output, n, shelfCur, shelfInc, shelfState);
-      rampGeq(output, n);
-      remaining -= n;
-      if(remaining == 0){
-        memcpy(shelfCur, shelfTgt, sizeof(shelfTgt));
-        memcpy(geq->getCoefficients().getData(), geqTgt, sizeof(geqTgt));
-      }
+    while(remaining > 0 && n < len){
+      if(chunkLeft == 0)
+        startChunk(min(remaining, RAMP_CHUNK));
+      size_t m = min(len - n, chunkLeft);
+      firstOrder(input + n, output + n, m, shelfCur, shelfInc, shelfState);
+      for(size_t k = 0; k < BANDS; ++k)
+        section(output + n, m, eqCoeffs + STAGE * k, eqDc + STAGE * k, eqState + 2 * k);
+      chunkLeft -= m;
+      remaining -= m;
+      if(chunkLeft == 0)
+        memcpy(eqCoeffs, eqEnd, sizeof(eqEnd));
+      if(remaining == 0)
+        endRamp();
+      n += m;
     }
     if(n < len){
       firstOrder(input + n, output + n, len - n, shelfCur, NULL, shelfState);
-      geq->process(output + n, output + n, len - n);
+      for(size_t k = 0; k < BANDS; ++k)
+        section(output + n, len - n, eqCoeffs + STAGE * k, NULL, eqState + 2 * k);
     }
   }
   static TwoStageT60Filter* create(float sr, float delay, const float* bands,
                                    float crossover = DEFAULT_CROSSOVER){
     ASSERT(sr > 2.0f * getBandFrequency(BANDS - 1), "sample rate too low for the 16 kHz band");
-    return new TwoStageT60Filter(sr, delay, bands, crossover, BiquadFilter::create(sr, BANDS));
+    return new TwoStageT60Filter(sr, delay, bands, crossover);
   }
   static void destroy(TwoStageT60Filter* obj){
-    BiquadFilter::destroy(obj->geq);
     delete obj;
   }
 };
