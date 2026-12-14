@@ -34,6 +34,8 @@
 /*
  * Unit test for BiquadFilter and FilterStage:
  *  - every stage of a cascade gets the FilterStage coefficients;
+ *  - an out-of-place cascade, an in-place cascade and a reference DF2T
+ *    applied stage by stage give the same output;
  *  - setAllPass() is stable and has unit magnitude response.
  * Magnitudes are measured as the RMS ratio of a settled sine with a whole
  * number of periods in the measurement window.
@@ -51,6 +53,26 @@ static void biquadTestSine(FloatArray a, size_t freq, size_t sr){
     a[i] = sinf(2*float(M_PI)*((freq*i)%sr)/sr);
 }
 
+static float biquadTestMaxError(FloatArray a, FloatArray b){
+  float e = 0;
+  for(size_t i=0; i<a.getSize(); ++i)
+    e = max(e, fabsf(a[i]-b[i]));
+  return e;
+}
+
+/* Direct Form 2 Transposed, one stage, with the CMSIS sign convention
+ * y = b0 x + d1; d1 = b1 x + a1 y + d2; d2 = b2 x + a2 y */
+static void biquadTestReference(FloatArray co, FloatArray x, FloatArray y){
+  float d1 = 0, d2 = 0;
+  for(size_t n=0; n<x.getSize(); ++n){
+    float in = x[n];
+    float out = co[0]*in + d1;
+    d1 = co[1]*in + co[3]*out + d2;
+    d2 = co[2]*in + co[4]*out;
+    y[n] = out;
+  }
+}
+
 class BiquadFilterTestPatch : public TestPatch {
 public:
   BiquadFilterTestPatch(){
@@ -61,6 +83,7 @@ public:
     const size_t len = skip+window;
     FloatArray x = FloatArray::create(len);
     FloatArray y = FloatArray::create(len);
+    FloatArray yref = FloatArray::create(len);
     FloatArray coefficients = FloatArray::create(BIQUAD_COEFFICIENTS_PER_STAGE);
     FloatArray states = FloatArray::create(BIQUAD_STATE_VARIABLES_PER_STAGE);
     FilterStage stage(coefficients, states);
@@ -75,6 +98,47 @@ public:
         for(size_t n=0; n<BIQUAD_COEFFICIENTS_PER_STAGE; n++)
           CHECK_EQUAL(filter->getFilterStage(k).getCoefficients()[n], stage.getCoefficients()[n]);
       BiquadFilter::destroy(filter);
+    }
+    for(size_t stages=1; stages<=3; ++stages){
+      TEST("in-place, out-of-place and reference cascades agree");
+      FloatArray x1 = FloatArray::create(len);
+      x.noise();
+      stage.setLowPass(1200, 2, sr);
+      x1.copyFrom(x);
+      for(size_t k=0; k<stages; ++k){
+        biquadTestReference(coefficients, x1, yref);
+        x1.copyFrom(yref);
+      }
+      BiquadFilter* filter = BiquadFilter::create(sr, stages);
+      filter->setLowPass(1200, 2);
+      filter->process(x, y);
+      CHECK(biquadTestMaxError(y, yref) < 1e-4f);
+      BiquadFilter::destroy(filter);
+      filter = BiquadFilter::create(sr, stages);
+      filter->setLowPass(1200, 2);
+      x1.copyFrom(x);
+      filter->process(x1);
+      CHECK(biquadTestMaxError(x1, y) < 1e-6f);
+      BiquadFilter::destroy(filter);
+      FloatArray::destroy(x1);
+    }
+    {
+      TEST("cascade attenuation adds per stage");
+      const float q = FilterStage::BUTTERWORTH_Q;
+      biquadTestSine(x, 4000, sr);
+      BiquadFilter* one = BiquadFilter::create(sr, 1);
+      one->setLowPass(1000, q);
+      one->process(x, y);
+      float db1 = 20*log10f(biquadTestRms(tail(y))/biquadTestRms(tail(x)));
+      BiquadFilter* two = BiquadFilter::create(sr, 2);
+      two->setLowPass(1000, q);
+      two->process(x, y);
+      float db2 = 20*log10f(biquadTestRms(tail(y))/biquadTestRms(tail(x)));
+      debugMessage("lowpass 1k at 4k dB: 1 stage, 2 stages", db1, db2);
+      CHECK(db1 < -20);
+      CHECK_CLOSE(db2, 2*db1, 0.01f);
+      BiquadFilter::destroy(one);
+      BiquadFilter::destroy(two);
     }
     {
       TEST("allpass has unit magnitude");
@@ -101,24 +165,7 @@ public:
     }
     FloatArray::destroy(x);
     FloatArray::destroy(y);
-    FloatArray::destroy(y1);
-    FloatArray::destroy(coefficients);
-    FloatArray::destroy(states);
-    debugMessage("All tests passed");
-  }
-  ~BiquadFilterTestPatch(){
-    BiquadFilter::destroy(filter);
-  }
-  void processAudio(AudioBuffer &buffer){
-    float cutoff=getParameterValue(PARAMETER_A)*12000+200;
-    float resonance=10*getParameterValue(PARAMETER_B);
-    FloatArray fa=buffer.getSamples(0);
-    // fa.noise();
-    filter->setLowPass(cutoff, resonance);
-    filter->process(fa, fa, fa.getSize());
-    buffer.getSamples(1).copyFrom(fa);
-    }
-    {
+    FloatArray::destroy(yref);
     FloatArray::destroy(coefficients);
     FloatArray::destroy(states);
   }
