@@ -235,6 +235,8 @@ void genlib_data_release(t_genlib_data *b) {
 		genlib_sysmem_freeptr(self->info.data);
 		self->info.data = 0;
 	}
+	// each reference gets its own record from genlib_obtain_data_from_reference: nothing else holds it
+	free(self);
 }
 
 long genlib_data_getcursor(t_genlib_data *b) {
