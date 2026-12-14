@@ -1,6 +1,7 @@
 #ifndef __SmoothValue_h__
 #define __SmoothValue_h__
 
+#include "message.h"
 #include "SimpleValue.h"
 
 /**
