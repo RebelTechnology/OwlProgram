@@ -1,0 +1,127 @@
+/*
+ * Host micro-benchmark: FDN<N> at N = 4, 8, 16 with each attenuation design
+ * (two-stage, shelf, one-pole), mono and stereo out, block size 32, and the
+ * lossless and TVMatrix variants of the two-stage. Prints ns and timestamp
+ * counter cycles (x86 only; the TSC runs at the nominal clock, not the
+ * boosted one) per output sample, and the cost of one setT60(). Relative
+ * figures for one machine only: device CPU comes from HIL.
+ *
+ * Build and run from the OwlProgram directory, with native.mk's Release flags:
+ *
+ *   g++ -std=gnu++17 -Os -ffast-math -include stddef.h -ILibSource -ISource \
+ *     Tools/bench/FDNBench.cpp -o /tmp/FDNBench && /tmp/FDNBench
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <chrono>
+#if defined(__x86_64__) || defined(__i386__)
+#include <x86intrin.h>
+#define HAVE_TSC 1
+#endif
+#include "FDN.h"
+
+extern "C" void assert_failed(const char* msg, const char* location, int line){
+  printf("assert failed: %s %s %d\n", msg, location, line);
+  exit(1);
+}
+
+static const float SR = 48000;
+static const size_t BLOCK = 32;
+static const long SAMPLES = 48000L * 20;
+static volatile float sink;
+
+struct Cost {
+  double ns, cycles;
+};
+
+template<class F>
+static Cost best(long count, F f){
+  Cost c = {1e30, 1e30};
+  for(int rep = 0; rep < 5; ++rep){
+    auto start = std::chrono::steady_clock::now();
+#ifdef HAVE_TSC
+    unsigned long long t0 = __rdtsc();
+#endif
+    f();
+#ifdef HAVE_TSC
+    double cy = (double)(__rdtsc() - t0) / count;
+#else
+    double cy = 0;
+#endif
+    std::chrono::duration<double, std::nano> dt = std::chrono::steady_clock::now() - start;
+    if(dt.count() / count < c.ns){
+      c.ns = dt.count() / count;
+      c.cycles = cy;
+    }
+  }
+  return c;
+}
+
+static const float T60[T60Filter::BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+static const float T60B[T60Filter::BANDS] = {2.0f, 1.9f, 1.8f, 1.7f, 1.5f, 1.2f, 1.0f, 0.8f, 0.6f, 0.4f};
+
+static void print(const char* name, int n, Cost c){
+  printf("%-28s %3d %10.2f %10.1f\n", name, n, c.ns, c.cycles);
+}
+
+// mode: 0 mono, 1 stereo, 2 lossless, 3 TVMatrix
+template<size_t N, class A>
+static Cost run(int mode){
+  FDN<N, A>* f = FDN<N, A>::create(SR, T60);
+  if(mode == 2)
+    f->setLossless(true);
+  if(mode == 3){
+    f->setTimeVarying(true);
+    f->getTVMatrix().setRate(1.0f);
+    f->getTVMatrix().setDepth(0.5f);
+  }
+  static float in[BLOCK], left[BLOCK], right[BLOCK];
+  for(size_t i = 0; i < BLOCK; ++i)
+    in[i] = (float)((i * 7919) % 113) / 113.0f - 0.5f;
+  Cost c = best(SAMPLES, [&]{
+    for(long i = 0; i < SAMPLES; i += BLOCK){
+      if(mode == 1)
+        f->process(in, left, right, BLOCK);
+      else
+        f->process(in, left, BLOCK);
+      sink = left[0];
+    }
+  });
+  FDN<N, A>::destroy(f);
+  return c;
+}
+
+template<size_t N, class A>
+static Cost design(){
+  FDN<N, A>* f = FDN<N, A>::create(SR, T60);
+  const long designs = 200;
+  Cost c = best(designs, [&]{
+    for(long i = 0; i < designs; ++i)
+      f->setT60(i & 1 ? T60 : T60B);
+  });
+  FDN<N, A>::destroy(f);
+  return c;
+}
+
+template<size_t N>
+static void rows(){
+  print("two-stage, mono", N, run<N, TwoStageT60Filter>(0));
+  print("two-stage, stereo", N, run<N, TwoStageT60Filter>(1));
+  print("two-stage, TVMatrix", N, run<N, TwoStageT60Filter>(3));
+  print("lossless", N, run<N, TwoStageT60Filter>(2));
+  print("shelf, mono", N, run<N, ShelfT60Filter>(0));
+  print("one-pole, mono", N, run<N, OnePoleT60Filter>(0));
+}
+
+int main(){
+  printf("%-28s %3s %10s %10s\n", "FDN (block 32)", "N", "ns/sample", "TSC cyc");
+  rows<4>();
+  rows<8>();
+  rows<16>();
+  printf("%-28s %3s %10s %10s\n", "setT60", "N", "ns/design", "TSC cyc");
+  print("two-stage", 4, design<4, TwoStageT60Filter>());
+  print("two-stage", 8, design<8, TwoStageT60Filter>());
+  print("two-stage", 16, design<16, TwoStageT60Filter>());
+  print("shelf", 16, design<16, ShelfT60Filter>());
+  return 0;
+}
