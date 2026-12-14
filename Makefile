@@ -219,6 +219,7 @@ grind: $(DEPS) ## run valgrind on patch natively
 	@$(MAKE) -s -f native.mk grind
 
 tests: ## run all unit tests
+	@$(MAKE) -s -f native.mk header-tests
 	@for nm in $(TESTS) ; do \
 		$(MAKE) -s TEST=$$nm test || exit;\
 	done
