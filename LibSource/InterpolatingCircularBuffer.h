@@ -161,7 +161,7 @@ float InterpolatingCircularFloatBuffer<COSINE_INTERPOLATION>::readAt(float index
 template<>
 float InterpolatingCircularFloatBuffer<CUBIC_3P_INTERPOLATION>::readAt(float index){
   size_t idx = (size_t)index;
-  float y0 = CircularFloatBuffer::readAt(idx-1);
+  float y0 = CircularFloatBuffer::readAt(idx+size-1);
   float y1 = CircularFloatBuffer::readAt(idx);
   float y2 = CircularFloatBuffer::readAt(idx+1);
   return Interpolator::cubic(y0, y1, y2, index - idx);
@@ -170,7 +170,7 @@ float InterpolatingCircularFloatBuffer<CUBIC_3P_INTERPOLATION>::readAt(float ind
 template<>
 float InterpolatingCircularFloatBuffer<CUBIC_4P_INTERPOLATION>::readAt(float index){
   size_t idx = (size_t)index;
-  float y0 = CircularFloatBuffer::readAt(idx-1);
+  float y0 = CircularFloatBuffer::readAt(idx+size-1);
   float y1 = CircularFloatBuffer::readAt(idx);
   float y2 = CircularFloatBuffer::readAt(idx+1);
   float y3 = CircularFloatBuffer::readAt(idx+2);
@@ -180,7 +180,7 @@ float InterpolatingCircularFloatBuffer<CUBIC_4P_INTERPOLATION>::readAt(float ind
 template<>
 float InterpolatingCircularFloatBuffer<CUBIC_4P_SMOOTH_INTERPOLATION>::readAt(float index){
   size_t idx = (size_t)index;
-  float y0 = CircularFloatBuffer::readAt(idx-1);
+  float y0 = CircularFloatBuffer::readAt(idx+size-1);
   float y1 = CircularFloatBuffer::readAt(idx);
   float y2 = CircularFloatBuffer::readAt(idx+1);
   float y3 = CircularFloatBuffer::readAt(idx+2);
@@ -190,7 +190,7 @@ float InterpolatingCircularFloatBuffer<CUBIC_4P_SMOOTH_INTERPOLATION>::readAt(fl
 template<>
 float InterpolatingCircularFloatBuffer<HERMITE_INTERPOLATION>::readAt(float index){
   size_t idx = (size_t)index;
-  float y0 = CircularFloatBuffer::readAt(idx-1);
+  float y0 = CircularFloatBuffer::readAt(idx+size-1);
   float y1 = CircularFloatBuffer::readAt(idx);
   float y2 = CircularFloatBuffer::readAt(idx+1);
   float y3 = CircularFloatBuffer::readAt(idx+2);
