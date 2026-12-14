@@ -42,7 +42,9 @@ char* msg_ftoa(float val, int base){
 }
 
 void debugMessage(const char* msg){
-  strlcpy(buffer, msg, 64);
+  // strlcpy is not in glibc before 2.38
+  strncpy(buffer, msg, sizeof(buffer)-1);
+  buffer[sizeof(buffer)-1] = '\0';
   getProgramVector()->message = buffer;
 }
 
