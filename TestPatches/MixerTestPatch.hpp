@@ -5,9 +5,10 @@
 /*
  * Unit test for Mixer<N> and TVMatrix<N> (Mixer.h): every type at every N is
  * orthogonal and keeps the energy of a frame to float precision, has its
- * documented structure, and maps blocks as it maps frames; TVMatrix is
- * orthogonal at every sample, equals its base at depth 0, and rotates at the
- * rates and depth it is set to.
+ * documented structure, and maps blocks as it maps frames; a dense matrix
+ * maps as loaded (the identity until one is) and, as a TVMatrix base, stays
+ * orthogonal; TVMatrix is orthogonal at every sample, equals its base at
+ * depth 0, and rotates at the rates and depth it is set to.
  */
 class MixerTestPatch : public TestPatch {
 public:
@@ -109,6 +110,9 @@ public:
         }
         break;
       }
+      case MIXER_DENSE:
+        // not in TYPES: testDense()
+        break;
       }
       // static transforms match the instance
       if(type == MIXER_HADAMARD || type == MIXER_HOUSEHOLDER){
@@ -221,7 +225,107 @@ public:
     }
   }
 
+  // a random orthogonal matrix, row-major: Givens rotations of every pair, in double
+  template<size_t N>
+  static void randomOrthogonal(float* m, uint32_t seed){
+    double q[N * N];
+    for(size_t i = 0; i < N * N; ++i)
+      q[i] = i % (N + 1) == 0 ? 1 : 0;
+    RandomSource rng(seed);
+    for(int sweep = 0; sweep < 3; ++sweep)
+      for(size_t a = 0; a < N; ++a)
+        for(size_t b = a + 1; b < N; ++b){
+          const double t = M_PI * rng.nextBipolar(), c = cos(t), s = sin(t);
+          for(size_t j = 0; j < N; ++j){
+            const double u = q[a * N + j], v = q[b * N + j];
+            q[a * N + j] = c * u - s * v;
+            q[b * N + j] = s * u + c * v;
+          }
+        }
+    for(size_t i = 0; i < N * N; ++i)
+      m[i] = (float)q[i];
+  }
+
+  // a dense matrix maps as loaded, is orthogonal when it is, blocks as frames;
+  // loaded with the circulant's matrix it is the circulant to the bit
+  template<size_t N>
+  void testDense(){
+    float a[N * N], m[N * N];
+    randomOrthogonal<N>(a, 7 + N);
+    Mixer<N> mixer(MIXER_DENSE);
+    CHECK(mixer.getDenseMatrix() == NULL);
+    matrixOf<N>([&](const float* x, float* y){ mixer.process(x, y); }, m);
+    bool identity = true;
+    for(size_t i = 0; i < N * N; ++i)
+      identity = identity && m[i] == (i % (N + 1) == 0 ? 1.0f : 0.0f);
+    CHECK(identity);
+    testBlock<N>(mixer);
+    mixer.setType(MIXER_HADAMARD);
+    mixer.setDenseMatrix(a);
+    CHECK(mixer.getType() == MIXER_DENSE);
+    CHECK(mixer.getDenseMatrix() == a);
+    matrixOf<N>([&](const float* x, float* y){ mixer.process(x, y); }, m);
+    bool same = true;
+    for(size_t i = 0; i < N * N; ++i)
+      same = same && m[i] == a[i];
+    CHECK(same);
+    CHECK(orthogonalityError<N>(m) < 1e-6);
+    CHECK(energyError<N>([&](const float* x, float* y){ mixer.process(x, y); }, 23 + N) < 1e-6);
+    testBlock<N>(mixer);
+    if(N >= 4){
+      Mixer<N> circ(MIXER_CIRCULANT);
+      float c[N * N];
+      for(size_t i = 0; i < N; ++i)
+        for(size_t j = 0; j < N; ++j)
+          c[i * N + j] = circ.getCirculantRow()[(j + N - i) % N];
+      mixer.setDenseMatrix(c);
+      RandomSource rng(31);
+      bool equal = true;
+      for(int t = 0; t < 100; ++t){
+        float x[N], y[N], z[N];
+        for(size_t i = 0; i < N; ++i)
+          x[i] = rng.nextBipolar();
+        mixer.process(x, y);
+        circ.process(x, z);
+        for(size_t i = 0; i < N; ++i)
+          equal = equal && y[i] == z[i];
+      }
+      CHECK(equal);
+    }
+    // the base of a TVMatrix: orthogonal at every sample, the base at depth 0
+    if constexpr(N >= 2){
+      TVMatrix<N> tv(SR, MIXER_HADAMARD);
+      tv.getBase().setDenseMatrix(a);
+      CHECK(tv.getType() == MIXER_DENSE);
+      float err0 = 0;
+      for(int n = 0; n < 100; ++n){
+        matrixOf<N>([&](const float* x, float* y){ tv.apply(x, y); }, m);
+        for(size_t i = 0; i < N * N; ++i)
+          err0 = max(err0, fabsf(m[i] - a[i]));
+        tv.skip(1);
+      }
+      CHECK(err0 < 1e-6f);
+      tv.setRate(4);
+      tv.setDepth(M_PI);
+      double err = 0;
+      for(int n = 0; n < 4000; ++n){
+        matrixOf<N>([&](const float* x, float* y){ tv.apply(x, y); }, m);
+        err = std::max(err, orthogonalityError<N>(m));
+        tv.skip(1);
+      }
+      CHECK(err < 1e-5);
+    }
+  }
+
   MixerTestPatch(){
+    {
+      TEST("Mixer dense matrix");
+      testDense<1>();
+      testDense<2>();
+      testDense<4>();
+      testDense<8>();
+      testDense<16>();
+    }
     {
       TEST("Mixer N=1 orthogonal, structure, block");
       testMixer<1>();

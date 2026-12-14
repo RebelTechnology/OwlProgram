@@ -17,6 +17,12 @@
  *   lossless     an impulse's energy in the lines holds within 1e-4 dB over
  *                2 s (Hadamard, Householder, TVMatrix), 3e-3 dB with delays
  *                of 5-35 samples, shorter than a chunk
+ *   dense        a random orthogonal dense matrix keeps an impulse's energy
+ *                within 1e-4 dB over 2 s; loaded with a circulant's matrix
+ *                (also after a type change and back), the output is that of
+ *                the static circulant with its phases set by
+ *                setCirculantPhases(), to the bit, and that is within
+ *                -100 dB of the TVMatrix base at depth 0 with those phases
  *   decay        with one T60 everywhere, the stored energy falls by
  *                60 dB per T60 within 1%
  *   filters      line i's filter is designed for m_i samples: its gain at
@@ -34,7 +40,7 @@
  *   coupling     setCoupling() gives an orthogonal Phi (the rotation at
  *                G = 2), the identity at 0
  *   lossless     coupled groups keep an impulse's energy within 1e-4 dB
- *                over 2 s (Hadamard blocks, TVMatrix blocks)
+ *                over 2 s (Hadamard, TVMatrix and dense blocks)
  *   groups       each line's filter gives its group's T60s within 0.2%;
  *                each uncoupled group decays at its T60 within 1% and
  *                leaves the other silent; group gains scale b and c
@@ -531,12 +537,121 @@ public:
   }
 
   // coupled groups in lossless mode keep the energy, as FDN<N> does
+  // a random orthogonal matrix, row-major: Givens rotations of every pair, in double
+  template<size_t M>
+  static void randomOrthogonal(float* m, uint32_t seed){
+    double q[M * M];
+    for(size_t i = 0; i < M * M; ++i)
+      q[i] = i % (M + 1) == 0 ? 1 : 0;
+    Rng rng(seed);
+    for(int sweep = 0; sweep < 3; ++sweep)
+      for(size_t a = 0; a < M; ++a)
+        for(size_t b = a + 1; b < M; ++b){
+          const double t = rng.uniform(-M_PI, M_PI), c = cos(t), s = sin(t);
+          for(size_t j = 0; j < M; ++j){
+            const double u = q[a * M + j], v = q[b * M + j];
+            q[a * M + j] = c * u - s * v;
+            q[b * M + j] = s * u + c * v;
+          }
+        }
+    for(size_t i = 0; i < M * M; ++i)
+      m[i] = (float)q[i];
+  }
+
+  // the circulant of Mixer<N> with these phases, as a row-major matrix
+  template<size_t N>
+  static void circulantMatrix(const float* phases, float* m){
+    Mixer<N> c(MIXER_CIRCULANT);
+    c.setCirculantPhases(phases);
+    for(size_t i = 0; i < N; ++i)
+      for(size_t j = 0; j < N; ++j)
+        m[i * N + j] = c.getCirculantRow()[(j + N - i) % N];
+  }
+
+  // a dense matrix: lossless when orthogonal, copied, kept across type
+  // changes, and the circulant to the bit when it holds the circulant's
+  // matrix; the circulant phases set on the static Mixer render as they did
+  // through the TVMatrix base at depth 0
+  template<size_t N>
+  void testDense(){
+    float a[N * N];
+    randomOrthogonal<N>(a, 11 + N);
+    {
+      FDN<N>* f = FDN<N>::create(SR);
+      CHECK(f->getDenseMatrix() == NULL);
+      f->setLossless(true);
+      f->setMatrix(a);
+      CHECK(f->getMatrix() == MIXER_DENSE);
+      const float first = a[0];
+      a[0] = 0;
+      CHECK(f->getDenseMatrix()[0] == first);
+      a[0] = first;
+      impulse(f, 3200);
+      double e0 = stored(f);
+      impulse(f, (size_t)(2 * SR) - 3200, NULL, false);
+      double drift = fabs(10 * log10(stored(f) / e0));
+      debugMessage("dense lossless N, drift dB", (float)N, (float)drift);
+      CHECK(e0 > 0.1);
+      CHECK(drift < 1e-4);
+      FDN<N>::destroy(f);
+    }
+    const size_t LEN = 9600;
+    float phases[N / 2 - 1];
+    Rng rng(N);
+    for(size_t k = 0; k + 1 < N / 2; ++k)
+      phases[k] = rng.uniform(-3.1f, 3.1f);
+    float c[N * N];
+    circulantMatrix<N>(phases, c);
+    float* y[4];
+    for(int k = 0; k < 4; ++k){
+      y[k] = new float[LEN];
+      FDN<N>* f = FDN<N>::create(SR);
+      f->setT60(1.5f);
+      if(k == 0){
+        f->setCirculantPhases(phases);
+        f->setMatrix(MIXER_CIRCULANT);
+      }else if(k == 1){
+        f->setMatrix(c);
+      }else if(k == 2){
+        // a type change and back keeps the dense matrix
+        f->setMatrix(c);
+        f->setMatrix(MIXER_HADAMARD);
+        f->setMatrix(MIXER_DENSE);
+      }else{
+        TVMatrix<N>& tv = f->getTVMatrix();
+        tv.setType(MIXER_CIRCULANT);
+        tv.getBase().setCirculantPhases(phases);
+        f->setTimeVarying(true);
+      }
+      impulse(f, LEN, y[k]);
+      FDN<N>::destroy(f);
+    }
+    bool same = true;
+    double e = 0, d = 0;
+    for(size_t n = 0; n < LEN; ++n){
+      same = same && y[1][n] == y[0][n] && y[2][n] == y[0][n];
+      e += (double)y[0][n] * y[0][n];
+      d += ((double)y[3][n] - y[0][n]) * ((double)y[3][n] - y[0][n]);
+    }
+    debugMessage("circulant static vs TVMatrix base N, dB", (float)N, (float)(10 * log10(d / e)));
+    CHECK(same);
+    CHECK(e > 0);
+    CHECK(10 * log10(d / e) < -100);
+    for(int k = 0; k < 4; ++k)
+      delete[] y[k];
+  }
+
   template<size_t N, size_t G>
   void testGroupedLossless(){
-    for(int mode = 0; mode < 2; ++mode){
+    for(int mode = 0; mode < 3; ++mode){
       GroupedFDN<N, G>* f = GroupedFDN<N, G>::create(SR);
       f->setLossless(true);
       f->setCoupling(0.3f);
+      if(mode == 2){
+        float a[(N / G) * (N / G)];
+        randomOrthogonal<N / G>(a, 5);
+        f->setMatrix(a);
+      }
       if(mode == 1){
         f->setTimeVarying(true);
         for(size_t g = 0; g < G; ++g){
@@ -690,6 +805,12 @@ public:
       testLossless<4>();
       testLossless<8>();
       testLossless<16>();
+    }
+    {
+      TEST("dense matrix and circulant phases");
+      testDense<4>();
+      testDense<8>();
+      testDense<16>();
     }
     {
       TEST("broadband decay rate");
