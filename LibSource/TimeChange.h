@@ -53,7 +53,15 @@ enum CrossfadeLaw {
  * picks the division; a tempo change keeps it, moving the delay to the
  * division of the new period. Without a tempo, QUANT behaves as XFADE.
  *
- * Every target is clamped to [min_delay, line.getMaxDelay(len)] of the read.
+ * A head read before the block it serves is written, such as a feedback
+ * head that must be read to make the block it writes, sets a read offset of
+ * the block length (setReadOffset()): every delay stays in the caller's
+ * terms, the delay from the sample written to the sample read, and the heads
+ * read at the delay less the offset. So QUANT snaps the requested delay
+ * itself and the head lands on the division exactly.
+ *
+ * Every target is clamped to [min_delay, line.getMaxDelay(len)] of the read,
+ * that is [offset + min_delay, offset + line.getMaxDelay(len)] of the delay.
  * A new TimeChange reads at delay 0: reset() it to the starting delay first.
  *
  * Memory: create() allocates the second head's buffer of blocksize floats;
@@ -95,6 +103,7 @@ private:
   bool fading;
   /** Samples of the current fade already output */
   size_t fadePosition;
+  int32_t readOffset;
 
   TapTempo* tempo;
   const float* divisions;
@@ -107,12 +116,22 @@ private:
     return a.samples == b.samples && a.fraction == b.fraction;
   }
 
-  static DelayTime clampDelay(DelayTime d, float maxDelay){
-    if(d.samples < 2 && d.toFloat() < DelayLine<im>::min_delay)
-      return DelayTime(DelayLine<im>::min_delay);
-    if(d.toFloat() > maxDelay)
-      return DelayTime(maxDelay);
+  /** The delay a head reads at for a delay d */
+  DelayTime ahead(DelayTime d) const {
+    d.samples -= readOffset; // d.fraction stays normalised
     return d;
+  }
+
+  DelayTime clampDelay(const DelayTime& d, float maxDelay) const {
+    DelayTime r = ahead(d);
+    if(r.samples < 2 && r.toFloat() < DelayLine<im>::min_delay)
+      r = DelayTime(DelayLine<im>::min_delay);
+    else if(r.toFloat() > maxDelay)
+      r = DelayTime(maxDelay);
+    else
+      return d;
+    r.samples += readOffset;
+    return r;
   }
 
   /** Index of the division nearest (in log ratio) to delay/period */
@@ -158,7 +177,7 @@ private:
    */
   void fade(const DelayLine<im>& line, float* out, size_t offset, size_t n, size_t len){
     // a read of n samples at delay d + (len - offset - n) gives samples [offset, offset+n)
-    int32_t shift = (int32_t)(len - offset - n);
+    int32_t shift = (int32_t)(len - offset - n) - readOffset;
     line.read(out, n, DelayTime(current.samples + shift, current.fraction), headCurrent);
     line.read(scratch, n, DelayTime(next.samples + shift, next.fraction), headNext);
     const float inc = 1.0f/fadeLength;
@@ -223,7 +242,7 @@ private:
       if(!fading){
         if(mode == TIMECHANGE_GLIDE || same(target, current)){
           // the rest of the block, [offset, len), at the settled delay
-          line.read(out + offset, len - offset, current, headCurrent);
+          line.read(out + offset, len - offset, ahead(current), headCurrent);
           return;
         }
         startFade();
@@ -241,7 +260,7 @@ private:
     float limit = glideRate*len;
     float step = distance > limit ? limit : distance < -limit ? -limit : distance;
     DelayTime end = step == distance ? target : DelayTime(current.samples, current.fraction + step);
-    line.read(out, len, current, end, headCurrent);
+    line.read(out, len, ahead(current), ahead(end), headCurrent);
     current = end;
   }
 
@@ -249,7 +268,7 @@ public:
   TimeChange(float* scratch, size_t blocksize, TimeChangeMode mode, size_t fadeLength):
     mode(mode), nextMode(mode), law(XFADE_EQUAL_POWER), scratch(scratch), blocksize(blocksize),
     fadeLength(max(fadeLength, (size_t)1)), glideRate(default_glide_rate),
-    fading(false), fadePosition(0), tempo(NULL), divisions(default_divisions),
+    fading(false), fadePosition(0), readOffset(0), tempo(NULL), divisions(default_divisions),
     divisionsCount(default_divisions_count), hysteresis(default_hysteresis),
     division(-1) {}
 
@@ -311,6 +330,20 @@ public:
     hysteresis = value;
   }
 
+  int32_t getReadOffset() const {
+    return readOffset;
+  }
+
+  /**
+   * How many samples before the block's write the heads are read: the block
+   * length for a head read before line.write(), 0 (the default) for a read
+   * after it. A change moves the heads at once by the change: set it before
+   * reset(), or keep it constant.
+   */
+  void setReadOffset(int32_t samples){
+    readOffset = samples;
+  }
+
   /** The requested delay, reached as the mode allows */
   void setDelay(DelayTime delay){
     requested = delay;
@@ -346,7 +379,11 @@ public:
     headNext.reset();
   }
 
-  /** out[i] = the i-th of the last len samples written to line, at the moving delay */
+  /**
+   * out[i] = the i-th of the last len samples written to line, at the moving
+   * delay; with a read offset of len, the i-th of the next len samples to be
+   * written
+   */
   void read(const DelayLine<im>& line, float* out, size_t len){
     updateTarget();
     target = clampDelay(target, line.getMaxDelay(len));
@@ -356,7 +393,7 @@ public:
       readCrossfade(line, out, len);
   }
 
-  /** line.write(in, len), then read(line, out, len); in and out may be the same */
+  /** line.write(in, len), then read(line, out, len), for a read offset of 0; in and out may be the same */
   void process(DelayLine<im>& line, const float* in, float* out, size_t len){
     line.write(in, len);
     read(line, out, len);
