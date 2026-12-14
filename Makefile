@@ -240,6 +240,7 @@ patchcontrolstest: ## test patches with their own controls (host-side, no hardwa
 
 check: tests header-check patchcontrolstest ## run test patches, unit tests and the header check
 	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/CppTest PATCHNAME=CppTest clean patch webtest run
+	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) USE_PATCH_CONTROLS=1 PATCHSOURCE=TestPatches/CppTest PATCHNAME=CppTest clean patch webtest run
 	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/DaisySPTest PATCHNAME=DaisySPTest clean patch webtest run
 	@unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/GenTest GEN=MIDItestMinMax clean patch webtest run
 	@cp FaustSource/*.h TestPatches/FaustTest && unset PATCHNAME PATCHCLASS PATCHFILE && $(MAKE) PATCHSOURCE=TestPatches/FaustTest PATCHNAME=Faust clean patch webtest run

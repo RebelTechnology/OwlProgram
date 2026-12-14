@@ -77,6 +77,11 @@ PATCH_C_SRC  += $(wildcard $(PATCHSOURCE)/*.c)
 PATCH_CPP_SRC = $(SOURCE)/PatchProgram.cpp
 PATCH_CPP_SRC += $(wildcard $(BUILDSOURCE)/*.cpp)
 PATCH_CPP_SRC += $(wildcard $(PATCHSOURCE)/*.cpp)
+ifdef USE_PATCH_CONTROLS
+# As in compile.mk: the patch carries its own Patch, PatchProcessor and PatchParameter objects.
+CPPFLAGS += -DUSE_PATCH_CONTROLS
+PATCH_CPP_SRC += $(SOURCE)/Patch.cpp $(SOURCE)/PatchProcessor.cpp $(LIBSOURCE)/PatchParameter.cpp
+endif
 
 PATCH_OBJS = $(addprefix $(WEBDIR)/, $(notdir $(PATCH_CPP_SRC:.cpp=.o)))
 PATCH_OBJS += $(addprefix $(WEBDIR)/, $(notdir $(PATCH_C_SRC:.c=.o)))

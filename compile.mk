@@ -193,6 +193,13 @@ PATCH_CPP_SRC += $(wildcard $(PATCHSOURCE)/*.cpp)
 PATCH_CPP_SRC += PatchProgram.cpp
 PATCH_C_SRC   += $(wildcard $(BUILDSOURCE)/*.c)
 PATCH_CPP_SRC += $(wildcard $(BUILDSOURCE)/*.cpp)
+ifdef USE_PATCH_CONTROLS
+# Patch, PatchProcessor and PatchParameter change with this flag, and the libraries are built without
+# it: the patch carries its own objects, which the linker takes before the libraries' (a patch with
+# boxes that have their own controls, see LibSource/PatchControls.h).
+CPPFLAGS    += -DUSE_PATCH_CONTROLS
+PATCH_CPP_SRC += $(SOURCE)/Patch.cpp $(SOURCE)/PatchProcessor.cpp $(LIBSOURCE)/PatchParameter.cpp
+endif
 ifdef MAXIMILIAN
 PATCH_CPP_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(PATCH_CPP_SRC))
 endif
