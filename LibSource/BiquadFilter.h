@@ -92,8 +92,8 @@ public:
     coefficients[0] = (1 - K / q + K * K) * norm;
     coefficients[1] = 2 * (K * K - 1) * norm;
     coefficients[2] = 1;
-    coefficients[3] = coefficients[1];
-    coefficients[4] = coefficients[0];
+    coefficients[3] = -coefficients[1];
+    coefficients[4] = -coefficients[0];
   }
 
   static void setNotch(float* coefficients, float omega, float q){
