@@ -577,9 +577,9 @@ private:
  * line is created first, so it lands in fast memory.
  *
  * Defaults: drive 1, bias 0, TANH_ADAA, head bump +3 dB at 100 Hz, loss
- * at 10 kHz, low cut at 20 Hz, no wow or flutter. Cost on the host, with wow and flutter:
- * 63 ns a sample (TANH_ADAA 31, TapeEQ 5, the transport and the Hermite
- * read the rest). Memory: the line, 2 excursion + 8 samples rounded up to a
+ * at 10 kHz, low cut at 20 Hz, no wow or flutter. Cost on the host, with
+ * wow and flutter: about 65 ns a sample (TANH_ADAA 31, TapeEQ 5, the
+ * transport and the Hermite read the rest). Memory: the line, 2 excursion + 8 samples rounded up to a
  * power of two (4 KB at 48 kHz and 10 ms); a TapeTransport with heads adds
  * maxDelay / 32 floats of history.
  */
