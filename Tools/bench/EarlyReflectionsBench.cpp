@@ -1,0 +1,117 @@
+/*
+ * Host micro-benchmark: EarlyReflections (EarlyReflections.h) at block size
+ * 32, mono and stereo: scattered tables of 16 to 256 taps over 80 ms, a
+ * shoebox room to order 3 (62 images per output, fewer taps where two share a sample), and the same room during
+ * a size crossfade (both tables rendered). Prints taps per output, ns and
+ * timestamp counter cycles (x86 only; the TSC runs at the nominal clock, not
+ * the boosted one) per sample, cycles per tap, and the cost of one setter
+ * (scatter() or setRoom()). Relative figures for one machine only: device
+ * CPU comes from HIL.
+ *
+ * Build and run from the OwlProgram directory, with native.mk's Release flags:
+ *
+ *   g++ -std=gnu++17 -Os -ffast-math -include stddef.h -ILibSource -ISource \
+ *     Tools/bench/EarlyReflectionsBench.cpp -o /tmp/EarlyReflectionsBench && /tmp/EarlyReflectionsBench
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <chrono>
+#if defined(__x86_64__) || defined(__i386__)
+#include <x86intrin.h>
+#define HAVE_TSC 1
+#endif
+#include "EarlyReflections.h"
+
+extern "C" void assert_failed(const char* msg, const char* location, int line){
+  printf("assert failed: %s %s %d\n", msg, location, line);
+  exit(1);
+}
+
+static const float SR = 48000;
+static const size_t BLOCK = 32;
+static const long SAMPLES = 48000L * 10;
+static volatile float sink;
+
+struct Cost {
+  double ns, cycles;
+};
+
+template<class F>
+static Cost best(long count, F f){
+  Cost c = {1e30, 1e30};
+  for(int rep = 0; rep < 5; ++rep){
+    auto start = std::chrono::steady_clock::now();
+#ifdef HAVE_TSC
+    unsigned long long t0 = __rdtsc();
+#endif
+    f();
+#ifdef HAVE_TSC
+    double cy = (double)(__rdtsc() - t0) / count;
+#else
+    double cy = 0;
+#endif
+    std::chrono::duration<double, std::nano> dt = std::chrono::steady_clock::now() - start;
+    if(dt.count() / count < c.ns){
+      c.ns = dt.count() / count;
+      c.cycles = cy;
+    }
+  }
+  return c;
+}
+
+enum Kind { SCATTER, ROOM, FADING };
+
+static void run(const char* name, Kind kind, size_t taps, size_t outputs){
+  EarlyReflections* er = EarlyReflections::create(SR, 0.15f, 256, outputs);
+  EarlyReflections::Room room;
+  auto setup = [&](int r){
+    if(kind == SCATTER)
+      er->scatter(taps, 0.08f, EarlyReflections::DECAY, 0.3f, r);
+    else
+      er->setRoom(room);
+  };
+  setup(0);
+  static float in[BLOCK], left[BLOCK], right[BLOCK];
+  for(size_t i = 0; i < BLOCK; ++i)
+    in[i] = (float)((i * 7919) % 113) / 113.0f - 0.5f;
+  er->process(in, left, BLOCK);
+  // FADING: a fade longer than the run, so every block renders two tables
+  er->setFadeLength(kind == FADING ? 1u << 30 : 0);
+  if(kind == FADING)
+    er->setSize(1.1f);
+  Cost c = best(SAMPLES, [&]{
+    for(long i = 0; i < SAMPLES; i += BLOCK){
+      if(outputs > 1)
+        er->process(in, left, right, BLOCK);
+      else
+        er->process(in, left, BLOCK);
+      sink = left[0];
+    }
+  });
+  const int reps = 50;
+  er->setFadeLength(0);
+  Cost set = best(reps, [&]{
+    for(int r = 0; r < reps; ++r)
+      setup(r);
+  });
+  size_t n = er->getTapCount(0);
+  printf("%-30s %4zu %5zu %10.2f %10.1f %8.2f %10.0f\n", name, outputs, n,
+         c.ns, c.cycles, c.cycles / (n * outputs), set.cycles);
+  EarlyReflections::destroy(er);
+}
+
+int main(){
+  printf("block %zu\n%-30s %4s %5s %10s %10s %8s %10s\n", BLOCK, "table", "outs",
+         "taps", "ns/sample", "cyc/sample", "cyc/tap", "setter cyc");
+  const size_t counts[] = {16, 32, 64, 128, 256};
+  for(size_t n : counts){
+    char name[40];
+    snprintf(name, sizeof(name), "scatter %zu taps 80ms", n);
+    run(name, SCATTER, n, 1);
+  }
+  run("scatter 64 taps 80ms", SCATTER, 64, 2);
+  run("room order 3", ROOM, 0, 1);
+  run("room order 3", ROOM, 0, 2);
+  run("room order 3, size fading", FADING, 0, 2);
+  return 0;
+}
