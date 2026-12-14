@@ -191,7 +191,7 @@ protected:
 };
 
 /**
- * One-pole lowpass attenuation filter (Jot 1992):
+ * One-pole lowpass attenuation filter (Jot & Chaigne 1991):
  * H(z) = g (1 - p) / (1 - p z^-1), with H(1) and H(-1) set exactly from the
  * T60 at DC and at Nyquist. The response between them is fixed by the pole;
  * use ShelfT60Filter to place the transition.
