@@ -5,7 +5,9 @@
  * Unit test for TimeChange: the output stays continuous when the delay
  * steps, an equal-power fade keeps the power of uncorrelated heads, a fade's
  * length doesn't depend on the block size, changes during a fade queue, and
- * QUANT snaps to the tempo with hysteresis.
+ * QUANT snaps to the tempo with hysteresis, and a head read before the write
+ * (a read offset) reads what one after it would, so a QUANT feedback head
+ * lands on the division.
  */
 class TimeChangeTestPatch : public TestPatch {
 public:
@@ -413,6 +415,106 @@ public:
       c->setTempo(NULL);
       c->setDelay(12345);
       CHECK_EQUAL(c->getTargetDelay().toFloat(), 12345.0f);
+      Change::destroy(c);
+      Line::destroy(line);
+    }
+    {
+      TEST("QUANT feedback head read before the write");
+      // an echo loop w = x + 0.5 y, y read before w is written: the echoes
+      // land on the snapped division exactly, 12000 apart
+      const size_t block = 64;
+      TapTempo tempo(48000, 1<<17);
+      tempo.setBeatsPerMinute(120);
+      DelayLine<DELAY_INTEGER>* line = DelayLine<DELAY_INTEGER>::create(1<<15);
+      TimeChange<DELAY_INTEGER>* c = TimeChange<DELAY_INTEGER>::create(block, TIMECHANGE_QUANT, 480);
+      c->setTempo(&tempo);
+      c->setReadOffset(block);
+      CHECK_EQUAL(c->getReadOffset(), (int32_t)block);
+      c->setDelay(11000);
+      c->reset(c->getTargetDelay());
+      c->setDelay(11000);
+      CHECK_EQUAL(c->getTargetDelay().toFloat(), 12000.0f);
+      float y[block], w[block];
+      const int impulse = 1000, total = 40000;
+      int largest[3] = {0, 0, 0};
+      float level[3] = {0, 0, 0};
+      for(int n=0; n<total; n+=block){
+        c->read(*line, y, block);
+        for(size_t i=0; i<block; ++i){
+          w[i] = (n + (int)i == impulse ? 1.0f : 0.0f) + 0.5f*y[i];
+          int k = (n + (int)i - impulse)/12000 - 1;
+          if(n + (int)i > impulse && k >= 0 && k < 3 && fabsf(y[i]) > level[k]){
+            level[k] = fabsf(y[i]);
+            largest[k] = n + (int)i;
+          }
+        }
+        line->write(w, block);
+      }
+      for(int k=0; k<3; ++k){
+        CHECK_EQUAL(largest[k], impulse + 12000*(k + 1));
+        CHECK_EQUAL(level[k], powf(0.5f, k));
+      }
+      CHECK(!c->isFading());
+      CHECK_EQUAL(c->getDelay().toFloat(), 12000.0f);
+      TimeChange<DELAY_INTEGER>::destroy(c);
+      DelayLine<DELAY_INTEGER>::destroy(line);
+    }
+    {
+      TEST("a read offset matches a read after the write");
+      // a head read before the write with an offset of the block reads the
+      // samples of one read after it, through glides, fades and snaps
+      const size_t block = 32;
+      TapTempo tempo(48000, 1<<17);
+      tempo.setBeatsPerMinute(120);
+      const TimeChangeMode modes[3] = {TIMECHANGE_GLIDE, TIMECHANGE_XFADE, TIMECHANGE_QUANT};
+      for(TimeChangeMode mode : modes){
+        Line* line = Line::create(1<<15);
+        Change* before = Change::create(block, mode, 200);
+        Change* after = Change::create(block, mode, 200);
+        before->setReadOffset(block);
+        before->setFadeLaw(XFADE_EQUAL_GAIN);
+        after->setFadeLaw(XFADE_EQUAL_GAIN);
+        Change* both[2] = {before, after};
+        for(Change* h : both){
+          h->setTempo(&tempo);
+          h->reset(3000.5f);
+        }
+        float in[block], o1[block], o2[block];
+        const float delays[4] = {3000.5f, 7000.25f, 2000, 12345.75f};
+        int n = 0;
+        for(int k=0; k<400; ++k){
+          for(Change* h : both)
+            h->setDelay(delays[(k/60) % 4]);
+          for(size_t i=0; i<block; ++i)
+            in[i] = sinf(0.05f*n++);
+          before->read(*line, o1, block);
+          line->write(in, block);
+          after->read(*line, o2, block);
+          for(size_t i=0; i<block; ++i)
+            CHECK_CLOSE(o1[i], o2[i], 1e-5f);
+        }
+        CHECK_EQUAL(before->getDelay().toFloat(), after->getDelay().toFloat());
+        Change::destroy(before);
+        Change::destroy(after);
+        Line::destroy(line);
+      }
+    }
+    {
+      TEST("a read offset keeps the clamp on the read");
+      const size_t block = 64;
+      Line* line = Line::create(4096);
+      Change* c = Change::create(block, TIMECHANGE_XFADE, 64);
+      c->setReadOffset(block);
+      c->reset(1000);
+      float buf[block] = {};
+      c->setDelay(10);
+      for(int k=0; k<4; ++k)
+        c->read(*line, buf, block);
+      CHECK_EQUAL(c->getDelay().toFloat(), (float)block);
+      c->setDelay(10000);
+      for(int k=0; k<4; ++k)
+        c->read(*line, buf, block);
+      CHECK_EQUAL(c->getDelay().toFloat(), block + line->getMaxDelay(block));
       Change::destroy(c);
       Line::destroy(line);
     }
