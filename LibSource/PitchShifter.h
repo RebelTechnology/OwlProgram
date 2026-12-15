@@ -110,9 +110,21 @@
  * blocksize scratch buffer. Nothing is allocated while processing. Per
  * sample each sounding head costs one ramped DelayLine read and, in its
  * fades, a 9th-order polynomial (or none for the linear law). A synchronous
- * jump adds a search of about 2*64² + 4*range²/64 multiply-adds (24k for
- * 480; 6 us on the host bench, Tools/bench/PitchShifterBench.cpp), all in
- * the block where the head jumps.
+ * jump adds a search of about (range/s)² + (2s + 1)*range multiply-adds,
+ * s = range/64 (12k for 480), spread in equal shares over the blocks of
+ * the sync_lead (2048) samples before the jump, or of the time since the
+ * head it aligns to jumped if that is shorter (`G/|1 - ratio|` samples).
+ * The search predicts the jump from the heads' rate and correlates what the
+ * line held at the start of that time, so the heads align on input up to
+ * sync_lead samples older than the jump (on a down-shift, whose candidates
+ * are the newest input, always about that much). A change of shift or
+ * grain while it runs starts it again, and a jump it can't predict (the
+ * first after a change) searches all in its block. On the host bench
+ * (Tools/bench/PitchShifterBench.cpp, block 32, 50 ms grain) the worst
+ * block is 1.25 to 1.7 times the plain layout's mean block, against 13 to
+ * 37 times with the whole search in the jump's block; with 10 ms grains,
+ * whose jumps come every 480 samples or sooner, 3 to 4.7 times, against
+ * 25.
  *
  * The method is DelayLine's interpolation; Thiran reads, which ring when the
  * delay moves, are not allowed.
@@ -126,6 +138,8 @@ public:
   static constexpr float default_hysteresis = 0.1f;
   /** Shortest grain, in samples */
   static constexpr int32_t min_grain = 16;
+  /** How far ahead of a synchronous jump its search starts, at most, in samples */
+  static constexpr int32_t sync_lead = 2048;
   static_assert(im != DELAY_THIRAN, "PitchShifter's heads move: use a non-recursive DelayInterpolation");
 
 private:
@@ -162,6 +176,34 @@ private:
   int32_t maxSync;
   /** The pitch-synchronous search span, in samples (0: off) */
   int32_t sync;
+
+  enum SearchStage : uint8_t { SEARCH_IDLE, SEARCH_COARSE, SEARCH_FINE, SEARCH_BELOW, SEARCH_ABOVE, SEARCH_DONE };
+  /**
+   * One head's search for the delay of its next jump (align()), resumable
+   * between blocks: lags lo to hi from line index c, each correlating the
+   * span samples ending at line index end (c, or earlier when the search
+   * runs ahead of the jump) by stride step (coarse) or 1
+   */
+  struct Search {
+    size_t c, end;
+    /** The sample (now's count) the head is predicted to jump at */
+    uint32_t jump;
+    int32_t lo, hi, span, step;
+    int32_t lag, a, b, best;
+    /** The sum in progress: its next sample and partial sums */
+    int32_t j;
+    float xy, yy;
+    float peak, r0;
+    /** The best lag with its fraction, when found */
+    float result;
+    bool found;
+    SearchStage stage;
+  };
+  Search searches[max_heads];
+  /** Samples written since construction (wrapping): the time of the next block's first sample */
+  uint32_t now;
+  /** The time each head last jumped */
+  uint32_t jumped[max_heads];
 
   int32_t range() const {
     return (int32_t)heads*grain;
@@ -221,9 +263,10 @@ private:
         if(k < m)
           m = k < 1 ? 1 : (size_t)k;
       }else if(inc < 0){
+        // q rounded just below the region's start gives k = 0: take one sample
         float k = floorf((q - r.start)/(-inc)) + 1;
         if(k < m)
-          m = (size_t)k;
+          m = k < 1 ? 1 : (size_t)k;
       }
       if(r.kind == REGION_FLAT){
         for(size_t j=0; j<m; ++j)
@@ -248,21 +291,224 @@ private:
     }
   }
 
+  /** A search from line index c over lags [lo, hi], its sums ending at end */
+  void begin(Search& s, size_t c, size_t end, int32_t lo, int32_t hi) const {
+    s.c = c;
+    s.end = end;
+    s.lo = lo;
+    s.hi = hi;
+    s.span = sync;
+    s.step = max((int32_t)1, sync/64);
+    s.lag = lo;
+    s.best = lo;
+    s.peak = -1;
+    s.j = 0;
+    s.xy = s.yy = 0;
+    s.found = false;
+    s.stage = SEARCH_COARSE;
+  }
+
+  /** Multiply-adds left in s, at most (the refinement's lags are not known until the coarse pass ends) */
+  int32_t workLeft(const Search& s) const {
+    switch(s.stage){
+    case SEARCH_COARSE:
+      return ((s.hi - s.lag)/s.step + 1)*((s.span + s.step - 1)/s.step) - s.j/s.step + (2*s.step + 1)*s.span;
+    case SEARCH_FINE:
+      return (s.b - s.lag + 3)*s.span - s.j;
+    case SEARCH_BELOW:
+      return 2*s.span - s.j;
+    case SEARCH_ABOVE:
+      return s.span - s.j;
+    default:
+      return 0;
+    }
+  }
+
+  /** The search's next step, given the correlation r of its current lag */
+  void next(Search& s, float r) const {
+    switch(s.stage){
+    case SEARCH_COARSE:
+      if(r > s.peak){
+        s.peak = r;
+        s.best = s.lag;
+      }
+      s.lag += s.step;
+      if(s.lag > s.hi){
+        s.a = max(s.lo, s.best - s.step + 1);
+        s.b = min(s.hi, s.best + s.step - 1);
+        s.peak = -1;
+        s.lag = s.a;
+        s.stage = SEARCH_FINE;
+      }
+      break;
+    case SEARCH_FINE:
+      if(r > s.peak){
+        s.peak = r;
+        s.best = s.lag;
+      }
+      if(++s.lag > s.b){
+        s.found = s.peak > 0;
+        if(s.found && s.best > s.lo && s.best < s.hi){
+          s.lag = s.best - 1;
+          s.stage = SEARCH_BELOW;
+        }else{
+          s.result = (float)s.best;
+          s.stage = SEARCH_DONE;
+        }
+      }
+      break;
+    case SEARCH_BELOW:
+      s.r0 = r;
+      s.lag = s.best + 1;
+      s.stage = SEARCH_ABOVE;
+      break;
+    case SEARCH_ABOVE: {
+      float curve = s.r0 - 2*s.peak + r;
+      float fraction = 0;
+      if(curve < 0)
+        fraction = clamp(0.5f*(s.r0 - r)/curve, -0.5f, 0.5f);
+      s.result = s.best + fraction;
+      s.stage = SEARCH_DONE;
+      break;
+    }
+    default:
+      break;
+    }
+  }
+
   /**
-   * sum x[c - j] x[c - lag - j] and sum x[c - lag - j]² over j in [0, span)
-   * by stride: r = the first over the square root of the second (0 in silence)
+   * Up to budget multiply-adds of s. Each lag's r: sum x[end - j] x[end -
+   * lag - j] over sum x[end - lag - j]² (its square root; 0 in silence), j
+   * in [0, span) by the stage's stride
    */
-  float correlation(size_t c, int32_t lag, int32_t span, int32_t stride) const {
+  void run(Search& s, int32_t budget) const {
     const float* x = line->getData();
     const size_t mask = line->getSize() - 1;
-    float xy = 0, yy = 0;
-    for(int32_t j=0; j<span; j+=stride){
-      float a = x[(c - j) & mask];
-      float b = x[(c - lag - j) & mask];
-      xy += a*b;
-      yy += b*b;
+    while(s.stage != SEARCH_IDLE && s.stage != SEARCH_DONE && budget > 0){
+      const int32_t stride = s.stage == SEARCH_COARSE ? s.step : 1;
+      const size_t c = s.end;
+      const int32_t lag = s.lag;
+      const int64_t limit = (int64_t)s.j + (int64_t)budget*stride;
+      const int32_t to = limit < s.span ? (int32_t)limit : s.span;
+      float xy = s.xy, yy = s.yy;
+      int32_t j = s.j;
+      const int32_t count = (to - j + stride - 1)/stride;
+      const size_t ia = (c - j) & mask, ib = (c - lag - j) & mask;
+      const size_t extent = (size_t)(count - 1)*stride;
+      if(count > 0 && ia >= extent && ib >= extent){
+        // neither run wraps: no masking
+        const float* pa = x + ia;
+        const float* pb = x + ib;
+        for(int32_t i=0; i<count; ++i){
+          float a = pa[-i*stride];
+          float b = pb[-i*stride];
+          xy += a*b;
+          yy += b*b;
+        }
+        j += count*stride;
+      }else{
+        for(; j<to; j+=stride){
+          float a = x[(c - j) & mask];
+          float b = x[(c - lag - j) & mask];
+          xy += a*b;
+          yy += b*b;
+        }
+      }
+      budget -= (j - s.j)/stride;
+      if(j < s.span){
+        s.j = j;
+        s.xy = xy;
+        s.yy = yy;
+        break;
+      }
+      s.j = 0;
+      s.xy = s.yy = 0;
+      next(s, yy > 1e-12f ? xy/sqrtf(yy) : 0.0f);
     }
-    return yy > 1e-12f ? xy/sqrtf(yy) : 0.0f;
+  }
+
+  /** Head h's place in its sweep at the start of the next block */
+  DelayTime placeOf(size_t h) const {
+    DelayTime pos(position.samples + (int32_t)h*grain, position.fraction);
+    if(pos.samples >= range())
+      pos.samples -= range();
+    return pos;
+  }
+
+  /** Samples from the start of the next block to the one where a head at pos jumps */
+  float toJump(DelayTime pos, float velocity) const {
+    if(velocity > 0)
+      return max(1.0f, ceilf(((range() - pos.samples) - pos.fraction)/velocity));
+    return floorf(pos.toFloat()/(-velocity)) + 1;
+  }
+
+  /**
+   * At the end of a block: start head k's search for its next jump if the
+   * jump is within sync_lead samples and the head it aligns to has made its
+   * own. The search predicts the jump from the heads' places and rate, and
+   * correlates what the line held sync_lead samples before the jump (or at
+   * the reference's jump, if later), shifted back by what had not yet been
+   * written then: the same data whatever the block size. The oldest sample
+   * it reads must still be in the line at the end of the jump's block, or
+   * it starts later.
+   */
+  void prepare(size_t k, float velocity){
+    const int32_t R = range();
+    const size_t ref = velocity < 0 ? (k + heads - 1) % heads : (k + 1) % heads;
+    const DelayTime pos = placeOf(k);
+    const float mk = toJump(pos, velocity);
+    if(mk > sync_lead || !(mk < toJump(placeOf(ref), velocity)))
+      return;
+    const int32_t m = (int32_t)mk;
+    DelayTime p = pos;
+    p.fraction += m*velocity;
+    p.normalise();
+    p.samples += velocity > 0 ? -R : R;
+    const DelayTime nom(p.samples + base, p.fraction);
+    const DelayTime dr(delays[ref].samples, delays[ref].fraction + m*velocity);
+    const float from = nom.difference(dr);
+    const int32_t lo = (int32_t)ceilf(from);
+    const int32_t hi = (int32_t)floorf(from + sync);
+    // relative to now: the reference's newest sample at the jump, and the newest the sums read
+    const int32_t c = m - 1 - dr.samples;
+    const int32_t newest = c + max((int32_t)0, -lo);
+    int32_t start = max(m - sync_lead, (int32_t)(jumped[ref] - now));
+    int32_t shift = max((int32_t)0, newest - (start - 1));
+    // the oldest sample read, c - shift - max(0, hi) - (sync - 1), still in the line after the jump's block
+    const int32_t most = (int32_t)line->getSize() - (int32_t)blocksize - dr.samples - max((int32_t)0, hi) - sync;
+    if(most < 0)
+      return;
+    if(shift > most){
+      start += shift - most;
+      shift = most;
+    }
+    if(start > 0)
+      return;
+    const size_t mask = line->getSize() - 1;
+    const size_t w = line->getWriteIndex();
+    begin(searches[k], (w + c) & mask, (w + c - shift) & mask, lo, hi);
+    searches[k].jump = now + (uint32_t)m;
+  }
+
+  /** At the end of a block of len samples: start searches and spread their work over the blocks before their jumps */
+  void searchAhead(size_t len){
+    const float velocity = 1 - ratio;
+    if(velocity == 0)
+      return;
+    for(size_t k=0; k<heads; ++k){
+      Search& s = searches[k];
+      // a new rate or grain moves the jump: predict it again
+      if(s.stage != SEARCH_IDLE && fabsf(toJump(placeOf(k), velocity) - (float)(int32_t)(s.jump - now)) > 1)
+        s.stage = SEARCH_IDLE;
+      if(s.stage == SEARCH_IDLE)
+        prepare(k, velocity);
+      if(s.stage != SEARCH_IDLE && s.stage != SEARCH_DONE){
+        // a jump at sample o of a block (o in [1, len]) happens before its end-of-block call
+        const int32_t left = (int32_t)(s.jump - now);
+        const int32_t blocks = 1 + max((int32_t)0, left - 1)/(int32_t)len;
+        run(s, (workLeft(s) + blocks - 1)/blocks);
+      }
+    }
   }
 
   /**
@@ -273,10 +519,15 @@ private:
    * search (every step-th lag and sample) finds the peak, a full-resolution
    * one around it refines it, and a parabola through the peak and its
    * neighbours gives its fraction. Without a positive peak (silence, or the
-   * reference head jumped this block), the middle of the span.
+   * reference head jumped this block), the middle of the span. The search
+   * prepare() started for this jump, if it predicted the lags and the
+   * reference's place to within a sample, finishes here; otherwise it all
+   * runs here.
    */
   DelayTime align(size_t k, DelayTime nom, size_t o, size_t len, DelayTime start,
-                  const DelayTime* startDelays, float velocity) const {
+                  const DelayTime* startDelays, float velocity){
+    Search& s = searches[k];
+    const bool ahead = s.stage != SEARCH_IDLE && s.span == sync;
     const DelayTime middle(nom.samples + sync/2, nom.fraction);
     const int32_t R = range();
     const size_t ref = velocity < 0 ? (k + heads - 1) % heads : (k + 1) % heads;
@@ -284,45 +535,28 @@ private:
     if(ps >= R)
       ps -= R;
     float p = (ps + start.fraction) + o*velocity;
-    if(p < 0 || p >= R)
+    if(p < 0 || p >= R){
+      s.stage = SEARCH_IDLE;
       return middle;
+    }
     const DelayTime dr(startDelays[ref].samples, startDelays[ref].fraction + o*velocity);
     // lags D with dr + D in [nom, nom + sync]
     const float from = nom.difference(dr);
     const int32_t lo = (int32_t)ceilf(from);
     const int32_t hi = (int32_t)floorf(from + sync);
     // the newest sample the reference reads, one before its next one
-    const size_t c = line->getWriteIndex() - len + o - 1 - dr.samples;
-    const int32_t step = max((int32_t)1, sync/64);
-    int32_t best = lo;
-    float peak = -1;
-    for(int32_t lag=lo; lag<=hi; lag+=step){
-      float r = correlation(c, lag, sync, step);
-      if(r > peak){
-        peak = r;
-        best = lag;
-      }
-    }
-    const int32_t a = max(lo, best - step + 1), b = min(hi, best + step - 1);
-    peak = -1;
-    for(int32_t lag=a; lag<=b; ++lag){
-      float r = correlation(c, lag, sync, 1);
-      if(r > peak){
-        peak = r;
-        best = lag;
-      }
-    }
-    if(!(peak > 0))
+    const size_t mask = line->getSize() - 1;
+    const size_t c = (line->getWriteIndex() - len + o - 1 - dr.samples) & mask;
+    const auto near = [mask](size_t x, size_t y){
+      return ((x - y + 1) & mask) <= 2;
+    };
+    if(!(ahead && near(c, s.c) && near(lo, s.lo) && near(hi, s.hi)))
+      begin(s, c, c, lo, hi);
+    run(s, INT32_MAX);
+    s.stage = SEARCH_IDLE;
+    if(!s.found)
       return middle;
-    float fraction = 0;
-    if(best > lo && best < hi){
-      float r0 = correlation(c, best - 1, sync, 1);
-      float r2 = correlation(c, best + 1, sync, 1);
-      float curve = r0 - 2*peak + r2;
-      if(curve < 0)
-        fraction = clamp(0.5f*(r0 - r2)/curve, -0.5f, 0.5f);
-    }
-    float offset = clamp((best + fraction) - from, 0.0f, (float)sync);
+    float offset = clamp(s.result - from, 0.0f, (float)sync);
     return DelayTime(nom.samples, nom.fraction + offset);
   }
 
@@ -376,12 +610,16 @@ private:
           d = DelayTime(pos.samples + base, pos.fraction);
           if(sync > 0)
             d = align(k, d, o, len, start, startDelays, velocity);
+          jumped[k] = now + (uint32_t)o;
         }
       }
       if(k == 0)
         position = pos;
       delays[k] = d;
     }
+    now += (uint32_t)len;
+    if(sync > 0)
+      searchAhead(len);
   }
 
 public:
@@ -390,7 +628,7 @@ public:
     line(line), scratch(scratch), blocksize(blocksize), heads(clamp(heads, (size_t)2, max_heads)),
     maxGrain(max(maxGrain, min_grain)), grain(min(default_grain, max(maxGrain, min_grain))),
     crossfade(1.0f), law(XFADE_EQUAL_POWER), requestedShift(0), shift(0), ratio(1),
-    quantised(false), hysteresis(default_hysteresis), maxSync(max(maxSync, (int32_t)0)), sync(0) {
+    quantised(false), hysteresis(default_hysteresis), maxSync(max(maxSync, (int32_t)0)), sync(0), now(0) {
     configure();
     reset();
   }
@@ -516,8 +754,11 @@ public:
   /** The heads back to the start of their sweeps (a click if sounding; for a reset or preset load) */
   void reset(){
     position = DelayTime();
-    for(size_t k=0; k<heads; ++k)
+    for(size_t k=0; k<heads; ++k){
       delays[k] = DelayTime(base + (int32_t)k*grain, 0.0f);
+      searches[k].stage = SEARCH_IDLE;
+      jumped[k] = now;
+    }
   }
 
   /** reset() and clear the line */
