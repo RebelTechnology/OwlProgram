@@ -2,11 +2,14 @@
 #define _FractionalCircularBuffer_hpp_
 
 #include <stdint.h>
+#include <stddef.h>
+#include "basicmaths.h"
 
 /**
- * Type of the delta table of a FractionalCircularBuffer<T>: integer deltas are
- * twice as wide as the samples, since the difference of two samples spans
- * twice the sample range
+ * Type of the delta table of a FractionalCircularBuffer<T>: the difference of
+ * two samples spans twice the sample range, so int16_t deltas are int32_t.
+ * int32_t deltas are float: reads interpolate in float anyway, and a 64-bit
+ * delta would need a library call per sample to convert on a Cortex-M
  */
 template<typename T>
 struct FractionalCircularBufferDelta {
@@ -18,13 +21,13 @@ struct FractionalCircularBufferDelta<int16_t> {
 };
 template<>
 struct FractionalCircularBufferDelta<int32_t> {
-  typedef int64_t type;
+  typedef float type;
 };
 
 /**
  * Circular buffer that keeps a delta table of differences for faster fractional delay lines.
  * Note that this class requires twice as much buffer space as CircularBuffer,
- * and three times as much for integer types.
+ * and three times as much for int16_t.
  */
 template<typename T = float>
 class FractionalCircularBuffer {
@@ -337,6 +340,19 @@ inline int32_t FractionalCircularBuffer<int32_t>::fromFloat(float value){
     return INT32_MAX;
   if(value <= -2147483648.0f)
     return INT32_MIN;
+  return roundToNearest(value);
+}
+
+/**
+ * Saturate: the slot after the newest sample holds the oldest one, whose delta
+ * is against the previous lap, so a read between them can leave the range
+ */
+template<>
+inline int16_t FractionalCircularBuffer<int16_t>::fromFloat(float value){
+  if(value >= 32767.0f)
+    return INT16_MAX;
+  if(value <= -32768.0f)
+    return INT16_MIN;
   return roundToNearest(value);
 }
 

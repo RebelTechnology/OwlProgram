@@ -285,6 +285,32 @@ public:
       FractionalCircularShortBuffer::destroy(buffer);
     }
     {
+      TEST("int16_t read between the newest and oldest samples saturates");
+      // the slot after the newest sample holds the oldest one, whose delta is
+      // against the previous lap, so the read interpolates past the range
+      FractionalCircularShortBuffer* buffer = FractionalCircularShortBuffer::create(4);
+      int16_t up[] = {0, -16384, 16383, 0}; // delta -32767 at slot 2
+      buffer->write(up, 4);
+      int16_t newest[] = {0, 32767};
+      buffer->write(newest, 2);
+      CHECK_EQUAL(buffer->readAt(1.5f), 32767); // 49150.5
+      CHECK_EQUAL(buffer->readAt(1.25f), 32767);
+      buffer->setReadIndex(1.5f);
+      CHECK_EQUAL(buffer->read(), 32767);
+      int16_t output[2];
+      buffer->setReadIndex(1.5f);
+      buffer->read(output, 2);
+      CHECK_EQUAL(output[0], 32767);
+      int16_t down[] = {0, 0}; // delta 32767 at slot 2, after 32767 in slot 1
+      buffer->write(down, 2);
+      int16_t lowest[] = {0, -32768};
+      buffer->write(lowest, 2);
+      CHECK_EQUAL(buffer->readAt(1.5f), -32768); // -49151.5
+      buffer->setReadIndex(1.5f);
+      CHECK_EQUAL(buffer->read(), -32768);
+      FractionalCircularShortBuffer::destroy(buffer);
+    }
+    {
       TEST("int32_t interpolates across a full-scale step");
       FractionalCircularIntBuffer* buffer = FractionalCircularIntBuffer::create(8);
       int32_t input[] = {INT32_MIN, INT32_MAX, INT32_MIN};
@@ -293,8 +319,8 @@ public:
       CHECK_CLOSE((float)buffer->readAt(0.25f), -1073741824.0f, 256);
       CHECK_CLOSE((float)buffer->readAt(0.75f), 1073741824.0f, 256);
       CHECK_CLOSE((float)buffer->readAt(1.5f), 0.0f, 256);
-      CHECK_EQUAL(buffer->readAt(0), INT32_MIN);
-      CHECK_EQUAL(buffer->readAt(1), INT32_MAX); // saturates, rather than casting 2^31
+      CHECK(buffer->readAt(0) == INT32_MIN);
+      CHECK(buffer->readAt(1) == INT32_MAX); // saturates, rather than casting 2^31
       FractionalCircularIntBuffer::destroy(buffer);
     }
     {
