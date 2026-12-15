@@ -86,6 +86,7 @@ private:
   ModulationShape shape;
   float rate;
   float phase;
+  float phaseOffset; // the phase reset() restarts from
   RandomLFO random;
   size_t randomPeriod;
   float lfoValue;
@@ -219,7 +220,7 @@ private:
 
 public:
   ModulatedDelay(DelayLine<im>* line, float sr, uint32_t seed = 0)
-    : line(line), sr(sr), shape(MOD_SINE), rate(0), phase(0), random(sr, seed),
+    : line(line), sr(sr), shape(MOD_SINE), rate(0), phase(0), phaseOffset(0), random(sr, seed),
       randomPeriod(1), lfoValue(0), depth(0), maxStep(rateForCents(100)),
       stride(0), strideSamples(1), moving(false), taps(1), tapStep(0),
       position(0), positionStep(0) {
@@ -266,9 +267,12 @@ public:
     return shape;
   }
 
-  /** The sine or triangle LFO's phase, in cycles: offsets between voices */
+  /**
+   * The sine or triangle LFO's phase, in cycles: offsets between voices.
+   * reset() and clear() restart the LFO from it.
+   */
   void setPhase(float cycles){
-    phase = cycles - floorf(cycles);
+    phase = phaseOffset = cycles - floorf(cycles);
   }
 
   /** Restart the random LFO's sequence from this seed */
@@ -328,11 +332,11 @@ public:
     return moving;
   }
 
-  /** Jump to delay with no glide or move, and restart the LFO's phase */
+  /** Jump to delay with no glide or move, and restart the LFO from setPhase()'s phase */
   void reset(DelayTime delay){
     centre = current = pending = delay;
     moving = false;
-    phase = 0;
+    phase = phaseOffset;
   }
 
   /** Clear the line and jump to delay */
