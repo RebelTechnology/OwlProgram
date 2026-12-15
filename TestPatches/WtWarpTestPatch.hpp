@@ -44,9 +44,15 @@ public:
     }
     for(size_t len = 2; len <= n; len <<= 1){
       double a = -2 * M_PI / len;
+      double cr = cos(a), ci = sin(a);
       for(size_t i = 0; i < n; i += len){
+        double wr = 1, wi = 0; // exp(i a k), by rotation
         for(size_t k = 0; k < len / 2; ++k){
-          double wr = cos(a * k), wi = sin(a * k);
+          if(k){
+            double t = wr * cr - wi * ci;
+            wi = wr * ci + wi * cr;
+            wr = t;
+          }
           double br = re[i + k + len / 2], bi = im[i + k + len / 2];
           double tr = br * wr - bi * wi, ti = br * wi + bi * wr;
           re[i + k + len / 2] = re[i + k] - tr;
