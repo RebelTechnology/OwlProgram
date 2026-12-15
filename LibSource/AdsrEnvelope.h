@@ -9,10 +9,13 @@
 template<bool linear>
 class AdsrEnvelope : public Envelope {
 protected:
-  static const float MINLEVEL;
+  static constexpr float MINLEVEL = linear ? 0.0f : 0.00001f; // exponential: -100dB
+  // the exponential attack is a one-pole towards ATTACKTARGET, which it crosses at 1.0
+  static constexpr float ATTACKTARGET = 1.01f;
   enum EnvelopeStage { kAttack, kDecay, kSustain, kRelease, kIdle };
   enum EnvelopeTrigger { kGate, kTrigger };
   float calculateIncrement(float startValue, float endValue, float time);
+  float calculateAttackIncrement(float time);
   float increment(float level, float amount);
   float decrement(float level, float amount);
 public:
@@ -22,6 +25,7 @@ public:
     trig(kGate),
     level(MINLEVEL),
     gateState(false),
+    regate(false),
     gateTime(-1) {
     setAttack(1/sampleRate);
     setDecay(1/sampleRate);
@@ -35,14 +39,29 @@ public:
   using SignalGenerator::generate;
   void setSampleRate(float value){
     sampleRate = value;
+    setAttack(attackTime);
+    setDecay(decayTime);
+    setRelease(releaseTime);
   }
+  /**
+   * Time in seconds from the minimum level to 1.
+   */
   void setAttack(float value){
-    attackIncrement = calculateIncrement(MINLEVEL, 1, value);
+    attackTime = value;
+    attackIncrement = calculateAttackIncrement(value);
   }
+  /**
+   * Time in seconds from 1 to the minimum level; the decay stops at the sustain level.
+   */
   void setDecay(float value){
+    decayTime = value;
     decayIncrement = calculateIncrement(1, MINLEVEL, value);
   }
+  /**
+   * Time in seconds from 1 to the minimum level, so shorter from a sustain level below 1.
+   */
   void setRelease(float value){
+    releaseTime = value;
     releaseIncrement = calculateIncrement(1, MINLEVEL, value);
   }
   void setSustain(float newSustain){
@@ -52,14 +71,25 @@ public:
     gate(state, delay);
     trig = kTrigger;
   }
+  /**
+   * Restart the envelope at the end of the release (looping).
+   */
   void setRetrigger(bool state){
     retrigger = state;
+  }
+  /**
+   * If set, gate(true) while the gate is already on restarts the attack from
+   * the current level, as for a note re-played or stolen under a sustain pedal.
+   * Otherwise a gate that is already on is ignored.
+   */
+  void setRegate(bool state){
+    regate = state;
   }
   void gate(bool state){
     gate(state, 0);
   }
   void gate(bool state, int delay){
-    if(gateState != state){
+    if(gateState != state || (state && regate)){
       gateTime = delay;
       gateState = state;
     }
@@ -256,6 +286,9 @@ protected:
   }
 protected:
   float sampleRate;
+  float attackTime;
+  float decayTime;
+  float releaseTime;
   EnvelopeStage stage;
   EnvelopeTrigger trig;
   bool retrigger;
@@ -265,45 +298,53 @@ protected:
   float releaseIncrement;
   float sustain;
   bool gateState;
+  bool regate;
   int gateTime;
 };
 
 template<>
-float AdsrEnvelope<true>::increment(float level, float amount){
+inline float AdsrEnvelope<true>::increment(float level, float amount){
   return level + amount;
 }
 
 template<>
-float AdsrEnvelope<true>::decrement(float level, float amount){
+inline float AdsrEnvelope<true>::decrement(float level, float amount){
   return level + amount;
 }
 
 template<>
-float AdsrEnvelope<false>::increment(float level, float amount){
-  return level + (1.01f-level)*amount; // aim slightly higher to ensure we reach 1.0
+inline float AdsrEnvelope<false>::increment(float level, float amount){
+  return level + (ATTACKTARGET-level)*amount;
 }
 
 template<>
-float AdsrEnvelope<false>::decrement(float level, float amount){
+inline float AdsrEnvelope<false>::decrement(float level, float amount){
   return level + level * amount;
 }
 
 template<>
-float AdsrEnvelope<true>::calculateIncrement(float startValue, float endValue, float time){
+inline float AdsrEnvelope<true>::calculateIncrement(float startValue, float endValue, float time){
   return (endValue-startValue)/(sampleRate*time+1);
 }
 
 template<>
-float AdsrEnvelope<false>::calculateIncrement(float startValue, float endValue, float time) {
+inline float AdsrEnvelope<false>::calculateIncrement(float startValue, float endValue, float time) {
   // Ref: Christian Schoenebeck http://www.musicdsp.org/showone.php?id=189
   return (logf(endValue) - logf(startValue)) / (time*sampleRate+10);
 }
 
 template<>
-const float AdsrEnvelope<true>::MINLEVEL = 0;
+inline float AdsrEnvelope<true>::calculateAttackIncrement(float time){
+  return calculateIncrement(MINLEVEL, 1, time);
+}
 
 template<>
-const float AdsrEnvelope<false>::MINLEVEL = 0.00001; // -100dB
+inline float AdsrEnvelope<false>::calculateAttackIncrement(float time){
+  // distance to the target shrinks by (1-a) per sample: reach 1 from MINLEVEL
+  // after time*sampleRate+1 samples, as the linear attack does
+  float ratio = (ATTACKTARGET-1)/(ATTACKTARGET-MINLEVEL);
+  return 1 - expf(logf(ratio)/(time*sampleRate+1));
+}
 
 typedef AdsrEnvelope<true> LinearAdsrEnvelope;
 typedef AdsrEnvelope<false> ExponentialAdsrEnvelope;
