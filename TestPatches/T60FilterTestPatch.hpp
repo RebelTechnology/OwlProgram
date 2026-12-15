@@ -18,9 +18,13 @@
  *                                     for crossovers 2-6 octaves apart
  *
  * with |H| < 1 everywhere (the three-band's no higher than its loudest
- * target). Rendered impulse responses must give the designed T60s within
- * 0.005%, output must stay continuous while the coefficients ramp to a new
- * design, and FDN must take the three-band filter as its attenuation.
+ * target). With frozen octaves among finite ones the two-stage's |H| may
+ * not exceed 1 + 3e-6 at any frequency (a dense grid, off the band centres
+ * too), and FDN<8> and ModulatedFDN<8> (whose made-up read loss takes
+ * octaves to 0 dB per pass) with such T60s must decay over 10 minutes.
+ * Rendered impulse responses must give the designed T60s within 0.005%,
+ * output must stay continuous while the coefficients ramp to a new design,
+ * and FDN must take the three-band filter as its attenuation.
  */
 class T60FilterTestPatch : public TestPatch {
 public:
@@ -333,6 +337,123 @@ public:
       debugMessage("freeze deviation", (float)dev);
       CHECK(dev < 1e-5);
       TwoStageT60Filter::destroy(f);
+    }
+    {
+      TEST("two-stage: no gain above 0 dB between band centres, near-infinite bands");
+      // five octaves frozen and five at 2 s, both ways round, at FDN<8>'s
+      // delays: unlimited, the sections overshoot to +0.11 dB near 400 Hz
+      // and 1.2 kHz, and the loop grows
+      double peak = 0, infLoss = 0, finite = 0;
+      for(int way = 0; way < 2; ++way){
+        float t60[BANDS];
+        for(size_t k = 0; k < BANDS; ++k)
+          t60[k] = (k < BANDS / 2) == (way == 0) ? INFINITY : 2.0f;
+        for(size_t i = 0; i < 8; ++i){
+          const float delay = (float)FDN<8>::getDefaultDelays()[i];
+          TwoStageT60Filter* f = TwoStageT60Filter::create(SR, delay, t60);
+          for(double hz = 1; hz < SR / 2; hz *= 1.002)
+            peak = max(peak, magTwoStage(f, hz));
+          for(size_t k = 0; k < BANDS; ++k){
+            const double m = magTwoStage(f, T60Filter::getBandFrequency(k));
+            if(isinf(t60[k]))
+              infLoss = max(infLoss, -20 * log10(m));
+            else
+              finite = max(finite, t60Error(m, t60[k], delay));
+          }
+          CHECK(f->getMagnitude(404) <= 1 + 3e-6f);
+          // off, the fit alone, as an EQ outside a loop may have it
+          if(way == 0 && i == 0){
+            f->setRampLength(0);
+            f->setLimit(false);
+            CHECK(!f->isLimit());
+            double off = 0, on = 0;
+            for(double hz = 1; hz < SR / 2; hz *= 1.002)
+              off = max(off, magTwoStage(f, hz));
+            f->setLimit(true);
+            for(double hz = 1; hz < SR / 2; hz *= 1.002)
+              on = max(on, magTwoStage(f, hz));
+            debugMessage("max |H| - 1, limit off and on", (float)(off - 1), (float)(on - 1));
+            CHECK(off > 1.004);
+            CHECK(on <= 1 + 3e-6);
+          }
+          TwoStageT60Filter::destroy(f);
+        }
+      }
+      debugMessage("max |H| - 1, frozen bands' loss dB, 2 s bands' error %", (float)(peak - 1),
+                   (float)infLoss, (float)finite);
+      CHECK(peak <= 1 + 3e-6);
+      CHECK(infLoss < 0.15);
+      CHECK(finite < 0.05);
+      // random octaves frozen (40%) or at 0.3-20 s, delays 0.01-0.3 s: the
+      // fit's own overshoot reached +40 dB
+      Rng rng(11);
+      double worst = 0;
+      for(int t = 0; t < 300; ++t){
+        float t60[BANDS];
+        const float delay = (float)(rng.uniform(0.01, 0.3) * SR);
+        for(size_t k = 0; k < BANDS; ++k)
+          t60[k] = rng.uniform(0, 1) < 0.4 ? INFINITY : (float)exp(rng.uniform(log(0.3), log(20.0)));
+        TwoStageT60Filter* f = TwoStageT60Filter::create(SR, delay, t60);
+        for(double hz = 1; hz < SR / 2; hz *= 1.002)
+          worst = max(worst, magTwoStage(f, hz));
+        TwoStageT60Filter::destroy(f);
+      }
+      debugMessage("random frozen bands: max |H| - 1", (float)(worst - 1));
+      CHECK(worst <= 1 + 3e-6);
+    }
+    {
+      TEST("FDN and ModulatedFDN with near-infinite bands stay bounded over 10 minutes");
+      // unlimited, from a unit impulse FDN<8> and ModulatedFDN<8> pass 100 by
+      // 1 minute, the reads losing next to nothing at 31-500 Hz
+      float frozen[BANDS], compensated[BANDS];
+      for(size_t k = 0; k < BANDS; ++k){
+        frozen[k] = k < BANDS / 2 ? INFINITY : 2.0f;
+        compensated[k] = k < 8 ? 2.0f : 200.0f;
+      }
+      FDN<8>* f = FDN<8>::create(SR, frozen);
+      ModulatedFDN<8>* m = ModulatedFDN<8>::create(SR, frozen);
+      m->setModulation(14.4f, 2.5f);
+      CHECK(m->isModulationCompensation());
+      // the read loss made up takes 200 s octaves at 8 and 16 kHz to 0 dB per
+      // pass, beside 2 s at 4 kHz: unlimited, the line filters reach +0.1 dB
+      ModulatedFDN<8>* c = ModulatedFDN<8>::create(SR, compensated);
+      c->setRampLength(0);
+      c->setModulation(14.4f, 2.5f);
+      CHECK(c->getModulationLoss(BANDS - 1) > 1);
+      float h = 0;
+      for(size_t i = 0; i < 8; ++i)
+        for(float hz = 10; hz < SR / 2; hz *= 1.002f)
+          h = max(h, c->getFilter(i)->getMagnitude(hz));
+      debugMessage("compensated line filters: max |H| - 1", h - 1);
+      CHECK(h <= 1 + 3e-6f);
+      ModulatedFDN<8>::destroy(c);
+      const size_t block = 32, second = (size_t)SR / block;
+      float x[block] = {1}, y[block], z[block];
+      float early[2] = {}, late[2] = {};
+      bool finite = true;
+      for(size_t b = 0; b < 600 * second; ++b){
+        f->process(x, y, block);
+        m->process(x, z, block);
+        x[0] = 0;
+        float py = 0, pz = 0;
+        for(size_t i = 0; i < block; ++i){
+          finite = finite && isfinite(y[i]) && isfinite(z[i]);
+          py = max(py, fabsf(y[i]));
+          pz = max(pz, fabsf(z[i]));
+        }
+        float* e = b < 10 * second ? early : b >= 540 * second ? late : NULL;
+        if(e){
+          e[0] = max(e[0], py);
+          e[1] = max(e[1], pz);
+        }
+      }
+      debugMessage("FDN peak, first 10 s, last minute", early[0], late[0]);
+      debugMessage("ModulatedFDN peak, first 10 s, last minute", early[1], late[1]);
+      CHECK(finite);
+      CHECK(late[0] < early[0]);
+      CHECK(late[1] < early[1]);
+      FDN<8>::destroy(f);
+      ModulatedFDN<8>::destroy(m);
     }
     {
       TEST("rendered impulse responses match the designs");

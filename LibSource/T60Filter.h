@@ -30,6 +30,13 @@
  * loosens, to about 10%, only for loops losing 40-60 dB per pass, where the
  * EQ gains reach tens of dB. Between band centres the response follows the
  * peaking filters' shape, not the log-frequency interpolation of the targets.
+ * Where that shape rises above 0 dB (targets near 0 dB beside faster
+ * decays, as frozen octaves beside finite ones), a loop would grow: the
+ * design then lowers the bands beside each such peak and refits, and takes
+ * what is left off the shelf, so that no frequency gains more than
+ * TwoStageT60Filter::LIMIT_DB (2e-5 dB). Frozen bands beside such a peak
+ * then decay slowly: five frozen octaves below five at 2 s lose up to
+ * 0.11 dB per pass at FDN<8>'s delays, the 2 s octaves within 0.02%.
  *
  * The one-pole, shelf and three-band designs take the lowest and highest
  * octave band targets as their DC and Nyquist targets (as the two-stage
@@ -37,7 +44,9 @@
  *
  * Every setter redesigns the filter (closed form for the one-pole and shelf;
  * for the three-band, up to five designs of the two shelves; for the
- * two-stage, about 400 log10f and three 10 x 10 solves) and the
+ * two-stage, about 400 log10f and three 10 x 10 solves, then, unless the
+ * gains rule out any above 0 dB, the response at about 60 frequencies,
+ * a log10f each, and more where it nears 0 dB) and the
  * coefficients then move linearly, sample by sample, to the new design over
  * the ramp length (default 1024 samples), starting from wherever they are.
  * First-order coefficients interpolated linearly stay stable (|a1| < 1 is
@@ -45,7 +54,8 @@
  * SVF coefficients recomputed from them every RAMP_CHUNK samples and
  * interpolated in between. Nothing is allocated outside create().
  *
- * T60 of INFINITY gives unity gain (freeze); target gains are limited to
+ * T60 of INFINITY gives unity gain (freeze), the two-stage's within
+ * LIMIT_DB of it where nothing above 0 dB is near; target gains are limited to
  * MIN_GAIN_DB. The sample rate must exceed 32 kHz (the 16 kHz band).
  *
  * Memory: 2.2 kB per TwoStageT60Filter, mostly the interaction tables; under
@@ -604,7 +614,8 @@ public:
  * Two-stage attenuation filter (Valimaki, Prawda & Schlecht 2024): a
  * first-order low shelf from the lowest and highest band targets, then an
  * octave graphic EQ of ten peaking sections, Q = 1, at 31.25 Hz-16 kHz,
- * fitted to the residual. Each section is a trapezoidal (TPT) state-variable
+ * fitted to the residual and held to at most LIMIT_DB above 0 dB at every
+ * frequency (limit(); setLimit(false) for the fit alone). Each section is a trapezoidal (TPT) state-variable
  * filter (Simper 2013), out = x + m1 * bandpass, with the transfer function
  * of FilterStage::setPeak: (s^2 + s V / Q + 1) / (s^2 + s / Q + 1) for a
  * boost of V, its inverse for a cut. Direct-form biquads at these low
@@ -621,13 +632,44 @@ public:
   static constexpr size_t RAMP_CHUNK = 32;
   /** Fit passes, of which the design keeps the best */
   static constexpr size_t PASSES = 4;
+  /** The largest gain a design may have, dB: above it the fit is lowered */
+  static constexpr float LIMIT_DB = 2e-5f;
+  /** Refits that lower the bands under a peak above LIMIT_DB, before the shelf takes the rest */
+  static constexpr size_t LIMIT_PASSES = 4;
 private:
   static constexpr float PROTOTYPE_DB = 6.0f;
+  /**
+   * The peak search grid: points per octave of warped frequency, octaves
+   * beyond the band centres, tail points each side, and evenly spaced
+   * points at most (the band centres span 9.7 warped octaves at 48 kHz,
+   * 12 at 33.8 kHz; below that the points spread out)
+   */
+  static constexpr size_t GRID_STEPS = 3;
+  static constexpr size_t GRID_OCTAVES = 3;
+  static constexpr size_t TAIL = 5;
+  static constexpr size_t UNIFORM_MAX = (12 + 2 * GRID_OCTAVES) * GRID_STEPS + 1;
+  static constexpr size_t GRID = UNIFORM_MAX + 2 * TAIL;
+  /**
+   * How far a peak may rise above the grid points either side of it, dB
+   * per dB of the sections' total gain (with a margin over what random
+   * designs show)
+   */
+  static constexpr float GRID_SLACK = 0.05f;
+  /** Golden section steps searching a grid interval, and the ratio */
+  static constexpr size_t GOLDEN_STEPS = 12;
+  static constexpr float GOLDEN = 0.618034f;
+  /** Section gains beyond which the response is not evaluated, dB, and the largest gain reported for them */
+  static constexpr float MAX_SECTION_DB = 200.0f;
+  static constexpr float HUGE_DB = 1e6f;
   float t60s[BANDS];
   float crossover;
+  bool limited = true;
   float shelfCur[3], shelfTgt[3], shelfInc[3];
   float shelfState = 0;
   float bandG[BANDS];                    // tan(pi fc / sr)
+  float bandInv[BANDS];                  // 1 / bandG^2
+  size_t uniformPoints;                  // largestDb's evenly spaced points at sr
+  float uniformStep;                     // and their spacing, warped octaves
   float eqParams[2 * BANDS];             // current {k, m1} per section
   float eqTarget[2 * BANDS];
   float eqInc[2 * BANDS];                // per sample
@@ -779,6 +821,7 @@ private:
     memset(eqState, 0, sizeof(eqState));
     for(size_t i = 0; i < BANDS; ++i){
       bandG[i] = tanf(float(M_PI) * getBandFrequency(i) / sr);
+      bandInv[i] = 1.0f / (bandG[i] * bandG[i]);
       phis[i] = phi(2.0f * float(M_PI) * getBandFrequency(i) / sr);
       for(size_t k = 0; k < BANDS; ++k){
         omega2[i * BANDS + k] = warped(getBandFrequency(i), k);
@@ -789,6 +832,9 @@ private:
     float a[BANDS * BANDS];
     memcpy(a, protoDb, sizeof(a));
     solve(a, protoInv, BANDS, BANDS);
+    const float octaves = log2f(bandG[BANDS - 1] / bandG[0]) + 2 * GRID_OCTAVES;
+    uniformPoints = min((size_t)ceilf(octaves * GRID_STEPS) + 1, UNIFORM_MAX);
+    uniformStep = octaves / (uniformPoints - 1);
   }
 
   /**
@@ -827,6 +873,156 @@ private:
     }
   }
 
+  /**
+   * The design's response in dB at t2 = tan^2(w / 2), from v2(gain) of each
+   * band: the product of the squared magnitudes, in one log10f unless it
+   * leaves float's range.
+   */
+  float responseDb(float t2, const float* v) const {
+    const float p = t2 / (1.0f + t2);
+    const float* c = shelfTgt;
+    float b = c[0] + c[1], a = 1.0f - c[2];
+    float m = (b * b - 4.0f * c[0] * c[1] * p) / (a * a + 4.0f * c[2] * p);
+    float db = 0;
+    for(size_t k = 0; k < BANDS; ++k){
+      const float o2 = t2 * bandInv[k];
+      const float x = (1.0f - o2) * (1.0f - o2);
+      const float y = o2 * (1.0f / (Q * Q));
+      m *= bandGains[k] < 0 ? (x + y) / (x + v[k] * y) : (x + v[k] * y) / (x + y);
+      if(m > 1e15f || m < 1e-15f){
+        db += 10.0f * log10f(m);
+        m = 1;
+      }
+    }
+    return db + 10.0f * log10f(m);
+  }
+
+  /** tan^2(w / 2) at u octaves of warped frequency above the lowest band */
+  float warpedT2(float u) const {
+    return bandG[0] * bandG[0] * exp2f(2.0f * u);
+  }
+
+  /**
+   * The design's largest gain in dB, searched on a grid in the warped
+   * frequency tan(w / 2), where each section's response has the same
+   * shape: GRID_STEPS points per octave from GRID_OCTAVES below the lowest
+   * band to GRID_OCTAVES above the highest, and beyond them points 1, 2, 4,
+   * ... 2^(TAIL - 1) octaves further, for the tails of large gains (far
+   * out the tails are monotonic, to DC's and Nyquist's gains). Between two
+   * points within GRID_SLACK of LIMIT_DB, a golden section search finds
+   * the peak. Where a peak is above LIMIT_DB, over[k] gets its height for
+   * the band centres either side of it (the larger, for a band between
+   * two).
+   */
+  float largestDb(float* over) const {
+    float v[BANDS], u[GRID], y[GRID];
+    memset(over, 0, BANDS * sizeof(float));
+    float total = 0;
+    for(size_t k = 0; k < BANDS; ++k){
+      // past float's range: no usable design
+      if(!(fabsf(bandGains[k]) <= MAX_SECTION_DB))
+        return HUGE_DB;
+      v[k] = v2(bandGains[k]);
+      total += fabsf(bandGains[k]);
+    }
+    size_t n = 0;
+    const float low = -(float)GRID_OCTAVES, high = low + uniformStep * (uniformPoints - 1);
+    for(size_t j = TAIL; j-- > 0; ++n){
+      u[n] = low - (float)(1u << j);
+      y[n] = responseDb(warpedT2(u[n]), v);
+    }
+    const float step = exp2f(2.0f * uniformStep);
+    float t2 = warpedT2(low);
+    for(size_t i = 0; i < uniformPoints; ++i, ++n, t2 *= step){
+      u[n] = low + uniformStep * i;
+      y[n] = responseDb(t2, v);
+    }
+    for(size_t j = 0; j < TAIL; ++j, ++n){
+      u[n] = high + (float)(1u << j);
+      y[n] = responseDb(warpedT2(u[n]), v);
+    }
+    const float slack = GRID_SLACK * total;
+    float top = y[0];
+    for(size_t i = 0; i + 1 < n; ++i){
+      float peak = max(y[i], y[i + 1]), at = y[i] > y[i + 1] ? u[i] : u[i + 1];
+      if(peak + slack > LIMIT_DB){
+        float lo = u[i], hi = u[i + 1];
+        float a = hi - GOLDEN * (hi - lo), b = lo + GOLDEN * (hi - lo);
+        float ya = responseDb(warpedT2(a), v), yb = responseDb(warpedT2(b), v);
+        for(size_t it = 0; it < GOLDEN_STEPS; ++it){
+          if(ya > yb){
+            hi = b; b = a; yb = ya;
+            a = hi - GOLDEN * (hi - lo);
+            ya = responseDb(warpedT2(a), v);
+          }else{
+            lo = a; a = b; ya = yb;
+            b = lo + GOLDEN * (hi - lo);
+            yb = responseDb(warpedT2(b), v);
+          }
+        }
+        if(max(ya, yb) > peak){
+          peak = max(ya, yb);
+          at = ya > yb ? a : b;
+        }
+      }
+      top = max(top, peak);
+      if(peak > LIMIT_DB){
+        const float t2 = warpedT2(at);
+        size_t hi = 0;
+        while(hi + 1 < BANDS && t2 * bandInv[hi] > 1.0f)
+          ++hi;
+        const size_t lo = hi > 0 && t2 * bandInv[hi] < 1.0f ? hi - 1 : hi;
+        over[lo] = max(over[lo], peak);
+        over[hi] = max(over[hi], peak);
+      }
+    }
+    return top;
+  }
+
+  /**
+   * Bring a design whose largest gain, top, is above LIMIT_DB under it:
+   * between band centres the sections can overshoot targets near 0 dB, and
+   * a loop would grow there. Lower the bands beside each peak by its height
+   * and refit, up to LIMIT_PASSES times, keep the fit with the lowest peak,
+   * and take that peak off the shelf, which lowers every band by it. Where
+   * the shelf alone, r its error at the band centres, is closer to the
+   * targets than that, the shelf alone (it is no louder than its DC and
+   * Nyquist targets).
+   */
+  void limit(float* r, const float* target, float* over, float top){
+    float shelfOnly = 0;
+    for(size_t i = 0; i < BANDS; ++i)
+      shelfOnly = max(shelfOnly, fabsf(r[i]));
+    float best[BANDS];
+    memcpy(best, bandGains, sizeof(best));
+    float lowest = top;
+    for(size_t pass = 0; top > LIMIT_DB && pass < LIMIT_PASSES; ++pass){
+      for(size_t i = 0; i < BANDS; ++i)
+        r[i] -= over[i];
+      fit(r);
+      top = largestDb(over);
+      if(top < lowest){
+        lowest = top;
+        memcpy(best, bandGains, sizeof(best));
+      }
+    }
+    memcpy(bandGains, best, sizeof(best));
+    if(lowest <= LIMIT_DB)
+      return;
+    float v[BANDS], err = 0;
+    for(size_t k = 0; k < BANDS; ++k)
+      v[k] = v2(bandGains[k]);
+    for(size_t i = 0; i < BANDS; ++i)
+      err = max(err, fabsf(responseDb(bandG[i] * bandG[i], v) - lowest - target[i]));
+    if(err < shelfOnly){
+      const float scale = exp10f(-lowest / 20.0f);
+      shelfTgt[0] *= scale;
+      shelfTgt[1] *= scale;
+    }else{
+      memset(bandGains, 0, sizeof(bandGains));
+    }
+  }
+
   void design(bool snap){
     float target[BANDS];
     for(size_t k = 0; k < BANDS; ++k)
@@ -837,6 +1033,16 @@ private:
     for(size_t i = 0; i < BANDS; ++i)
       r[i] = target[i] - 20.0f * log10f(firstOrderMagnitude(shelfTgt, phis[i]));
     fit(r);
+    // the shelf is monotonic, a cut never above 0 dB, a boost never above its gain
+    float bound = max(target[0], target[BANDS - 1]);
+    for(size_t k = 0; k < BANDS; ++k)
+      bound += max(bandGains[k], 0.0f);
+    if(limited && bound > LIMIT_DB){
+      float over[BANDS];
+      const float top = largestDb(over);
+      if(top > LIMIT_DB)
+        limit(r, target, over, top);
+    }
     for(size_t k = 0; k < BANDS; ++k)
       sectionParams(eqTarget + 2 * k, bandGains[k]);
     if(snap || ramp == 0){
@@ -916,6 +1122,18 @@ public:
   }
   float getCrossover() const {
     return crossover;
+  }
+  /**
+   * Hold the design to LIMIT_DB above 0 dB (the default), as a filter in a
+   * feedback loop must be; off, the fit alone, for a filter outside a loop
+   * (an EQ), which saves the search and any refits
+   */
+  void setLimit(bool on){
+    limited = on;
+    design(false);
+  }
+  bool isLimit() const {
+    return limited;
   }
   const float* getT60() const {
     return t60s;
