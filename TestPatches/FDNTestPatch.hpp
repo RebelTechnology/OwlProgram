@@ -32,7 +32,10 @@
  *                at every band, E the loop's energy sum; within 0.5 dB of
  *                Jot's sqrt(T60(1 kHz) / T60) for long T60s; flat for equal
  *                T60s
- *   blocks       block size, in-place and mono vs stereo leave the output
+ *   fresh        a new FDN, every filter type, renders as one whose ramps
+ *                have run out, to the bit: the correctors start at their
+ *                design, not ramping from flat
+ *   blocks      block size, in-place and mono vs stereo leave the output
  *                unchanged
  *   staged       a redesign while running takes one stage per process()
  *                call (setT60, a group's T60s, a fade's end, the modulated
@@ -562,6 +565,39 @@ public:
     CHECK_CLOSE(20 * log10f(lo), (float)(10 * log10(energy(s, t60[5]) / energy(s, t60[0]))), 0.01f);
     CHECK_CLOSE(20 * log10f(hi), (float)(10 * log10(energy(s, t60[5]) / energy(s, t60[9]))), 0.01f);
     FDN<8, ShelfT60Filter>::destroy(s);
+  }
+
+  // a fresh FDN renders as one whose create()-time ramps, if any, have run out
+  template<size_t N, class A>
+  void testFreshDesign(){
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    const size_t n = 4096;
+    float* a = new float[n];
+    float* b = new float[n];
+    FDN<N, A>* fresh = FDN<N, A>::create(SR, t60);
+    FDN<N, A>* settled = FDN<N, A>::create(SR, t60);
+    impulse(settled, 2 * T60Filter::DEFAULT_RAMP, NULL, false);
+    CHECK(!settled->getCorrector(0)->isRamping());
+    settled->reset();
+    CHECK(!fresh->getCorrector(0)->isRamping());
+    CHECK(!fresh->getCorrector(1)->isRamping());
+    impulse(fresh, n, a);
+    impulse(settled, n, b);
+    float worst = 0;
+    size_t at = 0;
+    for(size_t i = 0; i < n; ++i)
+      if(fabsf(a[i] - b[i]) > worst){
+        worst = fabsf(a[i] - b[i]);
+        at = i;
+      }
+    if(worst > 0){
+      debugMessage("fresh vs settled: worst, at", worst, (float)at);
+    }
+    CHECK(worst == 0);
+    FDN<N, A>::destroy(fresh);
+    FDN<N, A>::destroy(settled);
+    delete[] a;
+    delete[] b;
   }
 
   template<size_t N>
@@ -1615,6 +1651,15 @@ public:
     {
       TEST("tone corrector");
       testCorrector();
+    }
+    {
+      TEST("a fresh FDN is at its design");
+      testFreshDesign<4, TwoStageT60Filter>();
+      testFreshDesign<8, TwoStageT60Filter>();
+      testFreshDesign<16, TwoStageT60Filter>();
+      testFreshDesign<16, ThreeBandT60Filter>();
+      testFreshDesign<8, ShelfT60Filter>();
+      testFreshDesign<4, OnePoleT60Filter>();
     }
     {
       TEST("block size, in place, stereo");

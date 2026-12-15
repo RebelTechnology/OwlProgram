@@ -449,7 +449,8 @@ private:
  * two-stage, about 400 log10f and three 10 x 10 solves each: on a parameter
  * change, not every block); the coefficients then ramp over the filters'
  * ramp length (setRampLength, default 1024 samples), and so does the
- * corrector's make-up gain. Once the FDN runs, a redesign, whether a
+ * corrector's make-up gain. create() leaves every filter at its design,
+ * with no ramp. Once the FDN runs, a redesign, whether a
  * setter's or one that a fade's end or the modulation's return to integer
  * reads starts inside process(), is staged over the next N + 3 process()
  * calls, one filter (or the corrector's T60s) per call
@@ -1738,10 +1739,13 @@ public:
     FDN<N, Attenuation, G, Modulated>* obj = new FDN<N, Attenuation, G, Modulated>(sr, t);
     for(size_t i = 0; i < N; ++i)
       obj->filters[i] = makeFilter((Attenuation*)NULL, sr, (float)obj->delays[i], t);
-    for(size_t ch = 0; ch < 2; ++ch){
+    for(size_t ch = 0; ch < 2; ++ch)
       obj->corrector[ch] = makeFilter((Attenuation*)NULL, sr, sr, c);
+    // the first design applies at once, the correctors' from flat included:
+    // there is no output yet to keep continuous
+    obj->setRampLength(0);
+    for(size_t ch = 0; ch < 2; ++ch)
       unlimit(obj->corrector[ch]);
-    }
     obj->scratch = new float[(N + 1) * CHUNK];
     obj->fadeBuf = obj->scratch + N * CHUNK;
     for(size_t i = 0; i < N; ++i){
@@ -1749,6 +1753,7 @@ public:
       obj->lines[i] = DelayLine<DELAY_INTEGER>::create(max((size_t)obj->delays[i], maxDelay) + 1);
     }
     obj->redesign(true);
+    obj->setRampLength(T60Filter::DEFAULT_RAMP);
     return obj;
   }
   static void destroy(FDN<N, Attenuation, G, Modulated>* obj){
