@@ -250,6 +250,38 @@ public:
       ModulatedDelay<>::destroy(md);
     }
     {
+      TEST("reset and clear keep the phase offset");
+      // a quarter cycle in: the first control point reads near the sine's peak
+      ModulatedDelay<>* a = ModulatedDelay<>::create(1024, SR);
+      ModulatedDelay<>* b = ModulatedDelay<>::create(1024, SR);
+      ModulatedDelay<>* both[2] = {a, b};
+      for(ModulatedDelay<>* md : both){
+        md->setMaxCents(1200);
+        md->setDepth(4);
+        md->setRate(1);
+      }
+      a->setPhase(1.25f);
+      a->reset(DelayTime(500.0f));
+      b->reset(DelayTime(500.0f));
+      b->setPhase(0.25f);
+      float first[64];
+      trace(a, 64, [&](int k, float d){ first[k] = d; });
+      CHECK_CLOSE(first[0], 504, 1e-3);
+      bool same = true;
+      trace(b, 64, [&](int k, float d){ same = same && d == first[k]; });
+      CHECK(same);
+      a->reset(DelayTime(500.0f));
+      same = true;
+      trace(a, 64, [&](int k, float d){ same = same && d == first[k]; });
+      CHECK(same);
+      b->clear(DelayTime(500.0f));
+      same = true;
+      trace(b, 64, [&](int k, float d){ same = same && d == first[k]; });
+      CHECK(same);
+      ModulatedDelay<>::destroy(a);
+      ModulatedDelay<>::destroy(b);
+    }
+    {
       TEST("max delay");
       ModulatedDelay<DELAY_LINEAR>* md = ModulatedDelay<DELAY_LINEAR>::create(1000, SR);
       CHECK(md->getMaxDelay() >= 1000);
