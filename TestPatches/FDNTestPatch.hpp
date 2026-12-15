@@ -67,6 +67,11 @@
  *                over half the T60 the loss took (within 2.5% of the FDN's);
  *                compensation off, or depth 0 once the offsets are back,
  *                gives the FDN's design and, from a reset, its render
+ *   end bands    three-band (N = 8, 16), one-pole and shelf lines make up
+ *                the 8 kHz loss alone: each filter's 8 kHz gain is the
+ *                FDN's plus the loss within 0.2%, Nyquist at most 0 dB;
+ *                3.6 and 7.2 kHz bursts decay at the FDN's T60 within
+ *                2.1%, and at 7.2 kHz closer than with the loss left alone
  *   lossless     a 1 kHz burst's stored energy rises by at most 0.05 dB
  *                (0.2 dB at 1 ms and 8 Hz) and falls by at most 0.5 dB over
  *                2 s; 5-35 sample lines stay within 1 dB above; 40 fades
@@ -1333,6 +1338,51 @@ public:
     CHECK(fabs(t[1] / t[0] - 1) < 0.025);
   }
 
+  // end-band filters make up the 8 kHz octave's loss alone: each line's
+  // gain there is the FDN's plus the loss, at most 0 dB at Nyquist; 4 and 8
+  // kHz bursts decay at the FDN's T60, made up; 8 kHz short by the loss, not
+  template<size_t N, class A>
+  void testEndpointCompensation(const char* name){
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    const size_t band = ModulatedFDN<N, A>::MAKEUP_BAND;
+    const float hz = T60Filter::getBandFrequency(band);
+    FDN<N, A>* p = FDN<N, A>::create(SR, t60);
+    ModulatedFDN<N, A>* g = ModulatedFDN<N, A>::create(SR, t60);
+    g->setModulation(14.4f, 2.5f);
+    const float loss = g->getModulationLoss(band);
+    CHECK(loss > 0.05f);
+    for(size_t i = 0; i < N; ++i){
+      const float made = 20 * log10f(g->getFilter(i)->getMagnitude(hz) / p->getFilter(i)->getMagnitude(hz));
+      CHECK_CLOSE(made, loss, 0.002f * loss);
+      CHECK(g->getFilter(i)->getMagnitude(SR / 2) <= 1.0f);
+      CHECK(g->getFilter(i)->getMagnitude(SR / 2) > p->getFilter(i)->getMagnitude(SR / 2));
+    }
+    FDN<N, A>::destroy(p);
+    ModulatedFDN<N, A>::destroy(g);
+    // where the loss is taken in the 4 and 8 kHz octaves
+    const float bursts[] = {4000 * FDN_LOSS_FREQUENCY, hz * FDN_LOSS_FREQUENCY};
+    for(float b : bursts){
+      double t[3];
+      for(int c = 0; c < 3; ++c){
+        FDN<N, A>* f = FDN<N, A>::create(SR, t60);
+        ModulatedFDN<N, A>* m = ModulatedFDN<N, A>::create(SR, t60);
+        f->setRampLength(0);
+        m->setRampLength(0);
+        m->setModulationCompensation(c == 1);
+        m->setModulation(14.4f, 2.5f);
+        t[c] = c ? burstT60(m, b) : burstT60(f, b);
+        FDN<N, A>::destroy(f);
+        ModulatedFDN<N, A>::destroy(m);
+      }
+      debugMessage(name, b, (float)(t[1] / t[0]), (float)(t[2] / t[0]));
+      CHECK(fabs(t[1] / t[0] - 1) < 0.021);
+      if(b == bursts[1]){
+        CHECK(t[2] / t[0] < 0.99);
+        CHECK(fabs(t[1] / t[0] - 1) < 0.5 * (1 - t[2] / t[0]));
+      }
+    }
+  }
+
   // setDelays(d, false) fades without a redesign; setDelays(d) redesigns
   void testKeepDesign(){
     const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
@@ -1591,6 +1641,13 @@ public:
       testModulationCompensation<4>();
       testModulationCompensation<8>();
       testModulationCompensation<16>();
+    }
+    {
+      TEST("modulated reads: end-band filters make up 8 kHz");
+      testEndpointCompensation<16, ThreeBandT60Filter>("three-band N 16: Hz, T60 ratio made up, not");
+      testEndpointCompensation<8, ThreeBandT60Filter>("three-band N 8: Hz, T60 ratio made up, not");
+      testEndpointCompensation<4, OnePoleT60Filter>("one-pole N 4: Hz, T60 ratio made up, not");
+      testEndpointCompensation<8, ShelfT60Filter>("shelf N 8: Hz, T60 ratio made up, not");
     }
     {
       TEST("modulated reads: lossless bounded");

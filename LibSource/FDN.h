@@ -2,6 +2,7 @@
 #define __FDN_h__
 
 #include <string.h>
+#include <type_traits>
 #include "basicmaths.h"
 #include "SignalProcessor.h"
 #include "DelayLine.h"
@@ -497,9 +498,20 @@ private:
  * loss alone). The loss is the mean of -20 log10 |H| over the fractions of
  * offsets spread evenly over [-depth, depth] (fdnInterpolationLoss); for
  * T60s from 3 s at 31.25 Hz to 0.5 s at 16 kHz the 8 and 16 kHz octaves'
- * T60s then come within 2.1% of their targets. Making it up costs nothing
- * per sample; a change of depth or interpolation redesigns the filters, as
- * setT60() does, only if it moves the loss by more than LOSS_TOLERANCE,
+ * T60s then come within 2.1% of their targets. That holds for the
+ * two-stage filters only, which set each band's gain: a one-pole, shelf
+ * or three-band filter sets only DC, Nyquist (and the three-band's mid),
+ * and its slope above 1 kHz is too gentle for the loss's rise through the
+ * top octaves. Such filters make up the 8 kHz octave's loss alone
+ * (MAKEUP_BAND), raising the Nyquist gain until the gain at 8 kHz is the
+ * T60's plus the loss: for the T60s above, at 0.3 ms and 2.5 Hz, the 4
+ * and 8 kHz octaves land within 2% of the unmodulated FDN's (three-band
+ * at N = 8 and 16, one-pole and shelf at N = 16; 0.7-5.8% short with the
+ * loss left alone), and the 16 kHz octave stays 14-23% short, near the
+ * loss left alone (made up at Nyquist instead, 16 kHz lands but 4 and 8
+ * kHz decay 12-47% long). Making it up costs nothing per sample (a
+ * redesign takes up to five designs of an end-band line filter); a change
+ * of depth or interpolation redesigns the filters, as setT60() does, only if it moves the loss by more than LOSS_TOLERANCE,
  * and once the reads are integer again the filters return to the T60s'
  * design. The loop stays passive (filter gains at most 0 dB, |H| <= 1 at
  * every fraction); a fraction's loss differs from the mean (at 16 kHz, 0
@@ -610,6 +622,13 @@ public:
    * on a 40 ms line
    */
   static constexpr float LOSS_TOLERANCE = 0.01f;
+  /**
+   * The octave band, 8 kHz, at which line filters that take only the end
+   * bands (one-pole, shelf, three-band) make up the interpolation loss
+   */
+  static constexpr size_t MAKEUP_BAND = 8;
+  /** Secant steps on the Nyquist gain for that make-up */
+  static constexpr size_t MAKEUP_PASSES = 4;
   /** A staged redesign's stages, one per process() call: the lines, the corrector's T60s and gains, its two filters */
   static constexpr size_t STAGES = N + 3;
 
@@ -805,6 +824,43 @@ private:
   }
 
   /**
+   * Design line i's filter. An end-band filter makes up MAKEUP_BAND's loss
+   * alone: its Nyquist gain raised, by secant steps from the plain design,
+   * until its gain at that band's centre is the plain design's plus the
+   * loss, at most 0 dB at Nyquist
+   */
+  void designLine(size_t i){
+    float c[BANDS];
+    const float* t = lineT60s(i, c);
+    const float delay = loopDelay(i);
+    if constexpr(Modulated && !std::is_same<Attenuation, TwoStageT60Filter>::value){
+      if(mod.loss[MAKEUP_BAND] != 0){
+        Attenuation* f = filters[i];
+        const float* plain = t60s[i / GROUP_SIZE];
+        const float hz = T60Filter::getBandFrequency(MAKEUP_BAND);
+        design(f, plain, delay);
+        float xa = T60Filter::gainDb(plain[BANDS - 1], delay, sr);
+        float ha = 20 * log10f(f->getMagnitude(hz));
+        const float want = ha + mod.loss[MAKEUP_BAND];
+        float x = min(xa + mod.loss[MAKEUP_BAND], 0.0f);
+        for(size_t pass = 0; pass < MAKEUP_PASSES; ++pass){
+          c[BANDS - 1] = x < 0 ? T60Filter::t60(x, delay, sr) : INFINITY;
+          design(f, c, delay);
+          const float h = 20 * log10f(f->getMagnitude(hz));
+          if(fabsf(h - want) <= 1e-3f * mod.loss[MAKEUP_BAND] || h == ha)
+            break;
+          const float next = min(x + (want - h) * (x - xa) / (h - ha), 0.0f);
+          xa = x;
+          ha = h;
+          x = next;
+        }
+        return;
+      }
+    }
+    design(filters[i], t, delay);
+  }
+
+  /**
    * Each line's extra gain for decayScale, for the delays set: line i's
    * 1 kHz per-pass gain in dB, at its group's T60, times 1 / scale - 1;
    * ramped over the ramp length unless snap
@@ -887,10 +943,8 @@ private:
       return;
     }
     stageLeft = 0;
-    for(size_t i = 0; i < N; ++i){
-      float c[BANDS];
-      design(filters[i], lineT60s(i, c), loopDelay(i));
-    }
+    for(size_t i = 0; i < N; ++i)
+      designLine(i);
     designCorrectorGains(snap);
     for(size_t c = 0; c < 2; ++c)
       design(corrector[c], correctorT60, sr);
@@ -906,8 +960,7 @@ private:
     stageNext = s + 1 == STAGES ? 0 : s + 1;
     --stageLeft;
     if(s < N){
-      float c[BANDS];
-      design(filters[s], lineT60s(s, c), loopDelay(s));
+      designLine(s);
       return;
     }
     if(!correctorFresh)
@@ -1582,7 +1635,11 @@ public:
     static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
     return mod.compensate;
   }
-  /** The interpolation loss the line filters make up at band k, dB per pass (0 while not compensating) */
+  /**
+   * The interpolation loss at band k, dB per pass (0 while not
+   * compensating): what two-stage line filters make up there; end-band
+   * filters make up MAKEUP_BAND's alone
+   */
   float getModulationLoss(size_t k) const {
     static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
     return mod.loss[k];
