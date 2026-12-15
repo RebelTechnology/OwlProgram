@@ -20,6 +20,36 @@ private:
   float rate = 1.0f;
   RepeatMode repeat_mode = REPEAT_NONE;
   static constexpr float MIDDLE_C = 261.6;
+  /**
+   * Applies the repeat mode once pos has left [0, size].
+   * @return false when play has ended (REPEAT_NONE)
+   */
+  bool wrap(){
+    if(pos < 0){
+      if(repeat_mode == REPEAT_REVERSE){
+        rate = fabsf(rate);
+        pos = 0;
+      }else if(repeat_mode == REPEAT_FORWARD){
+        pos += size;
+        if(pos < 0)
+          pos = size;
+      }else{
+        return false;
+      }
+    }else if(pos > size){
+      if(repeat_mode == REPEAT_FORWARD){
+        pos -= size;
+        if(pos > size)
+          pos = 0;
+      }else if(repeat_mode == REPEAT_REVERSE){
+        rate = -fabsf(rate);
+        pos = size;
+      }else{
+        return false;
+      }
+    }
+    return true;
+  }
 public:
 
  SampleOscillator(float sr, FloatArray sample)
@@ -56,68 +86,35 @@ public:
     return generate();
   }
   float generate() {
-    if(pos < 0){
-      if(repeat_mode == REPEAT_REVERSE){
-	rate *= -1;
-	pos = 0;
-      }else{
-	return 0;
-      }
-    }else if(pos > size){
-      if(repeat_mode == REPEAT_FORWARD){
-	pos = 0;
-      }else if(repeat_mode == REPEAT_REVERSE){
-	rate *= -1;
-	pos = size;
-      }else{
-	return 0;
-      }
-    }
+    if(!wrap())
+      return 0;
     float sample = interpolate(pos, buffer);
     pos += rate;
     return sample;
   }
   void generate(FloatArray output){
-    size_t len = output.getSize();
+    const size_t len = output.getSize();
     float* dest = output;
-    if(rate > 0){
-      while(pos + rate*len > size){
-	float remain = size - pos;
-	size_t steps = (size_t)(remain/rate);
-	for(size_t i=0; i<steps; ++i){
-	  *dest++ = interpolate(pos, buffer);
-	  pos += rate;
-	}
-	len -= steps;
-	if(repeat_mode == REPEAT_FORWARD){
-	  pos -= size;
-	}else if(repeat_mode == REPEAT_REVERSE){
-	  rate *= -1;
-	  pos = size;
-	}else{
-	  return;
-	}
+    size_t done = 0;
+    while(done < len){
+      if(!wrap()){
+        output.subArray(done, len - done).clear();
+        return;
       }
-    }else{
-      while(pos + rate*len < 0){
-	float remain = pos;
-	size_t steps = (size_t)(remain/rate);
-	for(size_t i=0; i<steps; ++i){
-	  *dest++ = interpolate(pos, buffer);
-	  pos += rate;
-	}
-	len -= steps;
-	if(repeat_mode == REPEAT_REVERSE){
-	  rate *= -1;
-	  pos = 0;
-	}else{
-	  return;
-	}
+      // Run without boundary checks while pos stays a whole step inside
+      // [0, size], so rounding can't take a read past where generate() wraps.
+      size_t steps = len - done;
+      float room = rate > 0 ? (size - pos) / rate : rate < 0 ? pos / -rate : steps;
+      if(room < steps)
+        steps = max((size_t)room, (size_t)1);
+      float p = pos;
+      const float r = rate;
+      for(size_t i=0; i<steps; ++i){
+        *dest++ = interpolate(p, buffer);
+        p += r;
       }
-    }
-    for(size_t i=0; i<len; ++i){
-      *dest++ = interpolate(pos, buffer);
-      pos += rate;
+      pos = p;
+      done += steps;
     }
   }
   void generate(FloatArray output, FloatArray fm){
@@ -150,19 +147,22 @@ public:
   }
 };
 
+// index is in [0, data.getSize() - 1]; at the last sample the next one is the last again
 template<>
-float SampleOscillator<LINEAR_INTERPOLATION>::interpolate(float index, FloatArray data) {
-  size_t idx = (int)index;
+inline float SampleOscillator<LINEAR_INTERPOLATION>::interpolate(float index, FloatArray data) {
+  size_t last = data.getSize() - 1;
+  size_t idx = min((size_t)index, last);
   float low = data[idx];
-  float high = data[idx + 1];
+  float high = data[min(idx + 1, last)];
   float frac = index - idx;
   return Interpolator::linear(low, high, frac);
 }
 
 template<>
-float SampleOscillator<COSINE_INTERPOLATION>::interpolate(float index, FloatArray data) {
-  size_t idx = (int)index;
-  return Interpolator::cosine(data[idx], data[idx + 1], index - idx);
+inline float SampleOscillator<COSINE_INTERPOLATION>::interpolate(float index, FloatArray data) {
+  size_t last = data.getSize() - 1;
+  size_t idx = min((size_t)index, last);
+  return Interpolator::cosine(data[idx], data[min(idx + 1, last)], index - idx);
 }
 
 typedef SampleOscillator<LINEAR_INTERPOLATION> LinearSampleOscillator;

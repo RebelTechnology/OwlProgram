@@ -49,6 +49,8 @@ enum MidiControlChange {
   MIDI_CC_FREQ_CUTOFF   = 74,
   MIDI_CC_DATA_INCR     = 96,
   MIDI_CC_DATA_DECR     = 97,
+  MIDI_CC_NRPN_LSB      = 98,
+  MIDI_CC_NRPN_MSB      = 99,
   MIDI_CC_RPN_LSB       = 100,
   MIDI_CC_RPN_MSB       = 101,
   MIDI_ALL_SOUND_OFF    = 120,

@@ -6,14 +6,36 @@
 #include "basicmaths.h"
 
 /**
+ * Type of the delta table of a FractionalCircularBuffer<T>: the difference of
+ * two samples spans twice the sample range, so int16_t deltas are int32_t.
+ * int32_t deltas are float: reads interpolate in float anyway, and a 64-bit
+ * delta would need a library call per sample to convert on a Cortex-M
+ */
+template<typename T>
+struct FractionalCircularBufferDelta {
+  typedef T type;
+};
+template<>
+struct FractionalCircularBufferDelta<int16_t> {
+  typedef int32_t type;
+};
+template<>
+struct FractionalCircularBufferDelta<int32_t> {
+  typedef float type;
+};
+
+/**
  * Circular buffer that keeps a delta table of differences for faster fractional delay lines.
- * Note that this class requires twice as much buffer space as CircularBuffer.
+ * Note that this class requires twice as much buffer space as CircularBuffer,
+ * and three times as much for int16_t.
  */
 template<typename T = float>
 class FractionalCircularBuffer {
+public:
+  typedef typename FractionalCircularBufferDelta<T>::type DeltaType;
 private:
   T* data;
-  T* delta;
+  DeltaType* delta;
   const size_t size;
   size_t writepos = 0;
   float readpos = 0;
@@ -23,17 +45,24 @@ protected:
    * Update an entry in the internal data and delta tables
    */
   inline T update(T previous, T current, size_t i){
-    delta[i] = previous - current;
+    delta[i] = (DeltaType)previous - (DeltaType)current;
     data[i] = current;
     return current;
   }
 
   /**
-   * Convert an interpolated value to T: integer types round to nearest, halves
-   * away from zero, rather than truncate towards zero. The remainder is taken
-   * after truncating because value + 0.5f can round up in float (0.49999997f)
+   * Convert an interpolated value to T
    */
   static inline T fromFloat(float value){
+    return roundToNearest(value);
+  }
+
+  /**
+   * Round to nearest, halves away from zero, rather than truncate towards zero.
+   * The remainder is taken after truncating because value + 0.5f can round up
+   * in float (0.49999997f)
+   */
+  static inline T roundToNearest(float value){
     T whole = (T)value;
     float rem = value - (float)whole;
     if(rem >= 0.5f)
@@ -44,7 +73,7 @@ protected:
   }
 public:
   FractionalCircularBuffer(): data(NULL), delta(NULL), size(0){}
-  FractionalCircularBuffer(T* data, T* delta, size_t size) : data(data), delta(delta), size(size){}
+  FractionalCircularBuffer(T* data, DeltaType* delta, size_t size) : data(data), delta(delta), size(size){}
 
   size_t getSize() const {
     return size;
@@ -54,7 +83,7 @@ public:
     return data;
   }
 
-  T* getDelta() {
+  DeltaType* getDelta() {
     return delta;
   }
   
@@ -122,7 +151,7 @@ public:
 	run = len;
       len -= run;
       T* pdata = data+idx;
-      T* pdelta = delta+idx+1;
+      DeltaType* pdelta = delta+idx+1;
       while(run--)
 	*dst++ = fromFloat(*pdata++ - fraction*(*pdelta++));
       if(len){
@@ -266,7 +295,7 @@ public:
   void setAll(const T value){
     for(size_t i=0; i<size; ++i){
       data[i] = value;
-      delta[i] = value;
+      delta[i] = 0;
     }
   }
 
@@ -279,7 +308,7 @@ public:
   }
 
   static FractionalCircularBuffer<T>* create(size_t len){
-    FractionalCircularBuffer<T>* obj = new FractionalCircularBuffer<T>(new T[len], new T[len], len);
+    FractionalCircularBuffer<T>* obj = new FractionalCircularBuffer<T>(new T[len], new DeltaType[len], len);
     obj->clear();
     return obj;
   }
@@ -294,6 +323,19 @@ public:
 template<>
 inline float FractionalCircularBuffer<float>::fromFloat(float value){
   return value;
+}
+
+/**
+ * Saturate: INT32_MAX is 2^31 in float, and an interpolation between full-scale
+ * samples can round past either end, out of range for the cast
+ */
+template<>
+inline int32_t FractionalCircularBuffer<int32_t>::fromFloat(float value){
+  if(value >= 2147483648.0f)
+    return INT32_MAX;
+  if(value <= -2147483648.0f)
+    return INT32_MIN;
+  return roundToNearest(value);
 }
 
 typedef FractionalCircularBuffer<float> FractionalCircularFloatBuffer;
