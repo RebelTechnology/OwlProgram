@@ -111,11 +111,17 @@ test: $(TESTPATCHES)/PatchTest.cpp $(DEPS) $(OBJS)
 	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchTest.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/$@
 	@$(RUNENV) $(TESTBUILD)/$@
 
-# each TestPatches/HeaderTests/*.cpp is a translation unit that includes one header first
+# each TestPatches/HeaderTests/*.cpp is a translation unit that includes one header first.
+# _GLIBCXX_MATH_H marks libstdc++'s <math.h> wrapper as already included, so <math.h> no
+# longer puts std::isfinite, std::fabs and the other <cmath> overloads in the global
+# namespace. A patch library build that gets its maths from <cmath> alone has no global
+# isfinite either: an unqualified call fails there ("'isfinite' was not declared"), and
+# here (StrictMathHeaderTest.cpp checks the flag still has that effect).
+HEADER_TEST_FLAGS = -D_GLIBCXX_MATH_H
 HEADER_TESTS = $(wildcard $(TESTPATCHES)/HeaderTests/*.cpp)
 header-tests:
 	@for src in $(HEADER_TESTS) ; do \
-		$(CXX) -fsyntax-only $(CPPFLAGS) $(CXXFLAGS) $$src || exit 1;\
+		$(CXX) -fsyntax-only $(CPPFLAGS) $(CXXFLAGS) $(HEADER_TEST_FLAGS) $$src || exit 1;\
 	done
 
 # compile and generate dependency info

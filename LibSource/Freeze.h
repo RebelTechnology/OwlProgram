@@ -276,14 +276,6 @@ public:
     return obj;
   }
 
-  /**
-   * createFadeTime(sr, fadeSeconds, feedback); with three arguments the
-   * call cannot reach create(fadeLength, feedback)
-   */
-  static Freeze* create(float sr, float fadeSeconds, float feedback){
-    return createFadeTime(sr, fadeSeconds, feedback);
-  }
-
   static void destroy(Freeze* obj){
     delete obj;
   }
