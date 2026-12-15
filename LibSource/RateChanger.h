@@ -223,18 +223,22 @@ private:
       return r;
     float l = log2f(r);
     float best = 1, bestDistance = 1e9f;
+    bool targetOnScale = false;
     for(size_t i=0; i<n; ++i){
       float c = scaleRatio(scale, i);
       if(c < minRatio*0.9999f)
         break;
+      if(c == target)
+        targetOnScale = true;
       float d = fabsf(log2f(c) - l);
       if(d < bestDistance){
         bestDistance = d;
         best = c;
       }
     }
-    if(best != target && target >= minRatio*0.9999f){
-      // keep the current step until the request is clearly nearer the new one
+    if(best != target && targetOnScale){
+      // keep the current step until the request is clearly nearer the new one;
+      // a target off the scale (a free ratio, another scale's step) snaps at once
       float lt = log2f(target), lb = log2f(best);
       if(fabsf(l - lt) < bestDistance + hysteresis*fabsf(lt - lb))
         return target;

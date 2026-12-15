@@ -325,6 +325,17 @@ public:
       CHECK_EQUAL(rc->getTargetRatio(), 1.0f);
       rc->setScale(RATE_FREE);
       CHECK_CLOSE(rc->getTargetRatio(), exp2f(-0.35f), 1e-6f);
+      // a free ratio snaps when a scale is set, however near it is to the midpoint
+      rc->setRatio(0.574f);
+      CHECK_EQUAL(rc->getTargetRatio(), 0.574f);
+      rc->setScale(RATE_OCTAVES);
+      CHECK_EQUAL(rc->getTargetRatio(), 0.5f);
+      // and a step of one scale that is not a step of the next
+      rc->setScale(RATE_FIFTHS);
+      rc->setRatio(0.66f);
+      CHECK_EQUAL(rc->getTargetRatio(), 2.0f/3);
+      rc->setScale(RATE_OCTAVES);
+      CHECK_EQUAL(rc->getTargetRatio(), 0.5f);
       RateChanger::destroy(rc);
     }
     delete[] in;
