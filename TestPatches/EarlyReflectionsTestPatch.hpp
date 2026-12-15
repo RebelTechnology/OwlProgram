@@ -339,11 +339,222 @@ public:
     EarlyReflections::destroy(b);
   }
 
+  /** Output c's impulse response from the table, each group through its shelf, in double */
+  static void groupReference(EarlyReflections* er, size_t c, double* ref, size_t n){
+    double* x = new double[n];
+    memset(ref, 0, n * sizeof(double));
+    for(size_t j = 0; j < EarlyReflections::MAX_GROUPS; ++j){
+      memset(x, 0, n * sizeof(double));
+      bool any = false;
+      for(size_t m = 0; m < er->getTapCount(c); ++m){
+        if(er->getTapGroup(c, m) == j){
+          x[er->getTapOffset(c, m)] += er->getTapGain(c, m);
+          any = true;
+        }
+      }
+      if(!any)
+        continue;
+      const double low = er->getGroupLow(j), high = er->getGroupHigh(j);
+      if(low == 1 && high == 1){
+        for(size_t i = 0; i < n; ++i)
+          ref[i] += x[i];
+        continue;
+      }
+      const double K = tan(M_PI * er->getGroupFrequency(j) / SR);
+      const double b0 = (low * K + high) / (K + 1), b1 = (low * K - high) / (K + 1), a1 = (K - 1) / (K + 1);
+      double x1 = 0, y1 = 0;
+      for(size_t i = 0; i < n; ++i){
+        double y = b0 * x[i] + b1 * x1 - a1 * y1;
+        x1 = x[i];
+        y1 = y;
+        ref[i] += y;
+      }
+    }
+    delete[] x;
+  }
+
+  void testGroups(){
+    TEST("EarlyReflections groups: taps keep their group, merge only within it");
+    EarlyReflections* er = EarlyReflections::create(SR, 0.05f, 16, 2);
+    er->setFadeLength(0);
+    const float t[] = {0.001f, 0.001f, 0.002f, 0.001f, 0.003f, 0.0040001f, 0.004f};
+    const float g[] = {0.5f, 0.25f, -0.5f, 0.125f, 0.3f, 0.2f, 0.1f};
+    const uint8_t q[] = {1, 0, 2, 1, 3, 2, 9}; // 9: the last group
+    er->setTaps(t, g, 7, q);
+    CHECK_EQUAL((float)er->getPatternCount(0), 7.0f);
+    CHECK_EQUAL((float)er->getPatternGroup(0, 5), 3.0f); // 0.004 s, sorted before 0.0040001 s
+    // 48: group 1 (0.5 + 0.125, around group 0's tap) and group 0; 96, 144;
+    // 192: groups 3 and 2, in time order
+    CHECK_EQUAL((float)er->getTapCount(0), 6.0f);
+    const uint32_t offsets[] = {48, 48, 96, 144, 192, 192};
+    const size_t groups[] = {1, 0, 2, 3, 3, 2};
+    const float gains[] = {0.625f, 0.25f, -0.5f, 0.3f, 0.1f, 0.2f};
+    for(size_t m = 0; m < 6; ++m){
+      CHECK_EQUAL((float)er->getTapOffset(0, m), (float)offsets[m]);
+      CHECK_EQUAL((float)er->getTapGroup(0, m), (float)groups[m]);
+      CHECK_CLOSE(er->getTapGain(0, m), gains[m], 1e-7f);
+    }
+
+    TEST("EarlyReflections groups: unfiltered groups render as one group, bit for bit");
+    EarlyReflections* plain = EarlyReflections::create(SR, 0.1f, 64, 2);
+    EarlyReflections* grouped = EarlyReflections::create(SR, 0.1f, 64, 2);
+    plain->scatter(40, 0.08f, EarlyReflections::DECAY, 0.3f, 5);
+    float tt[40], gg[40];
+    uint8_t qq[40];
+    for(size_t c = 0; c < 2; ++c){
+      for(size_t m = 0; m < 40; ++m){
+        tt[m] = plain->getPatternTime(c, m);
+        gg[m] = plain->getPatternGain(c, m);
+        qq[m] = m % 4;
+      }
+      grouped->setTaps(c, tt, gg, 40, qq);
+    }
+    grouped->setGroupFilter(2, 1, 1, 3000); // still unfiltered
+    const size_t n = 8192;
+    float* x = new float[n];
+    float* y[2] = {new float[n], new float[n]};
+    float* z[2] = {new float[n], new float[n]};
+    RandomSource rng(11);
+    for(size_t i = 0; i < n; ++i)
+      x[i] = rng.nextBipolar();
+    for(size_t i = 0; i < n; i += 32){
+      plain->process(x + i, y[0] + i, y[1] + i, 32);
+      grouped->process(x + i, z[0] + i, z[1] + i, 32);
+    }
+    CHECK(memcmp(y[0], z[0], n * sizeof(float)) == 0 && memcmp(y[1], z[1], n * sizeof(float)) == 0);
+
+    TEST("EarlyReflections groups: shelf coefficients give low at DC and high at Nyquist");
+    grouped->setFadeLength(0);
+    grouped->setGroupFilter(1, 0.8f, 0.2f, 2000);
+    grouped->setGroupFilter(2, 1.0f, 0.0f, 6000);
+    grouped->setGroupFilter(3, 0.5f, 0.5f, 500);
+    float b0, b1, a1;
+    grouped->getGroupCoefficients(1, &b0, &b1, &a1);
+    CHECK_CLOSE((b0 + b1) / (1 + a1), 0.8f, 1e-5f);
+    CHECK_CLOSE((b0 - b1) / (1 - a1), 0.2f, 1e-5f);
+    grouped->getGroupCoefficients(2, &b0, &b1, &a1);
+    CHECK_CLOSE((b0 - b1) / (1 - a1), 0.0f, 1e-6f);
+    // the one-pole lowpass is 3 dB down at its frequency
+    {
+      const double w = 2 * M_PI * 6000 / SR;
+      double re = b0 + b1 * cos(w), im = -b1 * sin(w), dre = 1 + a1 * cos(w), dim = -a1 * sin(w);
+      double mag = sqrt((re * re + im * im) / (dre * dre + dim * dim));
+      CHECK_CLOSE((float)mag, (float)M_SQRT1_2, 1e-4f);
+    }
+    grouped->getGroupCoefficients(3, &b0, &b1, &a1);
+    CHECK_CLOSE(b0, 0.5f, 1e-6f);
+    CHECK_CLOSE(b1 / a1, 0.5f, 1e-5f);
+
+    TEST("EarlyReflections groups: filtered impulse response at every block length");
+    const size_t lens[] = {1, 7, 32, 64, 65, 100, 256};
+    const size_t N = 6000;
+    float* h = new float[N];
+    double* ref = new double[N];
+    for(size_t c = 0; c < 2; ++c){
+      groupReference(grouped, c, ref, N);
+      for(size_t len : lens){
+        impulse(grouped, h, N, len, c);
+        double worst = 0;
+        for(size_t i = 0; i < N; ++i)
+          worst = max(worst, fabs(h[i] - ref[i]));
+        CHECK(worst < 1e-6);
+        if(worst >= 1e-6)
+          debugMessage("output, block, worst", (float)c, (float)len, (float)worst);
+      }
+    }
+
+    TEST("EarlyReflections groups: a filter change while running crossfades, then settles");
+    EarlyReflections* after = EarlyReflections::create(SR, 0.1f, 64, 2);
+    for(size_t c = 0; c < 2; ++c){
+      for(size_t m = 0; m < 40; ++m){
+        tt[m] = grouped->getPatternTime(c, m);
+        gg[m] = grouped->getPatternGain(c, m);
+        qq[m] = grouped->getPatternGroup(c, m);
+      }
+      after->setTaps(c, tt, gg, 40, qq);
+    }
+    for(size_t j = 0; j < EarlyReflections::MAX_GROUPS; ++j)
+      after->setGroupFilter(j, grouped->getGroupLow(j), grouped->getGroupHigh(j), grouped->getGroupFrequency(j));
+    after->setGroupFilter(1, 0.6f, 0.05f, 1500);
+    grouped->clear();
+    grouped->setFadeLength(512);
+    const size_t at = 2048;
+    for(size_t i = 0; i < n; i += 32){
+      if(i == at){
+        grouped->setGroupFilter(1, 0.6f, 0.05f, 1500);
+        CHECK(grouped->isFading());
+      }
+      grouped->process(x + i, z[0] + i, z[1] + i, 32);
+      after->process(x + i, y[0] + i, y[1] + i, 32);
+    }
+    CHECK(!grouped->isFading());
+    // the old state carried into the new filter dies out with its pole (1500 Hz: tens of samples)
+    float late = 0;
+    for(size_t i = at + 1024; i < n; ++i)
+      late = max(late, max(fabsf(z[0][i] - y[0][i]), fabsf(z[1][i] - y[1][i])));
+    CHECK(late < 1e-5f);
+    if(late >= 1e-5f)
+      debugMessage("after the fade, worst", late);
+    // no step: the largest sample-to-sample change in the fade is the signal's own
+    float step = 0, own = 0;
+    for(size_t i = at; i < at + 512; ++i)
+      step = max(step, fabsf(z[0][i] - z[0][i - 1]));
+    for(size_t i = 1; i < at; ++i)
+      own = max(own, fabsf(z[0][i] - z[0][i - 1]));
+    CHECK(step <= 1.5f * own);
+
+    TEST("EarlyReflections groups: setRoom() puts each reflection order in its group");
+    EarlyReflections* room = EarlyReflections::create(SR, 0.2f, 1024, 1);
+    EarlyReflections::Room r;
+    r.reflection = 0.7f;
+    r.order = 4;
+    r.direct = true;
+    r.groups = 3;
+    room->setRoom(r);
+    const double s[3] = {r.source[0], r.source[1], r.source[2]};
+    const double l[3] = {r.listener[0], r.listener[1], r.listener[2]};
+    const double d0 = dist(s, l);
+    bool ordered = true;
+    size_t counts[3] = {0, 0, 0};
+    for(size_t m = 0; m < room->getPatternCount(0); ++m){
+      double order = log(room->getPatternGain(0, m) * room->getPatternTime(0, m) * 343.0 / d0) / log(0.7);
+      int o = (int)floor(order + 0.5);
+      size_t want = (size_t)(min(max(o, 1), 3) - 1);
+      ordered = ordered && room->getPatternGroup(0, m) == want;
+      counts[room->getPatternGroup(0, m)]++;
+    }
+    CHECK(ordered);
+    // order 0 and 1: 1 + 6; order 2: 18; orders 3 and 4: 38 + 66
+    CHECK_EQUAL((float)counts[0], 7.0f);
+    CHECK_EQUAL((float)counts[1], 18.0f);
+    CHECK_EQUAL((float)counts[2], 104.0f);
+    r.groups = 1;
+    room->setRoom(r);
+    bool zero = true;
+    for(size_t m = 0; m < room->getPatternCount(0); ++m)
+      zero = zero && room->getPatternGroup(0, m) == 0;
+    CHECK(zero);
+
+    delete[] x;
+    for(size_t c = 0; c < 2; ++c){
+      delete[] y[c];
+      delete[] z[c];
+    }
+    delete[] h;
+    delete[] ref;
+    EarlyReflections::destroy(er);
+    EarlyReflections::destroy(plain);
+    EarlyReflections::destroy(grouped);
+    EarlyReflections::destroy(after);
+    EarlyReflections::destroy(room);
+  }
+
   EarlyReflectionsTestPatch(){
     testTaps();
     testProcess();
     testRoom();
     testScatter();
     testFade();
+    testGroups();
   }
 };

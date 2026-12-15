@@ -2,7 +2,9 @@
  * Host micro-benchmark: EarlyReflections (EarlyReflections.h) at block size
  * 32, mono and stereo: scattered tables of 16 to 256 taps over 80 ms, a
  * shoebox room to order 3 (62 images per output, fewer taps where two share a sample), and the same room during
- * a size crossfade (both tables rendered). Prints taps per output, ns and
+ * a size crossfade (both tables rendered); then the same tables with their
+ * taps in filtered groups (scatter: tap m in group m % 4; room: one group
+ * per reflection order, three groups), to show the groups' cost. Prints taps per output, ns and
  * timestamp counter cycles (x86 only; the TSC runs at the nominal clock, not
  * the boosted one) per sample, cycles per tap, and the cost of one setter
  * (scatter() or setRoom()). Relative figures for one machine only: device
@@ -61,14 +63,34 @@ static Cost best(long count, F f){
 
 enum Kind { SCATTER, ROOM, FADING };
 
-static void run(const char* name, Kind kind, size_t taps, size_t outputs){
+// filtered groups: 0 for none
+
+static void run(const char* name, Kind kind, size_t taps, size_t outputs, size_t groups = 0){
   EarlyReflections* er = EarlyReflections::create(SR, 0.15f, 256, outputs);
   EarlyReflections::Room room;
+  room.groups = groups ? (int)groups : 1;
+  for(size_t j = 0; j < groups; ++j)
+    er->setGroupFilter(j, 0.9f - 0.1f * j, 0.5f - 0.1f * j, 2000.0f + 1000.0f * j);
   auto setup = [&](int r){
-    if(kind == SCATTER)
+    if(kind == SCATTER){
       er->scatter(taps, 0.08f, EarlyReflections::DECAY, 0.3f, r);
-    else
+      if(groups){
+        // the scattered pattern again, tap m in group m % groups
+        float t[256], g[256];
+        uint8_t q[256];
+        for(size_t c = 0; c < outputs; ++c){
+          size_t n = er->getPatternCount(c);
+          for(size_t m = 0; m < n; ++m){
+            t[m] = er->getPatternTime(c, m);
+            g[m] = er->getPatternGain(c, m);
+            q[m] = (uint8_t)(m % groups);
+          }
+          er->setTaps(c, t, g, n, q);
+        }
+      }
+    }else{
       er->setRoom(room);
+    }
   };
   setup(0);
   static float in[BLOCK], left[BLOCK], right[BLOCK];
@@ -113,5 +135,9 @@ int main(){
   run("room order 3", ROOM, 0, 1);
   run("room order 3", ROOM, 0, 2);
   run("room order 3, size fading", FADING, 0, 2);
+  run("scatter 64 taps, 4 groups", SCATTER, 64, 1, 4);
+  run("scatter 64 taps, 4 groups", SCATTER, 64, 2, 4);
+  run("room order 3, 3 groups", ROOM, 0, 2, 3);
+  run("room order 3, 3 groups, fading", FADING, 0, 2, 3);
   return 0;
 }
