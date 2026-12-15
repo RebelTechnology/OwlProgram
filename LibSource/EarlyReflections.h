@@ -151,6 +151,7 @@ private:
   size_t fadeLength;
   size_t fadeTotal, fadePosition;
   bool fading, pending, running;
+  bool blocked = false;
 
   EarlyReflections(float sr, float maxLength, size_t maxTaps, size_t outputs)
     : outputs(outputs), capacity(max(maxTaps, (size_t)1)), sr(sr), maxLength(maxLength), size(1),
@@ -324,6 +325,57 @@ private:
       out[i] += g * p[i - n];
   }
 
+  /**
+   * out[i] += g[0] p[0][i] + ... + g[3] p[3][i]: four taps in one pass, four
+   * samples at a time, so out is loaded and stored once per four taps and
+   * the four sums are independent (the Cortex-M7 doesn't wait on one
+   * multiply-add's result for the next)
+   */
+  static void accumulate4(const float* const* p, const float* g, float* out, size_t len){
+    const float* p0 = p[0];
+    const float* p1 = p[1];
+    const float* p2 = p[2];
+    const float* p3 = p[3];
+    const float g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3];
+    size_t i = 0;
+    for(; i + 4 <= len; i += 4){
+      float o0 = out[i], o1 = out[i + 1], o2 = out[i + 2], o3 = out[i + 3];
+      o0 += g0 * p0[i]; o1 += g0 * p0[i + 1]; o2 += g0 * p0[i + 2]; o3 += g0 * p0[i + 3];
+      o0 += g1 * p1[i]; o1 += g1 * p1[i + 1]; o2 += g1 * p1[i + 2]; o3 += g1 * p1[i + 3];
+      o0 += g2 * p2[i]; o1 += g2 * p2[i + 1]; o2 += g2 * p2[i + 2]; o3 += g2 * p2[i + 3];
+      o0 += g3 * p3[i]; o1 += g3 * p3[i + 1]; o2 += g3 * p3[i + 2]; o3 += g3 * p3[i + 3];
+      out[i] = o0; out[i + 1] = o1; out[i + 2] = o2; out[i + 3] = o3;
+    }
+    for(; i < len; ++i)
+      out[i] += g0 * p0[i] + g1 * p1[i] + g2 * p2[i] + g3 * p3[i];
+  }
+
+  /**
+   * accumulate() of every tap, four at a time where none of the four
+   * wraps round the line; a tap that wraps goes on its own
+   */
+  static void renderBlocked(const float* data, size_t mask, size_t base, const uint32_t* k, const float* g,
+                            size_t count, float* out, size_t len){
+    size_t m = 0;
+    while(m < count){
+      const float* p[4];
+      size_t j = 0;
+      for(; j < 4 && m + j < count; ++j){
+        const size_t start = (base - k[m + j]) & mask;
+        if(start + len > mask + 1)
+          break;
+        p[j] = data + start;
+      }
+      if(j == 4){
+        accumulate4(p, g + m, out, len);
+        m += 4;
+      }else{
+        accumulate(data, mask, base - k[m], g[m], out, len);
+        ++m;
+      }
+    }
+  }
+
   /** Output c of table t for the chunk, the last len samples written */
   void render(Table* t, size_t c, float* out, size_t len){
     const float* data = line->getData();
@@ -334,6 +386,10 @@ private:
     memset(out, 0, len * sizeof(float));
     const uint32_t active = t->active[c];
     if(active == 0){
+      if(blocked){
+        renderBlocked(data, mask, base, k, g, t->count[c], out, len);
+        return;
+      }
       for(size_t m = 0; m < t->count[c]; ++m)
         accumulate(data, mask, base - k[m], g[m], out, len);
       return;
@@ -519,6 +575,19 @@ public:
   }
   float getSize() const {
     return size;
+  }
+  /**
+   * Render four taps per pass over the chunk instead of one (tables with no
+   * filtered group; a filtered table renders as before). The same sums in
+   * another order, so the output differs from the default by float
+   * rounding; on the Cortex-M7 it takes about a third of the instructions
+   * per tap. Off by default.
+   */
+  void setBlockedRender(bool on){
+    blocked = on;
+  }
+  bool isBlockedRender() const {
+    return blocked;
   }
   /** Crossfade length for table changes, in samples; 0 changes at once */
   void setFadeLength(size_t samples){
