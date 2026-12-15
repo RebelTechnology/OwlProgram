@@ -1,3 +1,4 @@
+#include <stdint.h>
 /* fast log lookup table, precision 8, size 256 */
 const uint32_t fast_log_precision = 8;
 const uint32_t fast_log_table_size = 256;

@@ -3,6 +3,7 @@
 
 #include "FloatArray.h"
 #include "SignalProcessor.h"
+#include "AudioBuffer.h"
 
 #define SVF_COMPUTE_BOUNDED
 

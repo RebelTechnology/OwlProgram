@@ -1,8 +1,9 @@
 #ifndef __SmoothValue_h__
 #define __SmoothValue_h__
 
-#include "message.h"
 #include "SimpleValue.h"
+#include "basicmaths.h"
+#include "message.h"
 
 /**
  * Applies exponential smoothing to a scalar value.
