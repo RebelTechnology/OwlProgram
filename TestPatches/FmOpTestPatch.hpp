@@ -1089,6 +1089,40 @@ public:
       FmVoice::destroy(v);
     }
     {
+      TEST("FmVoice: reset() then setPatch() renders the same after any prior patch");
+      // a held feedback-7 or feedback-0 voice before reset(), then a
+      // feedback-5 patch; and setPatch() before reset() in a third voice
+      uint8_t ol6[6] = {0, 0, 0, 0, 0, 99};
+      FmPatch p = flatPatch(32, ol6);
+      p.feedback = 5;
+      const size_t n = 4800;
+      float* y[3];
+      for(int i = 0; i < 3; ++i){
+        FmVoice* v = FmVoice::create(SR, 32, table);
+        FmPatch prior = p;
+        prior.feedback = i == 0 ? 7 : 0;
+        v->setPatch(prior);
+        v->noteOn(57, 100);
+        y[i] = new float[n];
+        v->generate(FloatArray(y[i], n));
+        if(i < 2){
+          v->reset();
+          v->setPatch(p);
+        }else{
+          v->setPatch(p);
+          v->reset();
+        }
+        CHECK_EQUAL(v->getFeedbackScale(), FmVoice::feedbackScale(5));
+        v->noteOn(57, 100);
+        v->generate(FloatArray(y[i], n));
+        FmVoice::destroy(v);
+      }
+      CHECK(memcmp(y[0], y[1], n * sizeof(float)) == 0);
+      CHECK(memcmp(y[0], y[2], n * sizeof(float)) == 0);
+      for(int i = 0; i < 3; ++i)
+        delete[] y[i];
+    }
+    {
       TEST("FmVoice: release, isActive and chunked generate");
       uint8_t ol[6] = {99, 80, 0, 0, 0, 0};
       FmPatch p = flatPatch(1, ol);
