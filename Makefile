@@ -221,7 +221,7 @@ grind: $(DEPS) ## run valgrind on patch natively
 header-check: ## check that every LibSource header compiles on its own
 	@$(MAKE) -s -f native.mk header-check
 
-tests: ## run all unit tests
+tests: clean ## run all unit tests
 	@for nm in $(TESTS) ; do \
 		$(MAKE) -s TEST=$$nm test || exit;\
 	done
