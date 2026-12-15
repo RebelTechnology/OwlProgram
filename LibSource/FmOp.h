@@ -1137,6 +1137,9 @@ private:
   float amDepth[OPS];
   float fbScale = 0;
   float fbNow = 0;
+  // set by reset(): the first block starts feedback at the patch's scale
+  // then, so reset() and setPatch() may come in either order
+  bool fbFromPatch = true;
   float bend = 0;
   float limit;
   float outGain = 1;
@@ -1300,7 +1303,7 @@ public:
       gain[k] = 0;
       alpha[k] = FmAlgo::MOD_CYCLES;
     }
-    fbNow = fbScale;
+    fbFromPatch = true;
     algo->reset();
   }
   /** Key n (MIDI) on at velocity 0-127; retriggers from the present levels */
@@ -1349,7 +1352,7 @@ public:
   }
   /** The feedback scale (phase cycles a unit) after the index and spectrum limits */
   float getFeedbackScale() const {
-    return fbNow;
+    return fbFromPatch ? fbScale : fbNow;
   }
   float getOperatorFrequency(int k) const {
     return ops[k].getFrequency(sr);
@@ -1381,6 +1384,10 @@ private:
       g1[k] = l > FmEnvelope::FLOOR ? FmEnvelope::levelToGain(l) : 0;
     }
     const FmAlgo::Routing& r = FmAlgo::routing(patch.algorithm);
+    if(fbFromPatch){
+      fbNow = fbScale;
+      fbFromPatch = false;
+    }
     float fbCap = fbScale;
     if(fbMode == FEEDBACK_SPECTRUM_LIMIT && fbScale > 0 && limit > 0 && r.fbTo == r.fbFrom){
       float beta = 2 * (float)M_PI * fbScale * g1[r.fbTo - 1];
