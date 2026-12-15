@@ -63,7 +63,16 @@ struct PlateModel {
  * over ten minutes, most near Nyquist, without growing); the mapping
  * from e to the frequency is well conditioned down to DC, where the direct
  * two-pole form loses its frequency in single precision.
- * r = 10^(-3 / (T60 fs)). The state's orbit is an ellipse whose y extent is
+ * r = 10^(-3 / (T60 fs)). For a long T60, r is within a few float steps
+ * of 1: a float r sets the decay only roughly (5% off at 229 s, 48 kHz),
+ * and a per-sample loss of a few steps of the state's own precision is
+ * rounded with a bias. So the state also takes the rest of the loss,
+ * r / float(r), once every CHUNK samples of the stream (whatever the block
+ * length): x and y gain x c and y c, c = CHUNK (r / float(r) - 1), from
+ * 1 - r computed to full precision; and where 1 - r is below LOSS_ONLY
+ * (a T60 above 75 s at 48 kHz) float(r) is 1, so all the loss is in that
+ * step, a step below 6e-5 of the level. A T60 is within 0.2% up to 300 s
+ * (0.5% at 1000 s). The state's orbit is an ellipse whose y extent is
  * b / cos(theta / 2) for an impulse of b; c = cos(theta / 2) brings each
  * mode's output amplitude to b gL, b gR (exactly at r = 1).
  *
@@ -76,12 +85,13 @@ struct PlateModel {
  *
  * Only the first getModeCount() modes are processed: the cost is that count
  * times eight floating-point operations per sample (modes go in pairs, which
- * share the input and output loads), about twice that in a ramped call. Modes dropped
+ * share the input and output loads), plus two every CHUNK samples, about
+ * twice that in a ramped call. Modes dropped
  * by a smaller count fade out over the next call, then stop, and their state
  * is cleared.
  *
- * Memory: 17 floats per mode, allocated by create() (first the 7 that
- * process() reads every sample); nothing while processing. Setters compute a sine, a cosine and an exponential per mode;
+ * Memory: 19 floats per mode, allocated by create() (first the 8 that
+ * process() reads: 7 every sample, one every CHUNK); nothing while processing. Setters compute a sine, a cosine and an exponential per mode;
  * setPlate() also sorts the modes by frequency (so a plate change moves each
  * mode to the plate's mode of the same rank): call them on a change, not
  * every block.
@@ -90,20 +100,25 @@ class ModalBank {
 public:
   static constexpr size_t CHUNK = 32;
   static constexpr float MAX_FREQUENCY = 0.49f; // of fs
+  // 1 - r below which r is 1 and the loss is all in the CHUNK step: 32
+  // float steps below 1 (a T60 of 75 s at 48 kHz)
+  static constexpr float LOSS_ONLY = 1.9073486e-6f; // 2^-19
 
 private:
   struct Resonator {
     float x, y;  // state
     float e, r;  // coefficients
     float b, l, rr; // input gain, output gains (times c)
+    float loss;  // CHUNK (r / float(r) - 1): the rest of r over CHUNK samples
   };
   struct Target {
-    float e, r, b, l, rr;
+    float e, r, b, l, rr, loss;
   };
   float sr;
   size_t size;
   size_t count;   // modes in use
   size_t active;  // modes processed: count, or more while dropped ones fade
+  size_t phase;   // samples since the last loss step
   bool changed;
   Resonator* res;
   Target* target;
@@ -113,11 +128,21 @@ private:
     const ModalMode& m = modes[i];
     float f = clamp(m.frequency, 0.0f, MAX_FREQUENCY * sr);
     float half = (float)M_PI * f / sr;
-    float r = m.t60 > 0 ? expf(-6.9077553f / (m.t60 * sr)) : 1.0f;
+    // d = 1 - r to full precision (below 0.01, its series to a^3: within
+    // 5e-8 of d); float(r)'s own 1 - r is exact (r in [1/2, 1]). The
+    // volatile keeps -ffast-math from folding (1 - (1 - d)) - d to 0.
+    float a = m.t60 > 0 ? 6.9077553f / (m.t60 * sr) : 0.0f;
+    float d = a < 0.01f ? a * (1 - a * (0.5f - a * (1.0f / 6))) : 1 - expf(-a);
+    volatile float v = d < LOSS_ONLY ? 1 : 1 - d;
+    float r = v;
+    v = 1 - r;
     float c = cosf(half);
     Target& t = target[i];
     t.e = 2 * sinf(half);
     t.r = r;
+    // r / float(r) - 1 is (v - d) / r: the divide would move the decay
+    // rate by under 1e-7 of itself
+    t.loss = CHUNK * (v - d);
     t.b = m.input;
     t.l = m.left * c;
     t.rr = m.right * c;
@@ -168,6 +193,14 @@ private:
     a->e = e; a->r = min(r, 1.0f); a->b = b; a->l = l; a->rr = q;
   }
 
+  // the rest of each mode's loss over CHUNK samples
+  static void processLoss(Resonator* a, size_t n){
+    for(size_t i = 0; i < n; ++i){
+      a[i].x += a[i].x * a[i].loss;
+      a[i].y += a[i].y * a[i].loss;
+    }
+  }
+
   // a dropped mode's target: silent
   static Target fade(Target t){
     t.b = t.l = t.rr = 0;
@@ -208,7 +241,7 @@ private:
 
 public:
   ModalBank(float sr, size_t size, Resonator* res, Target* target, ModalMode* modes):
-    sr(sr), size(size), count(0), active(0), changed(false), res(res), target(target), modes(modes) {
+    sr(sr), size(size), count(0), active(0), phase(0), changed(false), res(res), target(target), modes(modes) {
     for(size_t i = 0; i < size; ++i){
       modes[i] = {0, 0, 0, 0, 0};
       design(i);
@@ -366,9 +399,10 @@ public:
       Resonator& q = res[i];
       const Target& t = i < count ? target[i] : fade(target[i]);
       q.x = q.y = 0;
-      q.e = t.e; q.r = t.r; q.b = t.b; q.l = t.l; q.rr = t.rr;
+      q.e = t.e; q.r = t.r; q.b = t.b; q.l = t.l; q.rr = t.rr; q.loss = t.loss;
     }
     active = count;
+    phase = 0;
     changed = false;
   }
 
@@ -386,8 +420,9 @@ public:
     const bool ramp = changed;
     size_t n = ramp ? max(count, active) : active;
     float u[CHUNK], L[CHUNK], R[CHUNK];
-    for(size_t pos = 0; pos < len; pos += CHUNK){
-      size_t k = min(CHUNK, len - pos);
+    // chunks end where the stream's CHUNK-sample loss steps fall
+    for(size_t pos = 0, k; pos < len; pos += k){
+      k = min(CHUNK - phase, len - pos);
       memcpy(u, in + pos, k * sizeof(float));
       memset(L, 0, k * sizeof(float));
       memset(R, 0, k * sizeof(float));
@@ -402,6 +437,11 @@ public:
         if(i < n)
           processOne(res + i, u, L, R, k);
       }
+      phase += k;
+      if(phase == CHUNK){
+        processLoss(res, n);
+        phase = 0;
+      }
       memcpy(left + pos, L, k * sizeof(float));
       memcpy(right + pos, R, k * sizeof(float));
     }
@@ -409,7 +449,7 @@ public:
       for(size_t i = 0; i < n; ++i){
         Resonator& q = res[i];
         const Target& t = i < count ? target[i] : fade(target[i]);
-        q.e = t.e; q.r = t.r; q.b = t.b; q.l = t.l; q.rr = t.rr;
+        q.e = t.e; q.r = t.r; q.b = t.b; q.l = t.l; q.rr = t.rr; q.loss = t.loss;
         if(i >= count)
           q.x = q.y = 0;
       }
