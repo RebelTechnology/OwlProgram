@@ -20,43 +20,70 @@ protected:
 public:
   MorphingOscillator(Oscillator** osc, size_t count, FloatArray buffer)
     : osc(osc), osc_count(count), buffer(buffer){}
+  // lo and hi are both set or both null, and the same oscillator until two are set
   void setFrequency(float value){
-    lo->setFrequency(value);
-    hi->setFrequency(value);
+    if(lo){
+      lo->setFrequency(value);
+      hi->setFrequency(value);
+    }
   }
   float getFrequency(){
-    return lo->getFrequency();
+    return lo ? lo->getFrequency() : 0;
   }
   void setPhase(float value){
-    lo->setPhase(value);
-    hi->setPhase(value);
+    if(lo){
+      lo->setPhase(value);
+      hi->setPhase(value);
+    }
   }
   float getPhase(){
-    return lo->getPhase();
+    return lo ? lo->getPhase() : 0;
   }
   void reset(){
-    lo->reset();
-    hi->reset();
+    if(lo){
+      lo->reset();
+      hi->reset();
+    }
   }
   float generate(){
+    if(!lo)
+      return 0;
+    if(lo == hi)
+      return lo->generate();
     float l = lo->generate();
     float h = hi->generate();
     return l + (h - l) * xf;
   }
   float generate(float fm){
+    if(!lo)
+      return 0;
+    if(lo == hi)
+      return lo->generate(fm);
     float l = lo->generate(fm);
     float h = hi->generate(fm);
     return l + (h - l) * xf;
   }
  void generate(FloatArray output){
+   if(!lo){
+     output.clear();
+     return;
+   }
    lo->generate(output);
+   if(lo == hi)
+     return;
    output.multiply(1-xf);
    hi->generate(buffer);
    buffer.multiply(xf);
    output.add(buffer);
  }
  void generate(FloatArray output, FloatArray fm){
+   if(!lo){
+     output.clear();
+     return;
+   }
    lo->generate(output, fm);
+   if(lo == hi)
+     return;
    output.multiply(1-xf);
    hi->generate(buffer, fm);
    buffer.multiply(xf);
@@ -64,24 +91,33 @@ public:
  }
   /**
    * Morph between all configured oscillators.
-   * @param value a cross fade index between 0 and 1.
+   * @param value a cross fade index between 0 and 1, clamped to that range.
+   * Does nothing while either oscillator of the new pair is unset.
    */
   void morph(float value){
-    value *= osc_count - 1;
-    size_t idx = clamp((size_t)value, (size_t)0, osc_count - 2);
+    if(osc_count == 0)
+      return;
+    value = clamp(value, 0.0f, 1.0f) * (osc_count - 1);
+    size_t idx = osc_count > 1 ? min((size_t)value, osc_count - 2) : 0;
     Oscillator* newlo = osc[idx];
-    Oscillator* newhi = osc[idx+1];
+    Oscillator* newhi = osc[min(idx + 1, osc_count - 1)];
+    if(!newlo || !newhi)
+      return;
     xf = value - idx;
-    if(lo != newlo){
-      newlo->setPhase(getPhase());
-      newlo->setFrequency(getFrequency());
-      lo = newlo;
+    // a new oscillator takes the phase and frequency of the one sounding before the morph
+    Oscillator* src = lo;
+    float phase = src ? src->getPhase() : 0;
+    float frequency = src ? src->getFrequency() : 0;
+    if(src && lo != newlo){
+      newlo->setPhase(phase);
+      newlo->setFrequency(frequency);
     }
-    if(hi != newhi){
-      newhi->setPhase(getPhase());
-      newhi->setFrequency(getFrequency());
-      hi = newhi;
-    }    
+    if(src && hi != newhi){
+      newhi->setPhase(phase);
+      newhi->setFrequency(frequency);
+    }
+    lo = newlo;
+    hi = newhi;
   }
   size_t getNumberOfOscillators(){
     return osc_count;
@@ -91,11 +127,13 @@ public:
   }
   void setOscillator(size_t index, Oscillator* oscillator){
     osc[index] = oscillator;
-    lo = hi;
-    hi = oscillator;
+    if(oscillator){
+      lo = hi ? hi : oscillator;
+      hi = oscillator;
+    }
   }
   static MorphingOscillator* create(size_t oscillator_count, size_t blocksize){
-    return new MorphingOscillator(new Oscillator*[oscillator_count], oscillator_count,
+    return new MorphingOscillator(new Oscillator*[oscillator_count](), oscillator_count,
 				  FloatArray::create(blocksize));
   }  
   static void destroy(MorphingOscillator* obj){

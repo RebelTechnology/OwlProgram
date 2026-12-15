@@ -28,7 +28,7 @@ public:
     return voltsToHertz(sampleToVolts(sample) + tune);
   }
   float getSample(float frequency){
-    return voltsToSample(hertzToVolts(frequency) + tune);
+    return voltsToSample(hertzToVolts(frequency) - tune);
   }
   float sampleToVolts(float sample){
     return (sample-offset) * multiplier;

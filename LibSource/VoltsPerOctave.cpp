@@ -62,9 +62,8 @@ void VoltsPerOctave::getSample(FloatArray frequencies, FloatArray output){
   // by sample processing, so probably no reason to use it
   /*
   for (size_t i = 0; i < output.getSize(); i++)
-    //output[i] = tune - hertzToVolts(output[i]);
     output[i] = log2f(output[i]);
-  output.add(tune - log2f(440.0f));
+  output.add(-tune - log2f(440.0f));
   output.multiply(1.0f / multiplier);
   output.add(offset);
   */
