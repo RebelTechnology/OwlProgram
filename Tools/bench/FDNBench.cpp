@@ -14,7 +14,10 @@
  * (x86 only; the TSC runs at the nominal clock, not the boosted one) per
  * output sample, the cost of one setT60(), of one setDecayScale(), of a ModulatedFDN's depth move
  * (with and without the redesign for the interpolation loss), and of picking the default
- * delays at other sample rates (getDefaultDelays(sr)); then GroupedFDN at
+ * delays at other sample rates (getDefaultDelays(sr)), and the worst block
+ * (setters and process(), ns) while a T60, the delays or a ModulatedFDN's
+ * depth move, with the redesign staged (the default) and in one call
+ * (setStagedUpdate(false)); then GroupedFDN at
  * G = 2 and 4, its groups coupled (the coupling's cost is in the gap to the
  * FDN<N> rows; its lossless rows are mixing and coupling only). Relative
  * figures for one machine only: device CPU comes from HIL.
@@ -196,6 +199,70 @@ static Cost depthMove(bool redesign){
   return c;
 }
 
+// the worst block while parameters move, setters and process() together,
+// staged (the default) or one-shot: what: 0 a T60 knob, setT60() every 4th
+// block; 1 delays set in every block (each fade's end starts the next,
+// redesigning inside process()); 2 a ModulatedFDN's depth between 14.4
+// and 0 every 400 blocks (the return to integer reads redesigns inside
+// process()). Every run makes the same calls in the same blocks, so each
+// block's time is its best of 5 runs (a preempted block is slow in one
+// run only); ns of the worst block, and the mean
+template<size_t N, class A, bool MOD>
+static void worstBlock(const char* name, int what, bool staged){
+  typedef FDN<N, A, 1, MOD> F;
+  static float in[BLOCK], left[BLOCK];
+  for(size_t i = 0; i < BLOCK; ++i)
+    in[i] = (float)((i * 7919) % 113) / 113.0f - 0.5f;
+  const long blocks = 48000L * 4 / BLOCK;
+  static double t[48000L * 4 / BLOCK];
+  for(long b = 0; b < blocks; ++b)
+    t[b] = 1e30;
+  for(int rep = 0; rep < 5; ++rep){
+    F* f = F::create(SR, T60, 4096);
+    f->setStagedUpdate(staged);
+    int sizes[2][N];
+    for(size_t i = 0; i < N; ++i){
+      sizes[0][i] = F::getDefaultDelays()[i];
+      sizes[1][i] = sizes[0][i] * 5 / 4;
+    }
+    if constexpr(MOD)
+      f->setModulation(14.4f, 2.5f);
+    // running: before the first process() every redesign is at once
+    f->process(in, left, BLOCK);
+    for(long b = 0; b < blocks; ++b){
+      auto start = std::chrono::steady_clock::now();
+      if(what == 0 && b % 4 == 0)
+        f->setT60(b & 4 ? T60 : T60B);
+      if(what == 1)
+        f->setDelays(sizes[b & 1]);
+      if constexpr(MOD)
+        if(what == 2 && b % 400 == 0)
+          f->setModulationDepth(b % 800 ? 0.0f : 14.4f);
+      f->process(in, left, BLOCK);
+      std::chrono::duration<double, std::nano> dt = std::chrono::steady_clock::now() - start;
+      sink = left[0];
+      t[b] = min(t[b], dt.count());
+    }
+    F::destroy(f);
+  }
+  double worst = 0, mean = 0;
+  for(long b = 0; b < blocks; ++b){
+    worst = max(worst, t[b]);
+    mean += t[b] / blocks;
+  }
+  printf("%-28s %3d %10.0f %10.0f\n", name, (int)N, worst, mean);
+}
+
+template<size_t N>
+static void worstBlocks(){
+  worstBlock<N, TwoStageT60Filter, false>("setT60, one-shot", 0, false);
+  worstBlock<N, TwoStageT60Filter, false>("setT60, staged", 0, true);
+  worstBlock<N, TwoStageT60Filter, false>("fade ends, one-shot", 1, false);
+  worstBlock<N, TwoStageT60Filter, false>("fade ends, staged", 1, true);
+  worstBlock<N, TwoStageT60Filter, true>("depth moves, one-shot", 2, false);
+  worstBlock<N, TwoStageT60Filter, true>("depth moves, staged", 2, true);
+}
+
 template<size_t N>
 static Cost pick(float sr){
   int d[N];
@@ -258,6 +325,12 @@ int main(){
   print("two-stage, redesign", 4, depthMove<4>(true));
   print("two-stage, redesign", 16, depthMove<16>(true));
   print("two-stage, loss only", 16, depthMove<16>(false));
+  printf("%-28s %3s %10s %10s\n", "worst block (32, two-stage)", "N", "ns worst", "ns mean");
+  worstBlocks<4>();
+  worstBlocks<8>();
+  worstBlocks<16>();
+  worstBlock<16, ShelfT60Filter, false>("shelf, setT60, one-shot", 0, false);
+  worstBlock<16, ShelfT60Filter, false>("shelf, setT60, staged", 0, true);
   printf("%-28s %3s %10s %10s\n", "getDefaultDelays(sr)", "N", "ns/pick", "TSC cyc");
   const float rates[] = {32000, 44100, 96000};
   for(float sr : rates){

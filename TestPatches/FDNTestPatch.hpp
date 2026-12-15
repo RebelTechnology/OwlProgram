@@ -13,7 +13,8 @@
  *   fade         a delay change on a sine crossfades with at most 1.5 times
  *                the steady output's curvature (a jump has over 5 times);
  *                changes during a fade wait for it; block size leaves it
- *                unchanged; 40 lossless fades keep the energy within 5%
+ *                unchanged (staging off: it takes a stage per call); 40
+ *                lossless fades keep the energy within 5%
  *   lossless     an impulse's energy in the lines holds within 1e-4 dB over
  *                2 s (Hadamard, Householder, TVMatrix), 3e-3 dB with delays
  *                of 5-35 samples, shorter than a chunk
@@ -33,6 +34,14 @@
  *                T60s
  *   blocks       block size, in-place and mono vs stereo leave the output
  *                unchanged
+ *   staged       a redesign while running takes one stage per process()
+ *                call (setT60, a group's T60s, a fade's end, the modulated
+ *                reads' return to integer ones) and ends at the design the
+ *                one-shot path gives, to the bit, whichever stage the last
+ *                change finds next; a change in every call still reaches
+ *                the last stages; still parameters render as one-shot, to
+ *                the bit; before the first process(), turning it off and
+ *                reset() design at once
  *   stable       20 s T60 with TVMatrix, 10 s of noise: finite and bounded
  *
  * ModulatedFDN's reads:
@@ -59,8 +68,8 @@
  *                (0.2 dB at 1 ms and 8 Hz) and falls by at most 0.5 dB over
  *                2 s; 5-35 sample lines stay within 1 dB above; 40 fades
  *                stay within 5%
- *   blocks       block size and a fade leave the render unchanged; reset
- *                renders it again
+ *   blocks       block size and a fade leave the render unchanged (staging
+ *                off); reset renders it again
  *   keep design  setDelays(d, false) fades without a redesign; a change
  *                waiting behind a redesigning one still redesigns
  *
@@ -328,9 +337,12 @@ public:
     FDN<N>::destroy(f);
     FDN<N>::destroy(g);
 
-    // the block size leaves a fade unchanged
+    // the block size leaves a fade unchanged (a staged redesign takes a
+    // stage per call, so it is block size dependent: off here)
     FDN<N>* p = FDN<N>::create(SR, t60, 2 * 2909 + 1);
     FDN<N>* q = FDN<N>::create(SR, t60, 2 * 2909 + 1);
+    p->setStagedUpdate(false);
+    q->setStagedUpdate(false);
     const size_t n = 8960, change = 4480; // a multiple of 32 and of 7
     for(size_t i = 0; i < n; i += 32){
       if(i == change)
@@ -1117,6 +1129,9 @@ public:
     scaled<N>(0.9f, small);
     ModulatedFDN<N>* p = ModulatedFDN<N>::create(SR, t60, 2 * 2909 + 1);
     ModulatedFDN<N>* q = ModulatedFDN<N>::create(SR, t60, 2 * 2909 + 1);
+    // a staged redesign takes a stage per call: off for the block sizes to agree
+    p->setStagedUpdate(false);
+    q->setStagedUpdate(false);
     p->setModulation(20, 4);
     q->setModulation(20, 4);
     for(size_t i = 0; i < n; i += 32){
@@ -1309,7 +1324,211 @@ public:
     FDN<8>::destroy(f);
   }
 
+  // the same target design in every filter, to the bit: each line filter and
+  // corrector's magnitude at every band centre, and the make-up gain
+  template<size_t N, class A, size_t G, bool M>
+  static bool sameDesign(FDN<N, A, G, M>* a, FDN<N, A, G, M>* b){
+    bool same = a->getCorrectorGain() == b->getCorrectorGain();
+    for(size_t k = 0; k < BANDS; ++k){
+      const float hz = T60Filter::getBandFrequency(k);
+      for(size_t i = 0; i < N; ++i)
+        same = same && a->getFilter(i)->getMagnitude(hz) == b->getFilter(i)->getMagnitude(hz);
+      for(size_t c = 0; c < 2; ++c)
+        same = same && a->getCorrector(c)->getMagnitude(hz) == b->getCorrector(c)->getMagnitude(hz);
+    }
+    return same;
+  }
+
+  // a staged FDN (the default) and a one-shot one, from the same changes:
+  // the staged one designs a stage per process() call and ends at the
+  // one-shot design, and renders still parameters to the bit as it does
+  template<size_t N, class A, size_t G>
+  void testStaged(){
+    typedef FDN<N, A, G> F;
+    constexpr size_t STAGES = F::STAGES;
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    float other[BANDS];
+    for(size_t k = 0; k < BANDS; ++k)
+      other[k] = 0.6f * t60[k];
+    F* a = F::create(SR, t60, 2 * 2909 + 1);
+    F* b = F::create(SR, t60, 2 * 2909 + 1);
+    CHECK(a->isStagedUpdate());
+    b->setStagedUpdate(false);
+    // before the first process(), at once
+    a->setT60(other);
+    b->setT60(other);
+    CHECK(!a->isStaging());
+    CHECK(sameDesign(a, b));
+    a->setT60(t60);
+    b->setT60(t60);
+
+    // still parameters: the same render, to the bit
+    const size_t len = 9600;
+    float* x = new float[len];
+    float* ya = new float[len];
+    float* yb = new float[len];
+    Rng rng(N + 7 * G);
+    for(size_t i = 0; i < len; ++i)
+      x[i] = i < 2000 ? rng.uniform(-1, 1) : 0;
+    a->process(x, ya, len);
+    b->process(x, yb, len);
+    CHECK(memcmp(ya, yb, len * sizeof(float)) == 0);
+
+    // one setT60(): a stage per call, nothing designed in the setter's
+    float y[32];
+    const float before = a->getFilter(0)->getMagnitude(1000);
+    const float gain = a->getCorrectorGain();
+    if(G > 1){
+      a->setGroupT60(G - 1, other);
+      b->setGroupT60(G - 1, other);
+    }else{
+      a->setT60(other);
+      b->setT60(other);
+    }
+    CHECK(a->isStaging());
+    CHECK(!b->isStaging());
+    CHECK(a->getFilter(N - 1)->getMagnitude(1000) != b->getFilter(N - 1)->getMagnitude(1000));
+    CHECK(a->getFilter(0)->getMagnitude(1000) == before);
+    impulse(a, 32, NULL, false);
+    impulse(b, 32, NULL, false);
+    // line 0's stage first, in the call after the change
+    if(G == 1){
+      CHECK(a->getFilter(0)->getMagnitude(1000) != before);
+    }
+    for(size_t s = 1; s < STAGES; ++s){
+      CHECK(a->isStaging());
+      CHECK(!sameDesign(a, b));
+      impulse(a, 32, NULL, false);
+      impulse(b, 32, NULL, false);
+      if(s < N){
+        CHECK(a->getCorrectorGain() == gain);
+      }
+    }
+    CHECK(!a->isStaging());
+    CHECK(sameDesign(a, b));
+
+    // a change in every call (a moving knob), then still: done STAGES
+    // calls after the last change, at the last change's design, whichever
+    // stage the last change finds next (each round ends where it started)
+    for(size_t r = 0; r < STAGES; ++r){
+      // and while it moves, the last stages still take its changes
+      const float line = a->getFilter(N - 1)->getMagnitude(1000);
+      const float corrector = a->getCorrector(1)->getMagnitude(1000);
+      for(size_t s = 0; s < 2 * STAGES + r; ++s){
+        float t[BANDS];
+        for(size_t k = 0; k < BANDS; ++k)
+          t[k] = t60[k] * (0.5f + 0.02f * (float)(s % 23)) * (1 + 0.01f * (float)r);
+        a->setT60(t);
+        b->setT60(t);
+        impulse(a, 32, NULL, false);
+        impulse(b, 32, NULL, false);
+      }
+      CHECK(a->getFilter(N - 1)->getMagnitude(1000) != line);
+      CHECK(a->getCorrector(1)->getMagnitude(1000) != corrector);
+      for(size_t s = 1; s < STAGES; ++s){
+        CHECK(a->isStaging());
+        impulse(a, 32, NULL, false);
+      }
+      CHECK(!a->isStaging());
+      CHECK(sameDesign(a, b));
+    }
+
+    // a delay change waiting behind a fade: its redesign starts inside
+    // process(), at the fade's end
+    int big[N], small[N];
+    scaled<N>(1.2f, big);
+    scaled<N>(0.9f, small);
+    a->setDelays(big);
+    b->setDelays(big);
+    a->process(x, y, 32);
+    b->process(x, y, 32);
+    a->setDelays(small);
+    b->setDelays(small);
+    CHECK_EQUAL(a->getDelay(0), small[0]);
+    // the first fade's stages (its 32 calls outlast them), then its end
+    while(a->isStaging()){
+      impulse(a, 32, NULL, false);
+      impulse(b, 32, NULL, false);
+    }
+    CHECK(a->isFading());
+    CHECK(sameDesign(a, b));
+    size_t calls = 0;
+    while(!a->isStaging() && calls++ < 64){
+      impulse(a, 32, NULL, false);
+      impulse(b, 32, NULL, false);
+    }
+    CHECK(a->isStaging());
+    CHECK(a->isFading());
+    CHECK(!sameDesign(a, b));
+    while(a->isStaging())
+      impulse(a, 32, NULL, false);
+    CHECK(sameDesign(a, b));
+
+    // turning staging off, and reset(), complete a staged redesign at once
+    a->setT60(other);
+    b->setT60(other);
+    CHECK(a->isStaging());
+    a->setStagedUpdate(false);
+    CHECK(!a->isStaging());
+    CHECK(sameDesign(a, b));
+    a->setStagedUpdate(true);
+    a->setT60(t60);
+    b->setT60(t60);
+    CHECK(a->isStaging());
+    a->reset();
+    CHECK(!a->isStaging());
+    CHECK(sameDesign(a, b));
+    delete[] x;
+    delete[] ya;
+    delete[] yb;
+    F::destroy(a);
+    F::destroy(b);
+  }
+
+  // a ModulatedFDN's redesigns inside process(): the return to integer
+  // reads (controlStep) staged, ending at the one-shot design
+  template<size_t N>
+  void testStagedModulation(){
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    ModulatedFDN<N>* a = ModulatedFDN<N>::create(SR, t60, 2 * 2909 + 1);
+    ModulatedFDN<N>* b = ModulatedFDN<N>::create(SR, t60, 2 * 2909 + 1);
+    b->setStagedUpdate(false);
+    a->setModulation(14.4f, 2.5f);
+    b->setModulation(14.4f, 2.5f);
+    CHECK(!a->isStaging());
+    impulse(a, 4800);
+    impulse(b, 4800);
+    CHECK(sameDesign(a, b));
+    a->setModulationDepth(0);
+    b->setModulationDepth(0);
+    CHECK(!a->isStaging());
+    while(b->isModulated()){
+      impulse(a, 32, NULL, false);
+      impulse(b, 32, NULL, false);
+    }
+    CHECK(!a->isModulated());
+    CHECK(a->getModulationLoss(BANDS - 1) == 0);
+    CHECK(a->isStaging());
+    CHECK(!sameDesign(a, b));
+    for(size_t s = 0; s < ModulatedFDN<N>::STAGES && a->isStaging(); ++s)
+      impulse(a, 32, NULL, false);
+    CHECK(!a->isStaging());
+    CHECK(sameDesign(a, b));
+    ModulatedFDN<N>::destroy(a);
+    ModulatedFDN<N>::destroy(b);
+  }
+
   FDNTestPatch(){
+    {
+      TEST("staged redesign ends at the one-shot design");
+      testStaged<4, TwoStageT60Filter, 1>();
+      testStaged<8, TwoStageT60Filter, 1>();
+      testStaged<16, TwoStageT60Filter, 1>();
+      testStaged<16, ShelfT60Filter, 1>();
+      testStaged<8, TwoStageT60Filter, 2>();
+      testStagedModulation<4>();
+      testStagedModulation<16>();
+    }
     {
       TEST("modulated reads: off renders as before");
       testModulationOff<4>();
