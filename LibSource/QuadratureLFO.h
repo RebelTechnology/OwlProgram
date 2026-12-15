@@ -65,7 +65,7 @@ public:
   /** Frequency in Hz; a change keeps the current phase */
   void setFrequency(float hz){
     freq = hz;
-    float w = 2 * M_PI * hz / sr;
+    float w = 2 * float(M_PI) * hz / sr;
     float h = sinf(0.5f * w);
     c1 = -2.0f * h * h;
     s1 = sinf(w);
