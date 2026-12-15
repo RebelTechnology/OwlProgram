@@ -209,8 +209,8 @@ struct FDNModulation<N, false> {};
  * Attenuation is the T60Filter design of every line, set from octave band
  * T60 targets: line i gets the gain -60 m_i / (fs T60(f)) dB per pass, so
  * every mode decays in T60(f) whatever line it lives in (OnePoleT60Filter,
- * ShelfT60Filter or TwoStageT60Filter; the default is the two-stage, the
- * one accurate at every band).
+ * ShelfT60Filter, ThreeBandT60Filter or TwoStageT60Filter; the default is
+ * the two-stage, the one accurate at every band).
  *
  * The tone corrector T (Jot 1992) undoes the colour the attenuation gives:
  * the energy the loop returns at f is the sum of its per-pass energies,
@@ -609,11 +609,17 @@ private:
   static Attenuation* makeFilter(TwoStageT60Filter*, float sr, float delay, const float* bands){
     return TwoStageT60Filter::create(sr, delay, bands);
   }
+  static Attenuation* makeFilter(ThreeBandT60Filter*, float sr, float delay, const float* bands){
+    return ThreeBandT60Filter::create(sr, delay, bands);
+  }
   template<class F>
   static Attenuation* makeFilter(F*, float sr, float delay, const float* bands){
     return F::create(sr, delay, bands[0], bands[BANDS - 1]);
   }
   static void design(TwoStageT60Filter* f, const float* bands, float delay){
+    f->setT60(bands, delay);
+  }
+  static void design(ThreeBandT60Filter* f, const float* bands, float delay){
     f->setT60(bands, delay);
   }
   template<class F>

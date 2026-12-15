@@ -441,6 +441,65 @@ public:
     FDN<N>::destroy(g);
   }
 
+  static bool sameDesign(const ThreeBandT60Filter* a, const ThreeBandT60Filter* b){
+    return memcmp(a->getCoefficients(), b->getCoefficients(), 6 * sizeof(float)) == 0;
+  }
+
+  /**
+   * FDN<N, ThreeBandT60Filter> designs each line with setT60(bands, delay),
+   * one design: the same coefficients as a filter given its delay, then its
+   * T60s (the generic path's two designs)
+   */
+  void testThreeBand(){
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    typedef FDN<16, ThreeBandT60Filter> F;
+    F* f = F::create(SR, t60, 2 * 2909 + 1);
+    double worst = 0;
+    for(size_t i = 0; i < 16; ++i){
+      ThreeBandT60Filter* r = ThreeBandT60Filter::create(SR, (float)f->getDelay(i), t60);
+      CHECK(sameDesign(f->getFilter(i), r));
+      ThreeBandT60Filter::destroy(r);
+      const float d = (float)f->getDelay(i);
+      const float hz[3] = {0, f->getFilter(i)->getMidFrequency(), SR / 2};
+      const float want[3] = {t60[0], ThreeBandT60Filter::interpolateT60(t60, hz[1]), t60[BANDS - 1]};
+      for(size_t k = 0; k < 3; ++k){
+        float achieved = T60Filter::t60(20 * log10f(f->getFilter(i)->getMagnitude(hz[k])), d, SR);
+        worst = max(worst, (double)fabsf(achieved / want[k] - 1));
+      }
+    }
+    debugMessage("three-band lines, worst DC/mid/Nyquist T60 error %", (float)(worst * 100));
+    CHECK(worst < 0.001);
+
+    // other crossovers, T60s and delays: the same design either way
+    const float other[BANDS] = {1.0f, 1.0f, 1.0f, 0.95f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.4f};
+    for(size_t i = 0; i < 16; ++i)
+      f->getFilter(i)->setCrossovers(125, 8000);
+    f->setT60(other);
+    int d[16];
+    for(size_t i = 0; i < 16; ++i)
+      d[i] = 2 * f->getDelay(i) + 1;
+    f->setDelays(d);
+    for(size_t i = 0; i < 16; ++i){
+      ThreeBandT60Filter* r = ThreeBandT60Filter::create(SR, 1000, t60, 125, 8000);
+      r->setDelay((float)d[i]);
+      r->setT60(other);
+      CHECK(sameDesign(f->getFilter(i), r));
+      ThreeBandT60Filter::destroy(r);
+    }
+
+    // the corrector's ends, as with the shelf
+    F* s = F::create(SR, t60);
+    float lo = s->getCorrector(0)->getMagnitude(0) * s->getCorrectorGain();
+    float hi = s->getCorrector(0)->getMagnitude(SR / 2) * s->getCorrectorGain();
+    CHECK_CLOSE(20 * log10f(lo), (float)(10 * log10(energy(s, t60[5]) / energy(s, t60[0]))), 0.01f);
+    CHECK_CLOSE(20 * log10f(hi), (float)(10 * log10(energy(s, t60[5]) / energy(s, t60[9]))), 0.01f);
+    float y[4800];
+    impulse(s, 4800, y);
+    CHECK(stored(s) > 0 && stored(s) < 1);
+    F::destroy(s);
+    F::destroy(f);
+  }
+
   // the energy the loop returns at a band: mean of g^2 / (1 - g^2) over the lines
   template<size_t N, class A>
   static double energy(FDN<N, A>* f, float t60){
@@ -1365,6 +1424,10 @@ public:
     {
       TEST("grouped: two-slope decay");
       testTwoSlopes();
+    }
+    {
+      TEST("three-band lines: one design");
+      testThreeBand();
     }
     {
       TEST("lite designs build and decay");
