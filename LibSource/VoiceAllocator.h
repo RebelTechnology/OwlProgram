@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <utility>
 #include "MidiProcessor.h"
+#include "FloatArray.h"
 #include "SignalGenerator.h"
 #include "SignalProcessor.h"
 #include "AudioBuffer.h"
@@ -27,8 +28,8 @@ public:
   static bool overlaps(AudioBuffer& a, AudioBuffer& b){
     for(int i=0; i<a.getChannels(); ++i)
       for(int j=0; j<b.getChannels(); ++j)
-	if(overlaps(a.getSamples(i), b.getSamples(j)))
-	  return true;
+        if(overlaps(a.getSamples(i), b.getSamples(j)))
+          return true;
     return false;
   }
   /** The first channels and samples of another buffer */
@@ -52,7 +53,7 @@ public:
     }
     void clear(){
       for(int i=0; i<channels; ++i)
-	getSamples(i).clear();
+        getSamples(i).clear();
     }
   };
 };
@@ -249,13 +250,15 @@ protected:
   FloatArray input_copy;
 public:
   /**
-   * Processing in place (input and output the same samples) needs a copy of the
-   * input, which only create() allocates.
+   * Processing in place (input and output sharing any sample) needs a copy of
+   * the input: create() allocates it, otherwise the first in-place block does.
    */
   template <typename... Args>
   VoiceAllocatorSignalProcessor(FloatArray buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
-  virtual ~VoiceAllocatorSignalProcessor(){};
+  virtual ~VoiceAllocatorSignalProcessor(){
+    FloatArray::destroy(input_copy);
+  }
   using MidiProcessor::process;
   float process(float input){
     float sample = 0;
@@ -266,7 +269,10 @@ public:
   void process(FloatArray input, FloatArray output){
     if(VoiceAllocatorBuffers::overlaps(input, output)){
       // the first voice overwrites the input that the others still read
-      ASSERT(input_copy.getSize() >= input.getSize(), "In-place processing needs create()");
+      if(input_copy.getSize() < input.getSize()){
+        FloatArray::destroy(input_copy);
+        input_copy = FloatArray::create(input.getSize());
+      }
       FloatArray copy = input_copy.subArray(0, input.getSize());
       copy.copyFrom(input);
       input = copy;
@@ -286,7 +292,6 @@ public:
   }
   static void destroy(MyClass* obj){
     FloatArray::destroy(obj->buffer);
-    FloatArray::destroy(obj->input_copy);
     delete obj;
   }
 };
@@ -329,19 +334,26 @@ protected:
   AudioBuffer* input_copy = NULL;
 public:
   /**
-   * Processing in place (input and output the same samples) needs a copy of the
-   * input, which only create() allocates.
+   * Processing in place (any output channel sharing a sample with any input
+   * channel) needs a copy of the input: create() allocates it, otherwise the
+   * first in-place block does.
    */
   template <typename... Args>
   VoiceAllocatorMultiSignalProcessor(AudioBuffer* buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
-  virtual ~VoiceAllocatorMultiSignalProcessor(){};
+  virtual ~VoiceAllocatorMultiSignalProcessor(){
+    AudioBuffer::destroy(input_copy);
+  }
   using MidiProcessor::process;
   void process(AudioBuffer& input, AudioBuffer& output){
     VoiceAllocatorBuffers::View scratch(buffer, buffer->getChannels(), output.getSize());
     if(VoiceAllocatorBuffers::overlaps(input, output)){
       // the first voice overwrites the input that the others still read
-      ASSERT(input_copy != NULL, "In-place processing needs create()");
+      if(input_copy == NULL || input_copy->getChannels() < input.getChannels() ||
+         input_copy->getSize() < input.getSize()){
+        AudioBuffer::destroy(input_copy);
+        input_copy = AudioBuffer::create(input.getChannels(), input.getSize());
+      }
       VoiceAllocatorBuffers::View copy(input_copy, input.getChannels(), input.getSize());
       copy.copyFrom(input);
       process(copy, output, scratch);
@@ -366,7 +378,6 @@ public:
   }
   static void destroy(MyClass* obj){
     AudioBuffer::destroy(obj->buffer);
-    AudioBuffer::destroy(obj->input_copy);
     delete obj;
   }
 };
