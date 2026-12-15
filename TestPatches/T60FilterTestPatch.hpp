@@ -1,5 +1,6 @@
 #include "TestPatch.hpp"
 #include "T60Filter.h"
+#include "FDN.h"
 
 /*
  * Unit test for T60Filter.h. For random delays of 0.01-0.3 s and random
@@ -12,10 +13,14 @@
  *                                     more than 30 dB per pass (T60 >= 2 delays);
  *                                     over all profiles, 99% of bands within 1%,
  *                                     all within 10%
+ *   ThreeBandT60Filter                DC and Nyquist within 0.1%; the mid within
+ *                                     0.01% wherever the two shelves can reach it,
+ *                                     for crossovers 2-6 octaves apart
  *
- * with |H| < 1 everywhere. Rendered impulse responses must give the designed
- * T60s within 0.005%, and output must
- * stay continuous while the coefficients ramp to a new design.
+ * with |H| < 1 everywhere (the three-band's no higher than its loudest
+ * target). Rendered impulse responses must give the designed T60s within
+ * 0.005%, output must stay continuous while the coefficients ramp to a new
+ * design, and FDN must take the three-band filter as its attenuation.
  */
 class T60FilterTestPatch : public TestPatch {
 public:
@@ -154,6 +159,131 @@ public:
       ShelfT60Filter::destroy(sh);
     }
     {
+      TEST("three-band exact at DC and Nyquist, the mid wherever the shelves reach it");
+      // The closed-form response in double, both shelves. The mid target is
+      // reachable when it lies between the cascade's mid responses at the
+      // two ends of the inner gain's range (the lowest and highest target),
+      // the response being monotonic in the inner gain.
+      Rng rng(5);
+      float delay, t60[BANDS];
+      randomProfile(rng, delay, t60);
+      ThreeBandT60Filter* f = ThreeBandT60Filter::create(SR, delay, t60);
+      const double crossovers[][2] = {{250, 4000}, {125, 8000}, {500, 2000}};
+      for(auto& x : crossovers){
+        f->setCrossovers((float)x[0], (float)x[1]);
+        const double fm = f->getMidFrequency();
+        double edge = 0, midReach = 0, worstMid = 0, over = 0;
+        int reachable = 0, within = 0;
+        for(int t = 0; t < TRIALS; ++t){
+          randomProfile(rng, delay, t60);
+          f->setDelay(delay);
+          f->setT60(t60);
+          const float* c = f->getCoefficients();
+          auto mag = [&](double hz){ return mag1(c, hz) * mag1(c + 3, hz); };
+          edge = max(edge, t60Error(mag(0), t60[0], delay));
+          edge = max(edge, t60Error(mag(SR / 2), t60[9], delay));
+          float tm = f->getT60Mid();
+          double e = t60Error(mag(fm), tm, delay);
+          double dl = T60Filter::gainDb(t60[0], delay, SR), dh = T60Filter::gainDb(t60[9], delay, SR);
+          double dm = T60Filter::gainDb(tm, delay, SR);
+          double lo = min(dl, min(dm, dh)), hi = max(dl, max(dm, dh));
+          float ends[2];
+          for(int j = 0; j < 2; ++j){
+            float cc[6];
+            double gm = pow(10, (j ? hi : lo) / 20);
+            ShelfT60Filter::designShelf(cc, (float)pow(10, dl / 20), (float)gm, (float)x[0], SR);
+            ShelfT60Filter::designShelf(cc + 3, 1.0f, (float)(pow(10, dh / 20) / gm), (float)x[1], SR);
+            ends[j] = (float)(20 * log10(mag1(cc, fm) * mag1(cc + 3, fm)));
+          }
+          // a margin of 0.01 dB for the float rounding at the range's ends
+          if(dm > min(ends[0], ends[1]) + 0.01 && dm < max(ends[0], ends[1]) - 0.01){
+            ++reachable;
+            midReach = max(midReach, e);
+          }
+          worstMid = max(worstMid, e);
+          within += e <= 0.1;
+          // never above the loudest target
+          for(double hz = 1; hz < SR / 2; hz *= 1.05)
+            over = max(over, 20 * log10(mag(hz)) - hi);
+        }
+        debugMessage("crossovers, edge %", (float)x[0], (float)x[1], (float)edge);
+        debugMessage("mid %: reachable worst, all worst, within 0.1%", (float)midReach,
+                     (float)worstMid, within / (float)TRIALS);
+        debugMessage("reachable fraction, dB over the loudest target", reachable / (float)TRIALS, (float)over);
+        CHECK(edge < 0.1);
+        CHECK(midReach < 0.01);
+        CHECK(over < 1e-4);
+        CHECK(reachable > 0);
+      }
+      // the single-precision magnitude agrees with the double one
+      const float* c = f->getCoefficients();
+      CHECK_CLOSE(f->getMagnitude(700), (float)(mag1(c, 700) * mag1(c + 3, 700)), 1e-5f);
+      ThreeBandT60Filter::destroy(f);
+    }
+    {
+      TEST("three-band mid T60 from the octave bands; freeze; first design without a ramp");
+      float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+      // at a band centre, that band; between two, the mean of their losses per pass
+      CHECK_CLOSE(ThreeBandT60Filter::interpolateT60(t60, 1000), 1.8f, 1e-5f);
+      CHECK_CLOSE(ThreeBandT60Filter::interpolateT60(t60, 1000 * sqrtf(2)),
+                  2.0f / (1.0f / 1.8f + 1.0f / 1.4f), 1e-5f);
+      CHECK_CLOSE(ThreeBandT60Filter::interpolateT60(t60, 10), 3.0f, 1e-6f);
+      CHECK_CLOSE(ThreeBandT60Filter::interpolateT60(t60, 20000), 0.5f, 1e-6f);
+      float frozen[BANDS];
+      for(size_t k = 0; k < BANDS; ++k)
+        frozen[k] = INFINITY;
+      CHECK(isinf(ThreeBandT60Filter::interpolateT60(frozen, 700)));
+      frozen[5] = 2.0f;
+      // half the loss of a 2 s band: 4 s
+      CHECK_CLOSE(ThreeBandT60Filter::interpolateT60(frozen, 1000 * sqrtf(2)), 4.0f, 1e-4f);
+      ThreeBandT60Filter* f = ThreeBandT60Filter::create(SR, 3000, t60);
+      CHECK_EQUAL(f->getMidFrequency(), 1000.0f);
+      CHECK_CLOSE(f->getT60Mid(), 1.8f, 1e-5f);
+      CHECK(!f->isRamping());
+      f->setT60(frozen);
+      CHECK(!f->isRamping());
+      float x = 1, y;
+      f->process(&x, &y, 1);
+      f->setT60(t60);
+      CHECK(f->isRamping());
+      for(size_t k = 0; k < BANDS; ++k)
+        frozen[k] = INFINITY;
+      ThreeBandT60Filter* g = ThreeBandT60Filter::create(SR, 3000, frozen);
+      double dev = 0;
+      for(double hz = 10; hz < SR / 2; hz *= 1.05)
+        dev = max(dev, fabs((double)g->getMagnitude(hz) - 1));
+      CHECK(dev < 1e-6);
+      debugMessage("three-band freeze deviation, bytes", (float)dev, (float)sizeof(ThreeBandT60Filter));
+      ThreeBandT60Filter::destroy(f);
+      ThreeBandT60Filter::destroy(g);
+    }
+    {
+      TEST("FDN with three-band attenuation");
+      float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+      FDN<4, ThreeBandT60Filter>* fdn = FDN<4, ThreeBandT60Filter>::create(SR, t60);
+      for(size_t i = 0; i < 4; ++i){
+        ThreeBandT60Filter* f = fdn->getFilter(i);
+        // designed for the bands at once, before any audio
+        CHECK(!f->isRamping());
+        CHECK_CLOSE(f->getT60Mid(), 1.8f, 1e-5f);
+        CHECK_CLOSE(f->getMagnitude(0), exp10f(T60Filter::gainDb(3.0f, f->getDelay(), SR) / 20), 1e-5f);
+      }
+      const size_t n = 4096;
+      float* in = new float[n]();
+      float* l = new float[n];
+      float* r = new float[n];
+      in[0] = 1;
+      fdn->process(in, l, r, n);
+      float peak = 0;
+      for(size_t i = 0; i < n; ++i)
+        peak = max(peak, max(fabsf(l[i]), fabsf(r[i])));
+      CHECK(peak > 0 && peak < 10);
+      delete[] in;
+      delete[] l;
+      delete[] r;
+      FDN<4, ThreeBandT60Filter>::destroy(fdn);
+    }
+    {
       TEST("two-stage per-band T60 error");
       Rng rng(2);
       float delay, t60[BANDS];
@@ -209,15 +339,16 @@ public:
       float* x = new float[n];
       float* y = new float[n];
       Rng rng(4);
-      double worst[3] = {0, 0, 0};
+      double worst[4] = {0, 0, 0, 0};
       for(int t = 0; t < 12; ++t){
         float delay, t60[BANDS];
         randomProfile(rng, delay, t60);
         OnePoleT60Filter* op = OnePoleT60Filter::create(SR, delay, t60[0], t60[9]);
         ShelfT60Filter* sh = ShelfT60Filter::create(SR, delay, t60[0], t60[9]);
         TwoStageT60Filter* ts = TwoStageT60Filter::create(SR, delay, t60);
-        T60Filter* filters[] = {op, sh, ts};
-        for(int d = 0; d < 3; ++d){
+        ThreeBandT60Filter* tb = ThreeBandT60Filter::create(SR, delay, t60);
+        T60Filter* filters[] = {op, sh, ts, tb};
+        for(int d = 0; d < 4; ++d){
           memset(x, 0, n * sizeof(float));
           x[0] = 1;
           for(size_t i = 0; i < n; i += 32) // in blocks, as on the device
@@ -225,7 +356,9 @@ public:
           for(size_t k = 0; k < BANDS; ++k){
             double hz = T60Filter::getBandFrequency(k);
             double design = d == 0 ? mag1(op->getCoefficients(), hz)
-              : d == 1 ? mag1(sh->getCoefficients(), hz) : magTwoStage(ts, hz);
+              : d == 1 ? mag1(sh->getCoefficients(), hz)
+              : d == 2 ? magTwoStage(ts, hz)
+              : mag1(tb->getCoefficients(), hz) * mag1(tb->getCoefficients() + 3, hz);
             // the T60 change the rendering makes, in percent
             double rendered = 20 * log10(dft(y, n, hz)), designed = 20 * log10(design);
             worst[d] = max(worst[d], fabs(rendered / designed - 1) * 100);
@@ -234,11 +367,14 @@ public:
         OnePoleT60Filter::destroy(op);
         ShelfT60Filter::destroy(sh);
         TwoStageT60Filter::destroy(ts);
+        ThreeBandT60Filter::destroy(tb);
       }
       debugMessage("rendered vs designed T60 %", (float)worst[0], (float)worst[1], (float)worst[2]);
+      debugMessage("three-band rendered vs designed T60 %", (float)worst[3]);
       CHECK(worst[0] < 0.005);
       CHECK(worst[1] < 0.005);
       CHECK(worst[2] < 0.005);
+      CHECK(worst[3] < 0.005);
       delete[] x;
       delete[] y;
     }
@@ -284,6 +420,50 @@ public:
       TwoStageT60Filter::destroy(b);
     }
     {
+      TEST("three-band: block size does not change the output, ramping or not");
+      float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+      float t60b[BANDS] = {1.0f, 1.0f, 0.9f, 0.8f, 0.8f, 0.7f, 0.6f, 0.5f, 0.4f, 0.3f};
+      ThreeBandT60Filter* a = ThreeBandT60Filter::create(SR, 3000, t60);
+      ThreeBandT60Filter* b = ThreeBandT60Filter::create(SR, 3000, t60);
+      a->setRampLength(1000);
+      b->setRampLength(1000);
+      const size_t n = 4096;
+      float* x = new float[n];
+      float* ya = new float[n];
+      float* yb = new float[n];
+      Rng rng(6);
+      for(size_t i = 0; i < n; ++i)
+        x[i] = (float)rng.uniform(-1, 1);
+      a->process(x, ya, 100);
+      b->process(x, yb, 100);
+      a->setT60(t60b);
+      b->setT60(t60b);
+      CHECK(a->isRamping());
+      a->process(x + 100, ya + 100, n - 100);
+      for(size_t i = 100; i < n; i += 7)
+        b->process(x + i, yb + i, min((size_t)7, n - i));
+      float diff = 0;
+      for(size_t i = 0; i < n; ++i)
+        diff = max(diff, fabsf(ya[i] - yb[i]));
+      CHECK(diff < 1e-6f);
+      CHECK(!a->isRamping());
+      // in place
+      b->reset();
+      a->reset();
+      memcpy(yb, x, n * sizeof(float));
+      a->process(x, ya, n);
+      b->process(yb, yb, n);
+      diff = 0;
+      for(size_t i = 0; i < n; ++i)
+        diff = max(diff, fabsf(ya[i] - yb[i]));
+      CHECK(diff < 1e-6f);
+      delete[] x;
+      delete[] ya;
+      delete[] yb;
+      ThreeBandT60Filter::destroy(a);
+      ThreeBandT60Filter::destroy(b);
+    }
+    {
       TEST("coefficient changes are continuous");
       // a unit sine at hz through |H| <= 1 moves by at most 2 sin(pi hz / SR)
       // per sample; the designs change 9632 samples in, at a phase of 240 degrees
@@ -298,30 +478,38 @@ public:
       auto onePole = [&](OnePoleT60Filter* f, size_t t){ if(t == 0) f->setT60(fast); };
       auto shelf = [&](ShelfT60Filter* f, size_t t){ if(t == 0){ f->setT60(fast); f->setCrossover(3000); } };
       auto twoStage = [&](TwoStageT60Filter* f, size_t t){ if(t == 0) f->setT60(fast); };
+      auto threeBand = [&](ThreeBandT60Filter* f, size_t t){ if(t == 0){ f->setT60(fast); f->setCrossovers(500, 2000); } };
       for(size_t ramp : {(size_t)1024, (size_t)0}){
         OnePoleT60Filter* op = OnePoleT60Filter::create(SR, delay, slow[0], slow[9]);
         ShelfT60Filter* sh = ShelfT60Filter::create(SR, delay, slow[0], slow[9]);
         TwoStageT60Filter* ts = TwoStageT60Filter::create(SR, delay, slow);
+        ThreeBandT60Filter* tb = ThreeBandT60Filter::create(SR, delay, slow);
         op->setRampLength(ramp);
         sh->setRampLength(ramp);
         ts->setRampLength(ramp);
+        tb->setRampLength(ramp);
         float a = maxStep(op, hz, 9632, 4800, onePole);
         float b = maxStep(sh, hz, 9632, 4800, shelf);
         float c = maxStep(ts, hz, 9632, 4800, twoStage);
+        float d = maxStep(tb, hz, 9632, 4800, threeBand);
         debugMessage("max step", a / bound, b / bound, c / bound);
+        debugMessage("three-band max step", d / bound);
         if(ramp){
           CHECK(a < bound);
           CHECK(b < bound);
           CHECK(c < bound);
+          CHECK(d < bound);
         }else{
           // the test can tell: jumping to the new design steps the output
           CHECK(a > 2 * bound);
           CHECK(b > 2 * bound);
           CHECK(c > 2 * bound);
+          CHECK(d > 2 * bound);
         }
         OnePoleT60Filter::destroy(op);
         ShelfT60Filter::destroy(sh);
         TwoStageT60Filter::destroy(ts);
+        ThreeBandT60Filter::destroy(tb);
       }
       // a new design mid-ramp starts from where the coefficients are
       TwoStageT60Filter* ts = TwoStageT60Filter::create(SR, delay, slow);

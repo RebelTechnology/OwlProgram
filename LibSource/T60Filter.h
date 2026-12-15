@@ -15,6 +15,7 @@
  * |-----------------------|-------------------------------------|------------------------|----------|
  * | OnePoleT60Filter      | T60 at DC and Nyquist                | 3 mul, 1 state      | DC, Nyquist |
  * | ShelfT60Filter        | T60 at DC and Nyquist, crossover     | 3 mul, 1 state      | DC, Nyquist; dB midpoint at the crossover |
+ * | ThreeBandT60Filter    | T60 at DC, mid and Nyquist, two crossovers | 6 mul, 2 states | DC, Nyquist; mid where the shelves reach it |
  * | TwoStageT60Filter     | T60 per octave band, 31.25 Hz-16 kHz | shelf + 10 SVF bells: 53 mul, 21 states | every band within 0.2% |
  *
  * The two-stage design (Valimaki, Prawda & Schlecht 2024) is a first-order
@@ -30,12 +31,13 @@
  * EQ gains reach tens of dB. Between band centres the response follows the
  * peaking filters' shape, not the log-frequency interpolation of the targets.
  *
- * The one-pole and shelf designs take the lowest and highest octave band
- * targets as their DC and Nyquist targets (as the two-stage prefilter does),
- * so setT60(const float*) is common to all three.
+ * The one-pole, shelf and three-band designs take the lowest and highest
+ * octave band targets as their DC and Nyquist targets (as the two-stage
+ * prefilter does), so setT60(const float*) is common to all four.
  *
  * Every setter redesigns the filter (closed form for the one-pole and shelf;
- * for the two-stage, about 400 log10f and three 10 x 10 solves) and the
+ * for the three-band, up to five designs of the two shelves; for the
+ * two-stage, about 400 log10f and three 10 x 10 solves) and the
  * coefficients then move linearly, sample by sample, to the new design over
  * the ramp length (default 1024 samples), starting from wherever they are.
  * First-order coefficients interpolated linearly stay stable (|a1| < 1 is
@@ -47,7 +49,7 @@
  * MIN_GAIN_DB. The sample rate must exceed 32 kHz (the 16 kHz band).
  *
  * Memory: 2.2 kB per TwoStageT60Filter, mostly the interaction tables; under
- * 100 bytes for the others. Any placement. No CMSIS path: the SVF sections
+ * 150 bytes for the others. Any placement. No CMSIS path: the SVF sections
  * have none, and CMSIS's direct-form biquads lose about 1% of T60 to
  * rounding at 31-125 Hz.
  */
@@ -332,6 +334,262 @@ public:
     return new ShelfT60Filter(sr, delay, t60Low, t60High, crossover);
   }
   static void destroy(ShelfT60Filter* obj){
+    delete obj;
+  }
+};
+
+/**
+ * Three-band attenuation filter: two first-order shelves in series, a low
+ * shelf from GL at DC to GM' at Nyquist with its dB midpoint at the low
+ * crossover, then a shelf from unity to GH / GM' with its midpoint at the
+ * high crossover. H(1) = GL and H(-1) = GH exactly, from the low and high
+ * T60s; GM' is solved (secant, MID_PASSES steps) for |H| = GM, the mid T60's
+ * gain, at the mid frequency, the geometric mean of the crossovers. GM' is
+ * held between the lowest and highest of the three targets, so that |H|
+ * stays within them; the mid target is then met only where the shelves'
+ * slopes (6 dB per octave at most) can reach it from the band edges: with
+ * crossovers 4 octaves apart, over 1000 random octave profiles as in
+ * TestPatches/T60FilterTestPatch.hpp, 85% of mid bands within 0.1%, and
+ * every mid band within 0.01% where the shelves can reach it.
+ *
+ * setT60(const float*) takes the lowest and highest octave bands as DC and
+ * Nyquist, as the other designs do, and the mid T60 from the octave bands at
+ * the mid frequency, interpolated in dB per pass over log frequency (with
+ * the default crossovers, 250 Hz and 4 kHz, the 1 kHz band).
+ *
+ * A design before the first process() call applies at once, without a ramp:
+ * there is no output yet to keep continuous.
+ */
+class ThreeBandT60Filter : public T60Filter {
+public:
+  using T60Filter::process;
+  static constexpr float DEFAULT_LOW_CROSSOVER = 250.0f;
+  static constexpr float DEFAULT_HIGH_CROSSOVER = 4000.0f;
+  /** Secant steps for the mid gain */
+  static constexpr size_t MID_PASSES = 4;
+private:
+  float t60Low, t60Mid, t60High;
+  float lowCrossover, highCrossover;
+  float pMid;                          // phi at the mid frequency
+  float tLow, tHigh;                   // tan(pi fc / sr) of the crossovers
+  float cur[6], tgt[6], inc[6];        // {b0, b1, a1} of the low, then the high shelf
+  float state[2] = {0, 0};
+  bool started = false;
+
+  /** ShelfT60Filter::designShelf with the crossover's tan(pi fc / sr) given */
+  static void shelf(float* c, float gl, float gh, float t){
+    float g = gl / gh;
+    float s = sqrtf(g);
+    float norm = 1.0f / (t + s);
+    c[0] = gh * (g * t + s) * norm;
+    c[1] = gh * (g * t - s) * norm;
+    c[2] = -(t - s) * norm;
+  }
+
+  /** |H| in dB at the mid frequency for an inner gain of x dB */
+  float midDb(float* c, float gl, float gh, float x) const {
+    float gm = exp10f(x / 20.0f);
+    shelf(c, gl, gm, tLow);
+    shelf(c + 3, 1.0f, gh / gm, tHigh);
+    return 20.0f * log10f(firstOrderMagnitude(c, pMid) * firstOrderMagnitude(c + 3, pMid));
+  }
+
+  void design(bool snap){
+    const float dl = gainDb(t60Low, delay, sr);
+    const float dm = gainDb(t60Mid, delay, sr);
+    const float dh = gainDb(t60High, delay, sr);
+    const float gl = exp10f(dl / 20.0f), gh = exp10f(dh / 20.0f);
+    const float lo = min(dl, min(dm, dh)), hi = max(dl, max(dm, dh));
+    float c[6];
+    float x0 = dm, h0 = midDb(c, gl, gh, x0);
+    float bestX = x0, bestErr = fabsf(h0 - dm);
+    // close enough: 0.001% of the mid T60
+    const float tolerance = 1e-5f * fabsf(dm);
+    float x1 = min(max(x0 + dm - h0, lo), hi);
+    for(size_t pass = 0; pass < MID_PASSES && bestErr > tolerance && x1 != x0; ++pass){
+      float h1 = midDb(c, gl, gh, x1);
+      if(fabsf(h1 - dm) < bestErr){
+        bestErr = fabsf(h1 - dm);
+        bestX = x1;
+      }
+      if(h1 == h0)
+        break;
+      float x2 = x1 + (dm - h1) * (x1 - x0) / (h1 - h0);
+      x0 = x1;
+      h0 = h1;
+      x1 = min(max(x2, lo), hi);
+    }
+    midDb(tgt, gl, gh, bestX);
+    startRamp(cur, tgt, inc, 6, snap || !started);
+  }
+
+  void updateCrossovers(){
+    pMid = phi(2.0f * float(M_PI) * getMidFrequency() / sr);
+    tLow = tanf(float(M_PI) * lowCrossover / sr);
+    tHigh = tanf(float(M_PI) * highCrossover / sr);
+  }
+
+  /** The two sections over len samples; c moves by dc per sample if dc is set */
+  void shelves(const float* input, float* output, size_t len, const float* dc){
+    float b0 = cur[0], b1 = cur[1], a1 = cur[2];
+    float c0 = cur[3], c1 = cur[4], c2 = cur[5];
+    float s1 = state[0], s2 = state[1];
+    if(dc){
+      for(size_t n = 0; n < len; ++n){
+        b0 += dc[0];
+        b1 += dc[1];
+        a1 += dc[2];
+        c0 += dc[3];
+        c1 += dc[4];
+        c2 += dc[5];
+        float x = input[n];
+        float y1 = b0 * x + s1;
+        s1 = b1 * x + a1 * y1;
+        float y = c0 * y1 + s2;
+        s2 = c1 * y1 + c2 * y;
+        output[n] = y;
+      }
+      cur[0] = b0;
+      cur[1] = b1;
+      cur[2] = a1;
+      cur[3] = c0;
+      cur[4] = c1;
+      cur[5] = c2;
+    }else{
+      for(size_t n = 0; n < len; ++n){
+        float x = input[n];
+        float y1 = b0 * x + s1;
+        s1 = b1 * x + a1 * y1;
+        float y = c0 * y1 + s2;
+        s2 = c1 * y1 + c2 * y;
+        output[n] = y;
+      }
+    }
+    state[0] = s1;
+    state[1] = s2;
+  }
+
+public:
+  ThreeBandT60Filter(float sr, float delay, float t60Low, float t60Mid, float t60High,
+                     float lowCrossover, float highCrossover)
+    : T60Filter(sr, delay), t60Low(t60Low), t60Mid(t60Mid), t60High(t60High),
+      lowCrossover(min(lowCrossover, highCrossover)),
+      highCrossover(max(lowCrossover, highCrossover)) {
+    updateCrossovers();
+    design(true);
+  }
+  /**
+   * The mid T60 that setT60(const float*) takes from octave band T60s at hz:
+   * the loss per pass interpolated linearly in log frequency between the
+   * neighbouring band centres, held at the end bands outside them.
+   */
+  static float interpolateT60(const float* bands, float hz){
+    float k = log2f(hz / getBandFrequency(0));
+    if(!(k > 0.0f))
+      return bands[0];
+    if(k >= (float)(BANDS - 1))
+      return bands[BANDS - 1];
+    size_t i = (size_t)k;
+    float f = k - (float)i;
+    // dB per pass of one sample at a rate high enough that MIN_GAIN_DB
+    // clips only T60s under a microsecond; 0 for a frozen band
+    const float rate = 1e6f;
+    float db = (1.0f - f) * gainDb(bands[i], 1.0f, rate) + f * gainDb(bands[i + 1], 1.0f, rate);
+    return db < 0.0f ? t60(db, 1.0f, rate) : INFINITY;
+  }
+  void setDelay(float samples){
+    delay = samples;
+    design(false);
+  }
+  /** T60 at DC (low), at the mid frequency and at Nyquist (high), in seconds */
+  void setT60(float low, float mid, float high){
+    t60Low = low;
+    t60Mid = mid;
+    t60High = high;
+    design(false);
+  }
+  /** Octave band T60s: the lowest band sets DC, the highest Nyquist, and the mid frequency's the mid */
+  void setT60(const float* bands){
+    setT60(bands[0], interpolateT60(bands, getMidFrequency()), bands[BANDS - 1]);
+  }
+  /** Delay and T60s together, with one design */
+  void setT60(const float* bands, float samples){
+    delay = samples;
+    setT60(bands);
+  }
+  /** Crossovers in Hz, below Nyquist; their order does not matter */
+  void setCrossovers(float low, float high){
+    lowCrossover = min(low, high);
+    highCrossover = max(low, high);
+    updateCrossovers();
+    design(false);
+  }
+  float getLowCrossover() const {
+    return lowCrossover;
+  }
+  float getHighCrossover() const {
+    return highCrossover;
+  }
+  /** Where the mid T60 is met: the geometric mean of the crossovers */
+  float getMidFrequency() const {
+    return sqrtf(lowCrossover * highCrossover);
+  }
+  float getT60Low() const {
+    return t60Low;
+  }
+  float getT60Mid() const {
+    return t60Mid;
+  }
+  float getT60High() const {
+    return t60High;
+  }
+  /** The target coefficients, {b0, b1, a1} of the low shelf then of the high, a1 with the CMSIS sign */
+  const float* getCoefficients() const {
+    return tgt;
+  }
+  float getMagnitude(float hz) const override {
+    float p = phi(2.0f * float(M_PI) * hz / sr);
+    return firstOrderMagnitude(tgt, p) * firstOrderMagnitude(tgt + 3, p);
+  }
+  void reset() override {
+    state[0] = 0;
+    state[1] = 0;
+  }
+  void process(float* input, float* output, size_t len) override {
+    started = true;
+    size_t n = 0;
+    if(remaining > 0){
+      n = min(len, remaining);
+      shelves(input, output, n, inc);
+      remaining -= n;
+      if(remaining == 0)
+        memcpy(cur, tgt, sizeof(tgt));
+    }
+    if(n < len)
+      shelves(input + n, output + n, len - n, NULL);
+  }
+  static ThreeBandT60Filter* create(float sr, float delay, float t60Low, float t60Mid, float t60High,
+                                    float lowCrossover = DEFAULT_LOW_CROSSOVER,
+                                    float highCrossover = DEFAULT_HIGH_CROSSOVER){
+    ASSERT(max(lowCrossover, highCrossover) < 0.5f * sr, "crossover above Nyquist");
+    return new ThreeBandT60Filter(sr, delay, t60Low, t60Mid, t60High, lowCrossover, highCrossover);
+  }
+  /**
+   * DC and Nyquist T60s only (FDN's construction), the mid their geometric
+   * mean; FDN's first setT60(bands) then replaces the design before any audio.
+   */
+  static ThreeBandT60Filter* create(float sr, float delay, float t60Low, float t60High){
+    return create(sr, delay, t60Low, sqrtf(t60Low * t60High), t60High);
+  }
+  static ThreeBandT60Filter* create(float sr, float delay, const float* bands,
+                                    float lowCrossover = DEFAULT_LOW_CROSSOVER,
+                                    float highCrossover = DEFAULT_HIGH_CROSSOVER){
+    ThreeBandT60Filter* f = create(sr, delay, bands[0], bands[BANDS - 1], bands[BANDS - 1],
+                                   lowCrossover, highCrossover);
+    f->setT60(bands);
+    return f;
+  }
+  static void destroy(ThreeBandT60Filter* obj){
     delete obj;
   }
 };
