@@ -449,7 +449,15 @@ private:
  * two-stage, about 400 log10f and three 10 x 10 solves each: on a parameter
  * change, not every block); the coefficients then ramp over the filters'
  * ramp length (setRampLength, default 1024 samples), and so does the
- * corrector's make-up gain. setDelays() crossfades every line from its old
+ * corrector's make-up gain. Once the FDN runs, a redesign, whether a
+ * setter's or one that a fade's end or the modulation's return to integer
+ * reads starts inside process(), is staged over the next N + 3 process()
+ * calls, one filter (or the corrector's T60s) per call
+ * (setStagedUpdate(), on by default): at N = 16, 19 calls, 13 ms at block
+ * 32, before the last filter starts its ramp. On the host, the worst block
+ * of a two-stage FDN<16> while its T60s or delays move falls from about
+ * 260 to 50 us, the steady block's 27 us plus a stage (FDNBench).
+ * setDelays() crossfades every line from its old
  * read to the new one over setFadeLength() samples (default DEFAULT_FADE),
  * as TimeChange's XFADE does, and redesigns the filters for the new delays
  * at the fade's start, so a size control can move live without clicks. The
@@ -601,6 +609,8 @@ public:
    * on a 40 ms line
    */
   static constexpr float LOSS_TOLERANCE = 0.01f;
+  /** A staged redesign's stages, one per process() call: the lines, the corrector's T60s and gains, its two filters */
+  static constexpr size_t STAGES = N + 3;
 
   /** The default delays at 48 kHz (FDNDelays<N>) */
   static const int* getDefaultDelays(){
@@ -662,6 +672,15 @@ private:
   bool pendingRedesign = true;
   /** Whether the last change redesigned the filters */
   bool fadeDesigned = true;
+  /**
+   * The staged redesign (setStagedUpdate()): the stage the next process()
+   * call takes, how many stages are left, and the corrector's T60s, valid
+   * while correctorFresh (designed since the latest change)
+   */
+  bool staged = true;
+  size_t stageNext = 0, stageLeft = 0;
+  bool correctorFresh = true;
+  float correctorT60[BANDS];
   /** setDecayScale()'s scale, and each line's extra gain: as applied, its target and ramp step */
   float decayScale = 1;
   float decayGain[N], decayTarget[N], decayStep[N];
@@ -834,16 +853,11 @@ private:
       a[n] = s[n] >= 1.0f ? dry[n] : s[n] > 0 ? a[n] + s[n] * (dry[n] - a[n]) : a[n];
   }
 
-  void redesign(bool snap){
-    for(size_t i = 0; i < N; ++i){
-      float c[BANDS];
-      design(filters[i], lineT60s(i, c), loopDelay(i));
-    }
+  /** The decay gains, the corrector's T60s and its make-up gain, for the parameters now */
+  void designCorrectorGains(bool snap){
     updateDecay(snap);
-    float t[BANDS];
-    gainTarget = correctorDesign(t);
-    for(size_t c = 0; c < 2; ++c)
-      design(corrector[c], t, sr);
+    gainTarget = correctorDesign(correctorT60);
+    correctorFresh = true;
     if(snap || ramp == 0){
       gain = gainTarget;
       gainLeft = 0;
@@ -851,6 +865,54 @@ private:
       gainStep = (gainTarget - gain) / ramp;
       gainLeft = ramp;
     }
+  }
+
+  /**
+   * Design every filter for the parameters now; staged once running, unless
+   * snap: stageStep() then takes the stages over the next process() calls
+   */
+  void redesign(bool snap){
+    if(staged && !silent && !snap){
+      // the stages go on round from where they are, so a change in every
+      // call still reaches each of them every STAGES calls
+      stageLeft = STAGES;
+      correctorFresh = false;
+      return;
+    }
+    stageLeft = 0;
+    for(size_t i = 0; i < N; ++i){
+      float c[BANDS];
+      design(filters[i], lineT60s(i, c), loopDelay(i));
+    }
+    designCorrectorGains(snap);
+    for(size_t c = 0; c < 2; ++c)
+      design(corrector[c], correctorT60, sr);
+  }
+
+  /**
+   * One stage of a staged redesign: line filter s for s < N, then the
+   * corrector's T60s and the gains, then each corrector, which first takes
+   * the T60s again if a change came after them
+   */
+  void stageStep(){
+    const size_t s = stageNext;
+    stageNext = s + 1 == STAGES ? 0 : s + 1;
+    --stageLeft;
+    if(s < N){
+      float c[BANDS];
+      design(filters[s], lineT60s(s, c), loopDelay(s));
+      return;
+    }
+    if(!correctorFresh)
+      designCorrectorGains(false);
+    if(s > N)
+      design(corrector[s - N - 1], correctorT60, sr);
+  }
+
+  /** The stages left, at once */
+  void finishStages(){
+    while(stageLeft > 0)
+      stageStep();
   }
 
   /** Scale by the make-up gain, ramping it; right may be NULL */
@@ -1094,6 +1156,8 @@ private:
     // the output is written after the input is read: in may be left or right
     float x[CHUNK];
     silent = false;
+    if(stageLeft > 0)
+      stageStep();
     for(size_t n = 0; n < len;){
       // a chunk ends at the next control point
       if constexpr(Modulated)
@@ -1535,6 +1599,30 @@ public:
     return mod.offsetFrom[i] + (mod.offsetTo[i] - mod.offsetFrom[i]) * (float)mod.control * (1.0f / CONTROL);
   }
 
+  /**
+   * Spread a redesign made while running over the process() calls that
+   * follow, one of STAGES per call (on, the default): each line filter,
+   * then the corrector's T60s with its make-up and decay gains, then each
+   * corrector. A change during the stages restarts the count but not the
+   * order, so every filter takes the latest parameters within STAGES calls
+   * however often they move, and the stages end at the design one call
+   * would give. Before the first process() after create() or reset(), a
+   * redesign applies at once; reset() and turning it off complete a
+   * staged one at once.
+   */
+  void setStagedUpdate(bool on){
+    staged = on;
+    if(!on)
+      finishStages();
+  }
+  bool isStagedUpdate() const {
+    return staged;
+  }
+  /** A staged redesign is still being worked through */
+  bool isStaging() const {
+    return stageLeft > 0;
+  }
+
   /** Ramp length of later coefficient changes, in samples */
   void setRampLength(size_t samples){
     ramp = samples;
@@ -1559,7 +1647,8 @@ public:
   }
 
   /**
-   * Clear the lines and every filter state, keeping the design; a delay
+   * Clear the lines and every filter state, keeping the design (a staged
+   * redesign completes at once); a delay
    * fade, or one waiting, ends at its delays; the modulation restarts from
    * offset 0 and its LFOs from their seeds
    */
@@ -1581,6 +1670,8 @@ public:
       }
       updateCompensation();
     }
+    // a redesign staged here or before ends now, as before any process()
+    finishStages();
     silent = true;
     for(size_t i = 0; i < N; ++i){
       lines[i]->clear();
