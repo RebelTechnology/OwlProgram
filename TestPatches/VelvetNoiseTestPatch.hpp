@@ -79,7 +79,9 @@ public:
         debugMessage("density, T60", rho, (float)t60);
     }
     // flat and unnormalised: every gain +-1
+    CHECK(v->isNormalised());
     v->setNormalised(false);
+    CHECK(!v->isNormalised());
     v->configure(1500, 0.01f, INFINITY);
     CHECK_EQUAL((float)v->getPulseCount(), 15.0f);
     bool unit = true;

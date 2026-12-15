@@ -136,6 +136,8 @@ public:
         op->setT60(t60);
         sh->setDelay(delay);
         sh->setT60(t60);
+        CHECK_EQUAL(sh->getT60Low(), t60[0]);
+        CHECK_EQUAL(sh->getT60High(), t60[9]);
         edge = max(edge, t60Error(mag1(op->getCoefficients(), 0), t60[0], delay));
         edge = max(edge, t60Error(mag1(op->getCoefficients(), SR / 2), t60[9], delay));
         edge = max(edge, t60Error(mag1(sh->getCoefficients(), 0), t60[0], delay));

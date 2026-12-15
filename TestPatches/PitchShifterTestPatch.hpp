@@ -429,6 +429,7 @@ public:
     {
       TEST("quantised");
       Shifter* s = Shifter::create(2400, 32);
+      CHECK_EQUAL(s->getHysteresis(), Shifter::default_hysteresis);
       s->setShift(6.4f);
       CHECK_CLOSE(s->getShift(), 6.4f, 1e-6f);
       s->setQuantise(true);
@@ -447,6 +448,10 @@ public:
       CHECK_CLOSE(s->getRatio(), 0.5f, 1e-6f);
       s->setShift(7.0f);
       CHECK_CLOSE(s->getRatio(), 1.4983071f, 1e-6f);
+      s->setHysteresis(-1);
+      CHECK_EQUAL(s->getHysteresis(), 0.0f);
+      s->setHysteresis(0.25f);
+      CHECK_EQUAL(s->getHysteresis(), 0.25f);
       s->setHysteresis(0);
       s->setShift(7.51f);
       CHECK_EQUAL(s->getShift(), 8.0f);
