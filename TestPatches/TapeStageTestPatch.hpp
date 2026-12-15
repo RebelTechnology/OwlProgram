@@ -4,7 +4,9 @@
 /*
  * Unit test for TapeStage.h. TapeSaturator: the curve has unity gain at low
  * level, is odd without bias and saturates where it should; ADAA's mean of
- * tanh matches a double-precision integral; bias adds even harmonics; ADAA
+ * tanh matches a double-precision integral, and the stage, which keeps the
+ * previous sample's antiderivative, gives what taking both each sample
+ * gives, across bias changes and reset; bias adds even harmonics; ADAA
  * lowers the aliasing of a driven 4.99 kHz sine; the hysteresis model stays
  * finite and bounded, has about unity gain at low level and a loop (the
  * output differs going up and coming down). TapeEQ: the head bump's gain at
@@ -148,6 +150,32 @@ public:
       float y = s.process(0.4f);
       double expect = (meanTanh(1.4, 0.5) - tanh(0.2)) / (3 * (1 - tanh(0.2) * tanh(0.2)));
       CHECK_CLOSE(y, (float)expect, 1e-4f);
+    }
+    {
+      TEST("ADAA's kept antiderivative matches taking both each sample");
+      TapeSaturator s(SR, 4.0f, 0.3f);
+      RandomSource rng(5);
+      float g = 4.0f, b = 0.3f, u1 = b, x1 = 0, err = 0;
+      for(int t = 0; t < 8000; ++t){
+        if(t == 3000){
+          b = -0.7f;
+          s.setBias(b);
+        }
+        if(t == 6000){
+          s.reset();
+          u1 = b;
+        }
+        int k = t % 3;
+        float x = k == 0 ? 2.0f * rng.nextBipolar() : k == 1 ? x1 + 1e-5f * rng.nextBipolar()
+          : 0.3f * rng.nextBipolar();
+        float u = g * x + b, tb = tanhf(b);
+        float expect = (TapeSaturator::averageTanh(u, u1) - tb) / (g * (1 - tb * tb));
+        err = max(err, fabsf(s.process(x) - expect));
+        u1 = u;
+        x1 = x;
+      }
+      debugMessage("ADAA kept vs both", err);
+      CHECK(err <= 1e-7f);
     }
     {
       TEST("bias adds even harmonics");
