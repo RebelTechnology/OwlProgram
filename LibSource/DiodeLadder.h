@@ -90,8 +90,15 @@
  * Aliasing: the tanh runs at the sample rate, so its harmonics fold when
  * the ladder lets them through. Sines of 0.5 at drive 4 and resonance 0.95
  * alias at -70 dB or less with the cutoff at 1 kHz (up to 3.5 kHz tones);
- * with the cutoff swept to 5 kHz, -54 dB up to 1.76 kHz tones, -49 dB at
- * 2.5 kHz and -42 dB at 3.5 kHz (owl-fx eval rows blk_diodeladder-*).
+ * with the cutoff swept to 5 kHz, -54 dB up to 1.76 kHz tones and -43 dB
+ * at 3.5 kHz (owl-fx eval rows blk_diodeladder-*). setHighQuality(true)
+ * runs the ladder at twice the sample rate, all of it (the tuning is the
+ * same at the doubled rate), between two polyphase IIR halfbands (elliptic,
+ * after Valenzuela and Constantinides: two allpass branches of three
+ * first-order sections each, flat to 20.2 kHz, 74.5 dB down from 27.8 kHz):
+ * the swept 3.5 kHz tone then aliases at -55 dB, and at a fixed 5 kHz
+ * cutoff -92 dB instead of -42. The halfbands' phase is not linear, and
+ * the mode is off by default.
  *
  * Changes take effect at the next process() call, whose block uses them
  * throughout; process() with a cutoff array updates the coefficients every
@@ -101,8 +108,13 @@
  * Cost: about 35 floating-point operations a sample, one of them a divide,
  * on a serial chain through the loop; a coefficient update (a tangent, a
  * table lookup, six divides; a second tangent when fh changes) per block
- * after a change, or per SUBBLOCK samples in the modulated form. Memory:
- * the object alone (about 30 floats), allocated by create().
+ * after a change, or per SUBBLOCK samples in the modulated form. The
+ * high-quality mode runs the ladder twice a sample and twelve allpass
+ * sections, about 110 operations: on the host bench 2.3 times the 1x cost
+ * at a fixed cutoff and 1.8 times with the cutoff per sample, which, taking
+ * host ticks as Genius cycles, is about 2% of the Genius and 12% of the
+ * Alchemist (at 2.1 times the Genius's cycles) for one voice. Memory: the
+ * object alone (about 45 floats), allocated by create().
  */
 class DiodeLadder {
 public:
@@ -124,6 +136,13 @@ private:
     0.287546775f, 0.277253123f, 0.267740686f, 0.258957682f, 0.250851169f, 0.243368689f,
     0.236459476f, 0.230075260f, 0.224170765f};
 
+  // the halfband's allpass coefficients, its even and odd branches (an
+  // elliptic polyphase IIR halfband: 6 coefficients, transition 0.04 of the
+  // doubled rate, 74.5 dB stopband)
+  static constexpr int HB_SECTIONS = 3;
+  static constexpr float HB_EVEN[HB_SECTIONS] = {0.068204076f, 0.448676236f, 0.799997564f};
+  static constexpr float HB_ODD[HB_SECTIONS] = {0.240270358f, 0.641122367f, 0.934482236f};
+
   struct Coefficients {
     // Thomas factors of (I - aA): reciprocal pivots m, back-substitution e
     float a, m1, m2, m3, m4, e1, e2, e3;
@@ -137,12 +156,27 @@ private:
   struct State {
     float s1, s2, s3, s4, sh;
   };
+  // a chain of first-order allpasses (c + z^-1) / (1 + c z^-1) at the base
+  // rate: z[0] the chain's last input, z[i + 1] section i's last output (the
+  // next section's last input)
+  struct Allpasses {
+    float z[HB_SECTIONS + 1];
+  };
+  // the halfband's polyphase branches, up and down, and the decimator's
+  // held odd sample
+  struct Oversampler {
+    Allpasses upEven, upOdd, downEven, downOdd;
+    float odd;
+  };
 
   float sr;
+  float rate;  // the ladder's: sr, or 2 sr in the high-quality mode
   float cutoff = 1000, resonance = 0, drive = 1, highpass = DEFAULT_HIGHPASS;
   float gh;  // tan(pi fh / fs)
   Coefficients c;
   State st = {};
+  Oversampler ov = {};
+  bool hq = false;
   bool dirty = true;
 
   static float saturate(float x){
@@ -152,13 +186,13 @@ private:
   }
 
   void updateHighpass(){
-    gh = highpass > 0 ? tanf(M_PI * highpass / sr) : 0.0f;
+    gh = highpass > 0 ? tanf(M_PI * highpass / rate) : 0.0f;
     c.hpGain = 1.0f / (1.0f + gh);
   }
 
   void updateCoefficients(float fc){
     fc = fc < MIN_CUTOFF ? MIN_CUTOFF : (fc > MAX_CUTOFF * sr ? MAX_CUTOFF * sr : fc);
-    float wc = tanf(M_PI * fc / sr);
+    float wc = tanf(M_PI * fc / rate);
     float t = gh / (gh + wc) * (TABLE_SIZE - 1);
     int i = (int)t;
     if(i > TABLE_SIZE - 2)
@@ -207,12 +241,39 @@ private:
     return x4;
   }
 
+  static inline float allpass(const float* c, Allpasses& a, float in){
+    for(int i = 0; i < HB_SECTIONS; ++i){
+      float out = c[i] * (in - a.z[i + 1]) + a.z[i];
+      a.z[i] = in;
+      in = out;
+    }
+    a.z[HB_SECTIONS] = in;
+    return in;
+  }
+
+  // one base-rate sample at twice the rate: the halfband interpolates the
+  // even and odd phases, the ladder runs on both, the halfband decimates
+  static inline float step2x(const Coefficients& c, State& s, Oversampler& o, float in){
+    float even = step(c, s, allpass(HB_EVEN, o.upEven, in));
+    float odd = step(c, s, allpass(HB_ODD, o.upOdd, in));
+    float out = 0.5f * (allpass(HB_EVEN, o.downEven, even) + allpass(HB_ODD, o.downOdd, o.odd));
+    o.odd = odd;
+    return out;
+  }
+
   void run(const float* in, float* out, size_t len){
     // locals, so the loop keeps them in registers whatever out aliases
     const Coefficients k = c;
     State s = st;
-    for(size_t n = 0; n < len; ++n)
-      out[n] = step(k, s, in[n]);
+    if(hq){
+      Oversampler o = ov;
+      for(size_t n = 0; n < len; ++n)
+        out[n] = step2x(k, s, o, in[n]);
+      ov = o;
+    }else{
+      for(size_t n = 0; n < len; ++n)
+        out[n] = step(k, s, in[n]);
+    }
     st = s;
   }
 
@@ -226,7 +287,7 @@ public:
     }
   }
 
-  DiodeLadder(float sr) : sr(sr) {
+  DiodeLadder(float sr) : sr(sr), rate(sr) {
     prepare();
   }
 
@@ -270,13 +331,29 @@ public:
     return highpass;
   }
 
+  /** The high-quality mode: the ladder at twice the sample rate between
+   * halfband filters; off by default */
+  void setHighQuality(bool on){
+    if(on != hq){
+      hq = on;
+      rate = hq ? 2 * sr : sr;
+      ov = Oversampler();
+      dirty = true;
+    }
+  }
+
+  bool isHighQuality() const {
+    return hq;
+  }
+
   void reset(){
     st = State();
+    ov = Oversampler();
   }
 
   /** One sample, with the settings as of the last prepare() */
   float tick(float in){
-    return step(c, st, in);
+    return hq ? step2x(c, st, ov, in) : step(c, st, in);
   }
 
   void process(const float* in, float* out, size_t len){
