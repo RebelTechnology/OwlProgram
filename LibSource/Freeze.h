@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <type_traits>
 #include "TimeChange.h"
 
 #define FREEZE_INLINE inline __attribute__((always_inline))
@@ -60,7 +61,7 @@ enum FreezeMode {
  * grows without bound in a lossless loop: put a limiter in the loop
  * (Governor) when that can happen.
  *
- * Memory: create() allocates the object only, a few words; nothing is
+ * Memory: create() and createFadeTime() allocate the object only, a few words; nothing is
  * allocated while processing. Any placement.
  */
 class Freeze {
@@ -255,14 +256,32 @@ public:
     }
   }
 
+  /** A fade of fadeLength samples */
   static Freeze* create(size_t fadeLength = DEFAULT_FADE, float feedback = 0.0f){
     return new Freeze(fadeLength, feedback);
   }
 
-  static Freeze* create(float sr, float fadeSeconds, float feedback){
+  /**
+   * A floating-point first argument is a sample rate or a time in seconds,
+   * which would otherwise convert silently to a fade length in samples:
+   * use createFadeTime()
+   */
+  template<typename T, typename std::enable_if<std::is_floating_point<T>::value, int>::type = 0>
+  static Freeze* create(T, float = 0.0f) = delete;
+
+  /** A fade of fadeSeconds at sample rate sr */
+  static Freeze* createFadeTime(float sr, float fadeSeconds, float feedback = 0.0f){
     Freeze* obj = new Freeze(0, feedback);
     obj->setFadeTime(fadeSeconds, sr);
     return obj;
+  }
+
+  /**
+   * createFadeTime(sr, fadeSeconds, feedback); with three arguments the
+   * call cannot reach create(fadeLength, feedback)
+   */
+  static Freeze* create(float sr, float fadeSeconds, float feedback){
+    return createFadeTime(sr, fadeSeconds, feedback);
   }
 
   static void destroy(Freeze* obj){

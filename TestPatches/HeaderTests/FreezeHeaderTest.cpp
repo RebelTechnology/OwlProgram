@@ -2,7 +2,7 @@
 #include "Freeze.h"
 
 void freezeHeaderTest(float* in, float* fb, float* out, size_t len){
-  Freeze* freeze = Freeze::create(48000.0f, 0.1f, 0.5f);
+  Freeze* freeze = Freeze::createFadeTime(48000.0f, 0.1f, 0.5f);
   freeze->setFrozen(true);
   freeze->process(in, fb, out, len);
   Freeze::destroy(freeze);
