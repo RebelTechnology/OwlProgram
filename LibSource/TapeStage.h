@@ -81,8 +81,8 @@
  * -10 dB at -40 dBFS: the low-level loss of tape without AC bias, so record
  * near 1 / g. The loop's memory gives the level-dependent phase of tape;
  * bias does not apply. Cost: two
- * tanhf and about eight divisions a sample, 3.6 times TANH_ADAA on the
- * host (Tools/bench/TapeStageBench.cpp: 113 against 31 ns a sample, tanhf
+ * tanhf and about eight divisions a sample, 5.9 times TANH_ADAA on the
+ * host (Tools/bench/TapeStageBench.cpp: 113 against 19 ns a sample, tanhf
  * alone 14), which is why it is an OWL3 option and OWL2 designs use
  * TANH_ADAA. A state that goes non-finite resets to zero.
  */
@@ -144,6 +144,7 @@ public:
 
   void reset(){
     u1 = b;
+    lu1 = logTerm(b);
     m = 0;
     h1 = 0;
     hd1 = 0;
@@ -159,8 +160,10 @@ public:
       return curve(x);
     if(mode == TANH_ADAA){
       float u = g * x + b;
-      float y = averageTanh(u, u1);
+      float lu = logTerm(u);
+      float y = averageTanh(u, u1, lu, lu1);
       u1 = u;
+      lu1 = lu;
       return (y - tb) * makeup;
     }
     return hysteresis(x);
@@ -177,11 +180,7 @@ public:
 
   /** The mean of tanh over the segment from b to a, as TANH_ADAA takes it */
   static float averageTanh(float a, float b){
-    float d = a - b;
-    if(fabsf(d) < EPSILON)
-      return tanhf(0.5f * (a + b));
-    float ua = fabsf(a), ub = fabsf(b);
-    return ((ua - ub) + (log1pf(expf(-2.0f * ua)) - log1pf(expf(-2.0f * ub)))) / d;
+    return averageTanh(a, b, logTerm(a), logTerm(b));
   }
 
   static TapeSaturator* create(float sr, float drive = 1.0f, float bias = 0.0f){
@@ -195,8 +194,20 @@ private:
   float sr;
   float g, b, tb, makeup;
   Mode mode = TANH_ADAA;
-  float u1;
+  float u1, lu1; // the previous sample's u and logTerm(u)
   float m, h1, hd1;
+
+  // log(cosh(u)) - |u| + log(2), the bounded part of tanh's antiderivative
+  static float logTerm(float u){
+    return log1pf(expf(-2.0f * fabsf(u)));
+  }
+  // lb is logTerm(b) as process() kept it, so each sample takes one
+  static float averageTanh(float a, float b, float la, float lb){
+    float d = a - b;
+    if(fabsf(d) < EPSILON)
+      return tanhf(0.5f * (a + b));
+    return ((fabsf(a) - fabsf(b)) + (la - lb)) / d;
+  }
 
   void update(){
     tb = tanhf(b);
@@ -582,7 +593,7 @@ private:
  *
  * Defaults: drive 1, bias 0, TANH_ADAA, head bump +3 dB at 100 Hz, loss
  * at 10 kHz, low cut at 20 Hz, no wow or flutter. Cost on the host, with
- * wow and flutter: about 65 ns a sample (TANH_ADAA 31, TapeEQ 5, the
+ * wow and flutter: about 58 ns a sample (TANH_ADAA 19, TapeEQ 5, the
  * transport and the Hermite read the rest). Memory: the line, 2 excursion
  * + 8 samples rounded up to a power of two (4 KB at 48 kHz and 10 ms);
  * a TapeTransport with heads adds maxDelay / 32 floats of history.
