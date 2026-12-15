@@ -117,14 +117,17 @@
  * The search predicts the jump from the heads' rate and correlates what the
  * line held at the start of that time, so the heads align on input up to
  * sync_lead samples older than the jump (on a down-shift, whose candidates
- * are the newest input, always about that much). A change of shift or
- * grain while it runs starts it again, and a jump it can't predict (the
- * first after a change) searches all in its block. On the host bench
+ * are the newest input, always about that much). A moving shift moves the
+ * jump but not the lags searched, so the search carries on towards the new
+ * jump, starting again only if the jump moves more than sync_lead away or
+ * so late that the line no longer holds what it reads. A change of grain
+ * while it runs starts it again, and a jump it can't predict (the first
+ * after a change) searches all in its block. On the host bench
  * (Tools/bench/PitchShifterBench.cpp, block 32, 50 ms grain) the worst
- * block is 1.25 to 1.7 times the plain layout's mean block, against 13 to
- * 37 times with the whole search in the jump's block; with 10 ms grains,
- * whose jumps come every 480 samples or sooner, 3 to 4.7 times, against
- * 25.
+ * block is 1.3 to 1.6 times the plain layout's mean block, steady or with
+ * a 5 Hz vibrato on the shift, against 13 to 37 times with the whole search
+ * in the jump's block; with 10 ms grains, whose jumps come every 480
+ * samples or sooner, 2.8 to 4.9 times, against 25.
  *
  * The method is DelayLine's interpolation; Thiran reads, which ring when the
  * delay moves, are not allowed.
@@ -180,14 +183,16 @@ private:
   enum SearchStage : uint8_t { SEARCH_IDLE, SEARCH_COARSE, SEARCH_FINE, SEARCH_BELOW, SEARCH_ABOVE, SEARCH_DONE };
   /**
    * One head's search for the delay of its next jump (align()), resumable
-   * between blocks: lags lo to hi from line index c, each correlating the
-   * span samples ending at line index end (c, or earlier when the search
-   * runs ahead of the jump) by stride step (coarse) or 1
+   * between blocks: lags lo to hi from the reference head ref, each
+   * correlating the span samples ending at line index end by stride step
+   * (coarse) or 1
    */
   struct Search {
-    size_t c, end;
+    size_t end, ref;
     /** The sample (now's count) the head is predicted to jump at */
     uint32_t jump;
+    /** The time of the oldest sample the sums read */
+    uint32_t oldest;
     int32_t lo, hi, span, step;
     int32_t lag, a, b, best;
     /** The sum in progress: its next sample and partial sums */
@@ -202,6 +207,8 @@ private:
   Search searches[max_heads];
   /** Samples written since construction (wrapping): the time of the next block's first sample */
   uint32_t now;
+  /** Multiply-adds the searches have run (wrapping) */
+  uint32_t searched;
   /** The time each head last jumped */
   uint32_t jumped[max_heads];
 
@@ -291,9 +298,8 @@ private:
     }
   }
 
-  /** A search from line index c over lags [lo, hi], its sums ending at end */
-  void begin(Search& s, size_t c, size_t end, int32_t lo, int32_t hi) const {
-    s.c = c;
+  /** A search over lags [lo, hi], its sums ending at line index end */
+  void begin(Search& s, size_t end, int32_t lo, int32_t hi) const {
     s.end = end;
     s.lo = lo;
     s.hi = hi;
@@ -381,7 +387,7 @@ private:
    * lag - j] over sum x[end - lag - j]² (its square root; 0 in silence), j
    * in [0, span) by the stage's stride
    */
-  void run(Search& s, int32_t budget) const {
+  void run(Search& s, int32_t budget){
     const float* x = line->getData();
     const size_t mask = line->getSize() - 1;
     while(s.stage != SEARCH_IDLE && s.stage != SEARCH_DONE && budget > 0){
@@ -415,6 +421,7 @@ private:
         }
       }
       budget -= (j - s.j)/stride;
+      searched += (uint32_t)((j - s.j)/stride);
       if(j < s.span){
         s.j = j;
         s.xy = xy;
@@ -442,24 +449,25 @@ private:
     return floorf(pos.toFloat()/(-velocity)) + 1;
   }
 
+  /** The head that head k aligns to: the one whose sweep started before its own */
+  size_t referenceOf(size_t k, float velocity) const {
+    return velocity < 0 ? (k + heads - 1) % heads : (k + 1) % heads;
+  }
+
   /**
-   * At the end of a block: start head k's search for its next jump if the
-   * jump is within sync_lead samples and the head it aligns to has made its
-   * own. The search predicts the jump from the heads' places and rate, and
-   * correlates what the line held sync_lead samples before the jump (or at
-   * the reference's jump, if later), shifted back by what had not yet been
-   * written then: the same data whatever the block size. The oldest sample
-   * it reads must still be in the line at the end of the jump's block, or
-   * it starts later.
+   * Head k's next jump, if it comes within sync_lead samples and before its
+   * reference's next one, predicted from the heads' places and rate: m
+   * samples from the start of the next block, the lags [lo, hi] from the
+   * reference then, and the reference's delay in whole samples, drs
    */
-  void prepare(size_t k, float velocity){
+  bool predict(size_t k, float velocity, int32_t& m, int32_t& lo, int32_t& hi, int32_t& drs) const {
     const int32_t R = range();
-    const size_t ref = velocity < 0 ? (k + heads - 1) % heads : (k + 1) % heads;
+    const size_t ref = referenceOf(k, velocity);
     const DelayTime pos = placeOf(k);
     const float mk = toJump(pos, velocity);
     if(mk > sync_lead || !(mk < toJump(placeOf(ref), velocity)))
-      return;
-    const int32_t m = (int32_t)mk;
+      return false;
+    m = (int32_t)mk;
     DelayTime p = pos;
     p.fraction += m*velocity;
     p.normalise();
@@ -467,15 +475,38 @@ private:
     const DelayTime nom(p.samples + base, p.fraction);
     const DelayTime dr(delays[ref].samples, delays[ref].fraction + m*velocity);
     const float from = nom.difference(dr);
-    const int32_t lo = (int32_t)ceilf(from);
-    const int32_t hi = (int32_t)floorf(from + sync);
+    lo = (int32_t)ceilf(from);
+    hi = (int32_t)floorf(from + sync);
+    drs = dr.samples;
+    return true;
+  }
+
+  /** Whether a search whose oldest sample is at time oldest still reads the line intact through a jump at time jump */
+  bool holds(uint32_t oldest, uint32_t jump) const {
+    return (int32_t)(oldest - (jump + (uint32_t)blocksize - (uint32_t)line->getSize())) >= 0;
+  }
+
+  /**
+   * At the end of a block: start head k's search for its next jump if the
+   * jump is within sync_lead samples and the head it aligns to has made its
+   * own. The search correlates what the line held sync_lead samples before
+   * the predicted jump (or at the reference's jump, if later), shifted back
+   * by what had not yet been written then: the same data whatever the block
+   * size. The oldest sample it reads must still be in the line at the end of
+   * the jump's block, or it starts later.
+   */
+  void prepare(size_t k, float velocity){
+    int32_t m, lo, hi, drs;
+    if(!predict(k, velocity, m, lo, hi, drs))
+      return;
+    const size_t ref = referenceOf(k, velocity);
     // relative to now: the reference's newest sample at the jump, and the newest the sums read
-    const int32_t c = m - 1 - dr.samples;
+    const int32_t c = m - 1 - drs;
     const int32_t newest = c + max((int32_t)0, -lo);
     int32_t start = max(m - sync_lead, (int32_t)(jumped[ref] - now));
     int32_t shift = max((int32_t)0, newest - (start - 1));
     // the oldest sample read, c - shift - max(0, hi) - (sync - 1), still in the line after the jump's block
-    const int32_t most = (int32_t)line->getSize() - (int32_t)blocksize - dr.samples - max((int32_t)0, hi) - sync;
+    const int32_t most = (int32_t)line->getSize() - (int32_t)blocksize - drs - max((int32_t)0, hi) - sync;
     if(most < 0)
       return;
     if(shift > most){
@@ -486,8 +517,29 @@ private:
       return;
     const size_t mask = line->getSize() - 1;
     const size_t w = line->getWriteIndex();
-    begin(searches[k], (w + c) & mask, (w + c - shift) & mask, lo, hi);
-    searches[k].jump = now + (uint32_t)m;
+    Search& s = searches[k];
+    begin(s, (w + c - shift) & mask, lo, hi);
+    s.ref = ref;
+    s.jump = now + (uint32_t)m;
+    s.oldest = now + (uint32_t)(c - shift - max((int32_t)0, hi) - (sync - 1));
+  }
+
+  /**
+   * Head k's jump has moved from where its search predicted it (a new rate
+   * or grain): keep the search, and its progress, for the new jump if it
+   * covers the same lags from the same reference and the jump is still
+   * within sync_lead samples, with the line intact; otherwise drop it. A
+   * moving shift moves the jump but not the lags, as the heads keep their
+   * places in their sweeps relative to each other.
+   */
+  void retarget(size_t k, float velocity){
+    Search& s = searches[k];
+    int32_t m, lo, hi, drs;
+    if(predict(k, velocity, m, lo, hi, drs) && referenceOf(k, velocity) == s.ref &&
+       abs(lo - s.lo) <= 1 && abs(hi - s.hi) <= 1 && holds(s.oldest, now + (uint32_t)m))
+      s.jump = now + (uint32_t)m;
+    else
+      s.stage = SEARCH_IDLE;
   }
 
   /** At the end of a block of len samples: start searches and spread their work over the blocks before their jumps */
@@ -497,9 +549,8 @@ private:
       return;
     for(size_t k=0; k<heads; ++k){
       Search& s = searches[k];
-      // a new rate or grain moves the jump: predict it again
       if(s.stage != SEARCH_IDLE && fabsf(toJump(placeOf(k), velocity) - (float)(int32_t)(s.jump - now)) > 1)
-        s.stage = SEARCH_IDLE;
+        retarget(k, velocity);
       if(s.stage == SEARCH_IDLE)
         prepare(k, velocity);
       if(s.stage != SEARCH_IDLE && s.stage != SEARCH_DONE){
@@ -520,9 +571,9 @@ private:
    * one around it refines it, and a parabola through the peak and its
    * neighbours gives its fraction. Without a positive peak (silence, or the
    * reference head jumped this block), the middle of the span. The search
-   * prepare() started for this jump, if it predicted the lags and the
-   * reference's place to within a sample, finishes here; otherwise it all
-   * runs here.
+   * prepare() started for this jump, if it predicted the reference and the
+   * lags to within a sample, finishes here whenever the jump comes;
+   * otherwise it all runs here.
    */
   DelayTime align(size_t k, DelayTime nom, size_t o, size_t len, DelayTime start,
                   const DelayTime* startDelays, float velocity){
@@ -530,7 +581,7 @@ private:
     const bool ahead = s.stage != SEARCH_IDLE && s.span == sync;
     const DelayTime middle(nom.samples + sync/2, nom.fraction);
     const int32_t R = range();
-    const size_t ref = velocity < 0 ? (k + heads - 1) % heads : (k + 1) % heads;
+    const size_t ref = referenceOf(k, velocity);
     int32_t ps = start.samples + (int32_t)ref*grain;
     if(ps >= R)
       ps -= R;
@@ -547,11 +598,8 @@ private:
     // the newest sample the reference reads, one before its next one
     const size_t mask = line->getSize() - 1;
     const size_t c = (line->getWriteIndex() - len + o - 1 - dr.samples) & mask;
-    const auto near = [mask](size_t x, size_t y){
-      return ((x - y + 1) & mask) <= 2;
-    };
-    if(!(ahead && near(c, s.c) && near(lo, s.lo) && near(hi, s.hi)))
-      begin(s, c, c, lo, hi);
+    if(!(ahead && s.ref == ref && abs(lo - s.lo) <= 1 && abs(hi - s.hi) <= 1))
+      begin(s, c, lo, hi);
     run(s, INT32_MAX);
     s.stage = SEARCH_IDLE;
     if(!s.found)
@@ -628,7 +676,8 @@ public:
     line(line), scratch(scratch), blocksize(blocksize), heads(clamp(heads, (size_t)2, max_heads)),
     maxGrain(max(maxGrain, min_grain)), grain(min(default_grain, max(maxGrain, min_grain))),
     crossfade(1.0f), law(XFADE_EQUAL_POWER), requestedShift(0), shift(0), ratio(1),
-    quantised(false), hysteresis(default_hysteresis), maxSync(max(maxSync, (int32_t)0)), sync(0), now(0) {
+    quantised(false), hysteresis(default_hysteresis), maxSync(max(maxSync, (int32_t)0)), sync(0), now(0),
+    searched(0) {
     configure();
     reset();
   }
@@ -747,6 +796,11 @@ public:
    */
   void setSyncRange(float samples){
     sync = (int32_t)clamp(samples + 0.5f, 0.0f, (float)maxSync);
+  }
+
+  /** Multiply-adds the pitch-synchronous searches have run since creation (wrapping): their cost */
+  uint32_t getSearchWork() const {
+    return searched;
   }
 
   /** The heads' mean delay, in samples: the shifter's latency for a sustained sound */

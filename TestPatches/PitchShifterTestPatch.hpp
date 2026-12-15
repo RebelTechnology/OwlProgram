@@ -427,6 +427,50 @@ public:
       }
     }
     {
+      TEST("pitch sync spread while the shift moves");
+      // a vibrato on the shift moves every jump each block; the searches
+      // follow the jumps, so no block runs much of one, and the heads still
+      // jump in phase (equal gain windows keep the sine's envelope)
+      for(size_t heads : {(size_t)2, (size_t)4}){
+        for(float st : {12.0f, -12.0f, 7.0f}){
+          Shifter* s = Shifter::create(4800, 32, heads, 480);
+          s->setFadeLaw(XFADE_EQUAL_GAIN);
+          s->setSyncRange(480);
+          const float f = 1010;
+          const float w = 2*M_PI*f/48000;
+          uint32_t worst = 0;
+          for(size_t n=0; n<LEN; n+=32){
+            s->setShift(st + 0.5f*sinf(2*M_PI*5*n/48000));
+            for(size_t i=0; i<32; ++i)
+              buffer[n+i] = sinf(w*(float)((n + i) % 48000));
+            uint32_t before = s->getSearchWork();
+            s->process(buffer + n, buffer + n, 32);
+            if(n >= 24000)
+              worst = max(worst, s->getSearchWork() - before);
+          }
+          // one whole search: (480/7)² + 15*480, about 12k
+          bool spread = worst < 600;
+          CHECK(spread);
+          if(!spread)
+            debugMessage("heads, shift, worst block's multiply-adds", (float)heads, st, (float)worst);
+          float lowest = 1, highest = 0;
+          for(size_t n=24000; n+48<LEN; n+=48){
+            float e = 0;
+            for(size_t i=0; i<48; ++i)
+              e = max(e, fabsf(buffer[n+i]));
+            lowest = min(lowest, e);
+            highest = max(highest, e);
+          }
+          float db = 20*log10f(highest/max(lowest, 1e-6f));
+          bool aligned = db < 0.3f;
+          CHECK(aligned);
+          if(!aligned)
+            debugMessage("heads, shift, envelope dB", (float)heads, st, db);
+          Shifter::destroy(s);
+        }
+      }
+    }
+    {
       TEST("quantised");
       Shifter* s = Shifter::create(2400, 32);
       CHECK_EQUAL(s->getHysteresis(), Shifter::default_hysteresis);

@@ -7,7 +7,8 @@
  * least of several runs) and give the plain and synchronous layouts' mean
  * block and worst block, and the synchronous worst over the plain mean: how
  * far above the steady figure the jump searches, spread over the blocks
- * before each jump, take a block. Cycles are the x86
+ * before each jump, take a block, also with a 5 Hz vibrato on the shift
+ * (a new rate every block, moving every jump). Cycles are the x86
  * time-stamp counter's (nominal clock, not the core's boosted one);
  * elsewhere the column is 0. Relative figures for one machine only: device
  * CPU comes from HIL.
@@ -93,7 +94,7 @@ struct Blocks {
  * of warm-up, the least of 25 runs from a new shifter (so a block's figure
  * is its own cost, not the host's noise): their mean and the worst
  */
-static Blocks perBlock(size_t heads, float shift, int32_t sync, int32_t grain, int block){
+static Blocks perBlock(size_t heads, float shift, int32_t sync, int32_t grain, int block, float vibrato){
   static const int WARM = 24000, TIMED = 19200, REPS = 25;
   static float in[WARM + TIMED], out[64];
   for(int n = 0; n < WARM + TIMED; ++n)
@@ -107,9 +108,14 @@ static Blocks perBlock(size_t heads, float shift, int32_t sync, int32_t grain, i
     s->setGrainSize(grain);
     s->setSyncRange(sync);
     s->setShift(shift);
-    for(int n = 0; n < WARM; n += block)
+    for(int n = 0; n < WARM; n += block){
+      if(vibrato != 0)
+        s->setShift(shift + vibrato*sinf(2*M_PI*5*n/48000));
       s->process(in + n, out, block);
+    }
     for(int b = 0; b < blocks; ++b){
+      if(vibrato != 0)
+        s->setShift(shift + vibrato*sinf(2*M_PI*5*(WARM + b*block)/48000));
       auto start = std::chrono::steady_clock::now();
       s->process(in + WARM + b*block, out, block);
       std::chrono::duration<double, std::nano> dt = std::chrono::steady_clock::now() - start;
@@ -134,10 +140,10 @@ static Blocks perBlock(size_t heads, float shift, int32_t sync, int32_t grain, i
  * mean (the steady figure)
  */
 static void syncRow(const char* name, size_t heads, float shift, int32_t sync, int32_t grain = 2400,
-                    int block = BLOCK){
+                    int block = BLOCK, float vibrato = 0){
   printf("%s\n", name);
-  Blocks p = perBlock(heads, shift, 0, grain, block);
-  Blocks c = perBlock(heads, shift, sync, grain, block);
+  Blocks p = perBlock(heads, shift, 0, grain, block, vibrato);
+  Blocks c = perBlock(heads, shift, sync, grain, block, vibrato);
   printf("  per block of %d, ns: plain mean %.0f, worst %.0f; synchronous mean %.0f, worst %.0f"
          " (%.2f x the plain mean)\n", block, p.mean, p.worst, c.mean, c.worst, c.worst / p.mean);
 }
@@ -180,5 +186,10 @@ int main(){
   syncRow("2 heads linear, -12, sync 480, grain 2048, block 16", 2, -12, 480, 2048, 16);
   syncRow("2 heads linear, +12, sync 480, grain 480", 2, 12, 480, 480);
   syncRow("2 heads linear, +19, sync 480, grain 480", 2, 19, 480, 480);
+  syncRow("2 heads linear, +12 +-0.5 at 5 Hz, sync 480", 2, 12, 480, 2400, BLOCK, 0.5f);
+  syncRow("2 heads linear, -12 +-0.5 at 5 Hz, sync 480", 2, -12, 480, 2400, BLOCK, 0.5f);
+  syncRow("2 heads linear, +7 +-0.1 at 5 Hz, sync 480", 2, 7, 480, 2400, BLOCK, 0.1f);
+  syncRow("4 heads linear, +12 +-0.5 at 5 Hz, sync 480", 4, 12, 480, 2400, BLOCK, 0.5f);
+  syncRow("2 heads linear, +12 +-0.5 at 5 Hz, sync 480, grain 480", 2, 12, 480, 480, BLOCK, 0.5f);
   return 0;
 }
