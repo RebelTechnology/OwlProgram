@@ -293,8 +293,8 @@ public:
       CHECK_CLOSE((float)buffer->readAt(0.25f), -1073741824.0f, 256);
       CHECK_CLOSE((float)buffer->readAt(0.75f), 1073741824.0f, 256);
       CHECK_CLOSE((float)buffer->readAt(1.5f), 0.0f, 256);
-      CHECK_EQUAL(buffer->readAt(0), INT32_MIN);
-      CHECK_EQUAL(buffer->readAt(1), INT32_MAX); // saturates, rather than casting 2^31
+      CHECK(buffer->readAt(0) == INT32_MIN);
+      CHECK(buffer->readAt(1) == INT32_MAX); // saturates, rather than casting 2^31
       FractionalCircularIntBuffer::destroy(buffer);
     }
     {
