@@ -58,6 +58,20 @@
  * at c = 1, so the passband holds its level as the resonance rises. Being
  * ahead of the input pair, it drives the saturation harder too.
  *
+ * Oversampling: both modes' nonlinearities run at the sample rate, so
+ * their harmonics fold where the ladder lets them through (a resonant saw
+ * at 55..880 Hz into a 1 kHz cutoff, resonance 0.9, drive 1: -50 dB in
+ * STANDARD, -39 in HQ). setOversampling(true) runs either mode at twice
+ * the sample rate, the cutoff prewarped at the doubled rate, between two
+ * polyphase IIR halfbands (elliptic, after Valenzuela and Constantinides:
+ * two allpass branches of three first-order sections each, flat to
+ * 20.2 kHz at 48 kHz, 74.5 dB down from 27.8 kHz). The halfbands' phase is
+ * not linear, and their passband edge rounds the response above 20 kHz;
+ * below it the small-signal response is the bilinear map at the doubled
+ * rate. The saw above then aliases at -69.5 dB in STANDARD and -66.8 in
+ * HQ; the cost is 2.3 and 2.6 times the 1x mode's on the host bench.
+ * Off by default.
+ *
  * Cutoff and resonance set by setCutoff() and setResonance() are reached
  * by a linear ramp (of the stage coefficient and k) over the next block,
  * so one update per block makes no zipper; process(in, out, cutoff, len)
@@ -69,7 +83,8 @@
  * Single precision, nothing allocated outside create(). Divisions a
  * sample: STANDARD 1 (the solve and the saturation share one), HQ 3 (the
  * stage denominators and the T factors each inverted together); one more
- * with a cutoff per sample. Host cost: Tools/bench/ZdfLadderBench.cpp.
+ * with a cutoff per sample; oversampled, twice these and twelve allpass
+ * sections. Host cost: Tools/bench/ZdfLadderBench.cpp.
  */
 class ZdfLadder : public SignalProcessor {
 public:
@@ -81,13 +96,13 @@ public:
   static constexpr float MAX_CUTOFF_RATIO = 0.45f;
   static constexpr float MAX_RESONANCE = 1.5f;
   static constexpr float SAT_LIMIT = 3.0f;
-  /** HQ tracking: smoothing per sample (about 50 ms), update interval */
+  /** HQ tracking: smoothing per sample (about 50 ms; halved oversampled), update interval */
   static constexpr float TRACK_RATE = 4e-4f;
   static constexpr int TRACK_INTERVAL = 16;
   static constexpr float TRACK_FLOOR = 1e-12f;
   static constexpr float MAX_TUNE = 4.0f;
 
-  ZdfLadder(float sr = 48000): sr(sr) {
+  ZdfLadder(float sr = 48000): sr(sr), rate(sr) {
     setCutoff(1000);
     setResonance(0);
     reset();
@@ -95,6 +110,7 @@ public:
 
   void setSampleRate(float value){
     sr = value;
+    rate = oversampled ? 2 * sr : sr;
     setCutoff(fc);
   }
   float getSampleRate() const {
@@ -104,7 +120,7 @@ public:
   /** The cutoff in Hz, reached over the next block */
   void setCutoff(float hz){
     fc = clampCutoff(hz);
-    gTarget = tanf((float)M_PI * fc / sr);
+    gTarget = tanf((float)M_PI * fc / rate);
     GTarget = gTarget / (1.0f + gTarget);
   }
   float getCutoff() const {
@@ -147,6 +163,20 @@ public:
     return mode;
   }
 
+  /** Either mode at twice the sample rate, between halfbands; clears the state */
+  void setOversampling(bool on){
+    if(on != oversampled){
+      oversampled = on;
+      rate = on ? 2 * sr : sr;
+      trackRate = on ? 0.5f * TRACK_RATE : TRACK_RATE;
+      setCutoff(fc);
+      reset();
+    }
+  }
+  bool getOversampling() const {
+    return oversampled;
+  }
+
   /** HQ's tuning compensation, on by default; off is the bare circuit model */
   void setTracking(bool on){
     tracking = on;
@@ -170,13 +200,16 @@ public:
       v[i] = 0;
     }
     trackCount = 0;
+    ov = Oversampler();
     g = gTarget;
     G = GTarget;
     k = kTarget;
   }
 
   float process(float x){
-    return mode == HQ ? stepHq(x, g, k) : stepStandard(x, G, k);
+    if(mode == HQ)
+      return oversampled ? tick<true, true>(x, g, k) : tick<false, true>(x, g, k);
+    return oversampled ? tick<true, false>(x, G, k) : tick<false, false>(x, G, k);
   }
 
   void process(FloatArray input, FloatArray output){
@@ -187,22 +220,10 @@ public:
   void process(const float* input, float* output, size_t len){
     if(len == 0)
       return;
-    float dk = (kTarget - k) / len, kk = k;
-    if(mode == HQ){
-      float dg = (gTarget - g) / len, gg = g;
-      for(size_t i = 0; i < len; ++i){
-        gg += dg;
-        kk += dk;
-        output[i] = stepHq(input[i], gg, kk);
-      }
-    }else{
-      float dG = (GTarget - G) / len, GG = G;
-      for(size_t i = 0; i < len; ++i){
-        GG += dG;
-        kk += dk;
-        output[i] = stepStandard(input[i], GG, kk);
-      }
-    }
+    if(mode == HQ)
+      oversampled ? ramped<true, true>(input, output, len) : ramped<false, true>(input, output, len);
+    else
+      oversampled ? ramped<true, false>(input, output, len) : ramped<false, false>(input, output, len);
     g = gTarget;
     G = GTarget;
     k = kTarget;
@@ -216,22 +237,12 @@ public:
   void process(const float* input, float* output, const float* cutoff, size_t len){
     if(len == 0)
       return;
-    float dk = (kTarget - k) / len, kk = k;
-    float w = (float)M_PI / sr, lo = MIN_CUTOFF, hi = MAX_CUTOFF_RATIO * sr;
-    float p, q;
-    if(mode == HQ){
-      for(size_t i = 0; i < len; ++i){
-        tanFraction(w * min(max(cutoff[i], lo), hi), p, q);
-        kk += dk;
-        output[i] = stepHq(input[i], p / q, kk);
-      }
-    }else{
-      for(size_t i = 0; i < len; ++i){
-        tanFraction(w * min(max(cutoff[i], lo), hi), p, q);
-        kk += dk;
-        output[i] = stepStandard(input[i], p / (p + q), kk);
-      }
-    }
+    if(mode == HQ)
+      oversampled ? modulated<true, true>(input, output, cutoff, len)
+                  : modulated<false, true>(input, output, cutoff, len);
+    else
+      oversampled ? modulated<true, false>(input, output, cutoff, len)
+                  : modulated<false, false>(input, output, cutoff, len);
     setCutoff(cutoff[len - 1]);
     g = gTarget;
     G = GTarget;
@@ -260,7 +271,25 @@ public:
   }
 
 private:
+  // the halfband's allpass coefficients, its even and odd branches (an
+  // elliptic polyphase IIR halfband: 6 coefficients, transition 0.04 of the
+  // doubled rate, 74.5 dB stopband)
+  static constexpr int HB_SECTIONS = 3;
+  static constexpr float HB_EVEN[HB_SECTIONS] = {0.068204076f, 0.448676236f, 0.799997564f};
+  static constexpr float HB_ODD[HB_SECTIONS] = {0.240270358f, 0.641122367f, 0.934482236f};
+  // a chain of first-order allpasses (c + z^-1) / (1 + c z^-1) at the base
+  // rate: z[0] the chain's last input, z[i + 1] section i's last output
+  struct Allpasses {
+    float z[HB_SECTIONS + 1];
+  };
+  // the polyphase branches, up and down, and the decimator's held odd sample
+  struct Oversampler {
+    Allpasses upEven, upOdd, downEven, downOdd;
+    float odd;
+  };
+
   float sr;
+  float rate; // the stages': sr, or 2 sr oversampled
   float fc, res;
   float comp = 0;
   float drive = 1, invDrive = 1;
@@ -271,8 +300,60 @@ private:
   float t[5];
   float v[5];
   bool tracking = true;
+  float trackRate = TRACK_RATE;
   int trackCount = 0;
+  bool oversampled = false;
+  Oversampler ov = {};
   float power[4], conductance[4], tune[4];
+
+  static inline float allpass(const float* c, Allpasses& a, float in){
+    for(int i = 0; i < HB_SECTIONS; ++i){
+      float out = c[i] * (in - a.z[i + 1]) + a.z[i];
+      a.z[i] = in;
+      in = out;
+    }
+    a.z[HB_SECTIONS] = in;
+    return in;
+  }
+
+  /**
+   * One base-rate sample; c is g in HQ and G in STANDARD. Oversampled, the
+   * halfband interpolates the even and odd phases, the ladder runs on both
+   * with the same coefficients, the halfband decimates.
+   */
+  template<bool OS, bool HQM>
+  inline float tick(float x, float c, float kk){
+    if(!OS)
+      return HQM ? stepHq(x, c, kk) : stepStandard(x, c, kk);
+    float even = tick<false, HQM>(allpass(HB_EVEN, ov.upEven, x), c, kk);
+    float odd = tick<false, HQM>(allpass(HB_ODD, ov.upOdd, x), c, kk);
+    float out = 0.5f * (allpass(HB_EVEN, ov.downEven, even) + allpass(HB_ODD, ov.downOdd, ov.odd));
+    ov.odd = odd;
+    return out;
+  }
+
+  template<bool OS, bool HQM>
+  void ramped(const float* input, float* output, size_t len){
+    float c = HQM ? g : G, cTarget = HQM ? gTarget : GTarget;
+    float dc = (cTarget - c) / len, dk = (kTarget - k) / len, kk = k;
+    for(size_t i = 0; i < len; ++i){
+      c += dc;
+      kk += dk;
+      output[i] = tick<OS, HQM>(input[i], c, kk);
+    }
+  }
+
+  template<bool OS, bool HQM>
+  void modulated(const float* input, float* output, const float* cutoff, size_t len){
+    float dk = (kTarget - k) / len, kk = k;
+    float w = (float)M_PI / rate, lo = MIN_CUTOFF, hi = MAX_CUTOFF_RATIO * sr;
+    float p, q;
+    for(size_t i = 0; i < len; ++i){
+      tanFraction(w * min(max(cutoff[i], lo), hi), p, q);
+      kk += dk;
+      output[i] = tick<OS, HQM>(input[i], HQM ? p / q : p / (p + q), kk);
+    }
+  }
 
   float clampCutoff(float hz) const {
     return min(max(hz, MIN_CUTOFF), MAX_CUTOFF_RATIO * sr);
@@ -368,8 +449,8 @@ private:
       t[i] = num[i] * den[i];
     for(int i = 0; i < 4; ++i){
       float p = v[i + 1] * v[i + 1];
-      power[i] += TRACK_RATE * (p - power[i]);
-      conductance[i] += TRACK_RATE * (t[i + 1] * p - conductance[i]);
+      power[i] += trackRate * (p - power[i]);
+      conductance[i] += trackRate * (t[i + 1] * p - conductance[i]);
     }
     if(tracking && ++trackCount == TRACK_INTERVAL){
       trackCount = 0;
