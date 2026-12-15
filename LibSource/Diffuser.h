@@ -121,6 +121,13 @@ public:
       }
     }
   }
+  /** The first N channels of buffer, in place (gatherChannels()) */
+  void process(AudioBuffer& buffer){
+    float* ch[N];
+    size_t len = gatherChannels<N>(buffer, buffer, ch, ch);
+    if(len)
+      process(ch, len);
+  }
 
   static DiffuserStage<N>* create(float maxLength, uint32_t seed){
     return new DiffuserStage<N>(maxLength, seed);
@@ -225,6 +232,14 @@ public:
           outputs[i][n] = inputs[i][n];
     for(size_t s = 0; s < active; ++s)
       stages[s]->process(outputs, len);
+  }
+  /** The first N channels of input into output (gatherChannels()); output may be input */
+  void process(AudioBuffer& input, AudioBuffer& output){
+    float* in[N];
+    float* out[N];
+    size_t len = gatherChannels<N>(input, output, in, out);
+    if(len)
+      process(in, out, len);
   }
 
   /**
@@ -388,6 +403,14 @@ public:
         lines[i]->write(ui, n);
       }
     }
+  }
+  /** The first N channels of input into output (gatherChannels()); output may be input */
+  void process(AudioBuffer& input, AudioBuffer& output){
+    float* in[N];
+    float* out[N];
+    size_t len = gatherChannels<N>(input, output, in, out);
+    if(len)
+      process(in, out, len);
   }
 
   /**
