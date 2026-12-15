@@ -2,6 +2,7 @@
 #define _MidiMessage_h_
 
 #include "MidiStatus.h"
+#include <stdint.h>
 
 class MidiMessage {
  public:

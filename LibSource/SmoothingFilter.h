@@ -3,6 +3,8 @@
 
 #include "FloatArray.h"
 #include "SignalProcessor.h"
+#include "AudioBuffer.h"
+#include "Patch.h"
 
 /**
  * AC Blocking IIR filter, the Leaky Integrator. Used for signal smoothing.

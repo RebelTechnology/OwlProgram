@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "CircularBuffer.h"
+#include "FloatArray.h"
 
 template<typename T>
 class CrossFadingCircularBuffer : public CircularBuffer<T> {

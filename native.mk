@@ -95,7 +95,7 @@ vpath %.cpp $(sort $(dir $(CPP_SRC)))
 vpath %.cpp $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 vpath %.c $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 
-.PHONY: native run test
+.PHONY: native run test header-check
 
 native: $(TESTPATCHES)/PatchRun.cpp $(DEPS) $(OBJS)
 	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchRun.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/patch
@@ -121,3 +121,11 @@ $(TESTBUILD)/%.o: %.cpp
 	@$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
 
 -include $(OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
+
+# every library header must compile on its own, whatever is included before it
+HEADERS ?= $(wildcard $(LIBSOURCE)/*.h $(LIBSOURCE)/*.hpp)
+header-check:
+	@for h in $(HEADERS); do \
+		echo "#include \"$$(basename $$h)\"" | $(CXX) $(CPPFLAGS) $(CXXFLAGS) -fsyntax-only -x c++ - || { echo "$$h does not compile on its own"; exit 1; }; \
+	done
+	@echo "$(words $(HEADERS)) headers compile on their own"

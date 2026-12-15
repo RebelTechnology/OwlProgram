@@ -3,6 +3,8 @@
 
 #include "FloatArray.h"
 #include "SignalProcessor.h"
+#include "AudioBuffer.h"
+#include "Patch.h"
 
 /**
  * DC Blocking IIR filter, aka Leaky differentiator.

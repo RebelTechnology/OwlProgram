@@ -2,6 +2,8 @@
 #define _FractionalCircularBuffer_hpp_
 
 #include <stdint.h>
+#include <stddef.h>
+#include "basicmaths.h"
 
 /**
  * Circular buffer that keeps a delta table of differences for faster fractional delay lines.
