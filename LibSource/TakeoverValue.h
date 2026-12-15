@@ -2,6 +2,7 @@
 #define __TakeoverValue_h__
 
 #include "SimpleValue.h"
+#include "basicmaths.h"
 
 /**
  * TakeoverValue allows parameters to implement Takeover logic.

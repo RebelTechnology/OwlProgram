@@ -4,6 +4,7 @@
 #include "Oscillator.h"
 #include "SineOscillator.h"
 #include "PolyBlepOscillator.h"
+#include "SineOscillator.h"
 
 /**
  * VOSIM-type oscillator based on Rob Hordijk's Nord Modular patch.

@@ -5,6 +5,7 @@
 #include <string.h>
 #include "device.h"
 #include "message.h"
+#include "basicmaths.h"
 
 
 template<typename Colour, Colour BLACK, Colour WHITE>

@@ -5,6 +5,8 @@
 
 #ifdef ARM_CORTEX
 #include "arm_const_structs.h"
+#include "ProgramVector.h"
+#include "ServiceCall.h"
 
 class ComplexFourierTransform {
 private:
