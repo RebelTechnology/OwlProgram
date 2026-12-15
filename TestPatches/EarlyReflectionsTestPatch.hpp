@@ -7,8 +7,9 @@
  * Taps: a set table lands on the rounded sample times with its gains,
  * sorted, coincident taps summed, taps past the line dropped, a full table
  * keeping its earliest; setSize() scales the times only. Processing: the
- * impulse response is the table exactly at every block length, and noise
- * gives a direct sparse convolution. Room: the six first-order taps match
+ * impulse response is the table exactly at every block length, noise
+ * gives a direct sparse convolution, and FloatArray input and output of
+ * unequal lengths process the shorter, reading and writing nothing past it. Room: the six first-order taps match
  * mirror images worked out by hand, the image count of order <= N is the
  * octahedral number, gains are beta^n d0 / d, and the count arriving by t
  * follows 4 pi (c t)^3 / (3 V). Walls: one coefficient on every wall
@@ -160,6 +161,53 @@ public:
     delete[] x;
     delete[] y;
     EarlyReflections::destroy(er);
+
+    TEST("EarlyReflections processing: FloatArray arrays of unequal length process the shorter");
+    EarlyReflections* a = EarlyReflections::create(SR, 0.01f, 16);
+    EarlyReflections* b = EarlyReflections::create(SR, 0.01f, 16);
+    const float t[3] = {0.0f, 0.001f, 0.004f};
+    const float g[3] = {1.0f, 0.5f, -0.25f};
+    a->setTaps(t, g, 3);
+    b->setTaps(t, g, 3);
+    float in[64], out[64], ref[64];
+    for(size_t i = 0; i < 64; ++i)
+      in[i] = rng.nextBipolar();
+    for(size_t k = 0; k < 4; ++k){
+      // in past 40 is unreadable to process(): any read of it shows as a NaN
+      for(size_t i = 40; i < 64; ++i)
+        in[i] = NAN;
+      for(size_t i = 0; i < 64; ++i)
+        out[i] = 7.0f;
+      a->process(FloatArray(in, 40), FloatArray(out, 64));
+      b->process(in, ref, 40);
+      bool same = true;
+      for(size_t i = 0; i < 40; ++i)
+        same &= out[i] == ref[i];
+      CHECK(same);
+      bool untouched = true;
+      for(size_t i = 40; i < 64; ++i)
+        untouched &= out[i] == 7.0f;
+      CHECK(untouched);
+      for(size_t i = 0; i < 40; ++i)
+        in[i] = rng.nextBipolar();
+    }
+    // a longer input: the output's length
+    for(size_t i = 0; i < 64; ++i)
+      in[i] = rng.nextBipolar();
+    for(size_t i = 0; i < 64; ++i)
+      out[i] = 7.0f;
+    a->process(FloatArray(in, 64), FloatArray(out, 24));
+    b->process(in, ref, 24);
+    bool same = true;
+    for(size_t i = 0; i < 24; ++i)
+      same &= out[i] == ref[i];
+    CHECK(same);
+    bool untouched = true;
+    for(size_t i = 24; i < 64; ++i)
+      untouched &= out[i] == 7.0f;
+    CHECK(untouched);
+    EarlyReflections::destroy(a);
+    EarlyReflections::destroy(b);
   }
 
   static double dist(const double* a, const double* b){

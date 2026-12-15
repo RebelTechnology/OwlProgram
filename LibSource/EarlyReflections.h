@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <cmath>
 #include "basicmaths.h"
 #include "DelayLine.h"
 #include "RandomLFO.h"
@@ -664,7 +665,7 @@ public:
     scatterCount = count;
     scatterLength = length;
     scatterCell = count ? length / count : 0;
-    scatterRate = shape != GATE && t60 > 0 && isfinite(t60) ? -6.907755279f / t60 : 0.0f; // ln(10^-3)
+    scatterRate = shape != GATE && t60 > 0 && std::isfinite(t60) ? -6.907755279f / t60 : 0.0f; // ln(10^-3)
     scatterShape = shape;
     scatterSeed = seed;
     scatterNext = 0;
@@ -874,8 +875,9 @@ public:
     float* outs[2] = {left, right};
     process(in, outs, len, 2);
   }
+  /** Output 0 over the shorter of input and output; the rest of output is left as it was */
   void process(FloatArray input, FloatArray output){
-    process(input.getData(), output.getData(), output.getSize());
+    process(input.getData(), output.getData(), min(input.getSize(), output.getSize()));
   }
   /** The first n outputs (at most getOutputs()) */
   void process(const float* in, float* const* outs, size_t len, size_t n){
