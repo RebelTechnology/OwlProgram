@@ -1,6 +1,7 @@
 #ifndef _MidiMessage_h_
 #define _MidiMessage_h_
 
+#include <stdint.h>
 #include "MidiStatus.h"
 #include <stdint.h>
 
