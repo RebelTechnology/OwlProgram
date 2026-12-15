@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <type_traits>
 #include <utility>
 #include "MidiProcessor.h"
@@ -10,6 +11,51 @@
 #include "SignalProcessor.h"
 #include "AudioBuffer.h"
 #include "message.h"
+
+/**
+ * Buffer helpers for the voice-summing signal wrappers below.
+ */
+class VoiceAllocatorBuffers {
+public:
+  /** True if the two arrays share any sample */
+  static bool overlaps(FloatArray a, FloatArray b){
+    uintptr_t a0 = (uintptr_t)a.getData();
+    uintptr_t b0 = (uintptr_t)b.getData();
+    return a0 < b0 + b.getSize()*sizeof(float) && b0 < a0 + a.getSize()*sizeof(float);
+  }
+  /** True if any channel of one buffer shares a sample with any channel of the other */
+  static bool overlaps(AudioBuffer& a, AudioBuffer& b){
+    for(int i=0; i<a.getChannels(); ++i)
+      for(int j=0; j<b.getChannels(); ++j)
+	if(overlaps(a.getSamples(i), b.getSamples(j)))
+	  return true;
+    return false;
+  }
+  /** The first channels and samples of another buffer */
+  class View : public AudioBuffer {
+    AudioBuffer* buffer;
+    int channels;
+    int size;
+  public:
+    View(AudioBuffer* buffer, int channels, int size) :
+      buffer(buffer), channels(channels), size(size) {
+      ASSERT(channels <= buffer->getChannels() && size <= buffer->getSize(), "Buffer too small");
+    }
+    FloatArray getSamples(int channel){
+      return buffer->getSamples(channel).subArray(0, size);
+    }
+    int getChannels(){
+      return channels;
+    }
+    int getSize(){
+      return size;
+    }
+    void clear(){
+      for(int i=0; i<channels; ++i)
+	getSamples(i).clear();
+    }
+  };
+};
 
 template<class SynthVoice, int VOICES>
 class VoiceAllocator : public MidiProcessor {
@@ -177,10 +223,11 @@ public:
     return sample;
   }
   void generate(FloatArray output){
+    FloatArray scratch = buffer.subArray(0, output.getSize());
     this->voice[0]->generate(output);
     for(int i=1; i<VOICES; ++i){
-      this->voice[i]->generate(buffer);
-      output.add(buffer);
+      this->voice[i]->generate(scratch);
+      output.add(scratch);
     }
   }
   static MyClass* create(size_t blocksize){
@@ -217,17 +264,18 @@ public:
     return sample;
   }
   void process(FloatArray input, FloatArray output){
-    if(input.getData() == output.getData()){
+    if(VoiceAllocatorBuffers::overlaps(input, output)){
       // the first voice overwrites the input that the others still read
       ASSERT(input_copy.getSize() >= input.getSize(), "In-place processing needs create()");
       FloatArray copy = input_copy.subArray(0, input.getSize());
       copy.copyFrom(input);
       input = copy;
     }
+    FloatArray scratch = buffer.subArray(0, output.getSize());
     this->voice[0]->process(input, output);
     for(int i=1; i<VOICES; ++i){
-      this->voice[i]->process(input, buffer);
-      output.add(buffer);
+      this->voice[i]->process(input, scratch);
+      output.add(scratch);
     }
   }
   static MyClass* create(size_t blocksize){
@@ -255,10 +303,11 @@ public:
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
   virtual ~VoiceAllocatorMultiSignalGenerator(){};
   void generate(AudioBuffer& output){
+    VoiceAllocatorBuffers::View scratch(buffer, buffer->getChannels(), output.getSize());
     this->voice[0]->generate(output);
     for(int i=1; i<VOICES; ++i){
-      this->voice[i]->generate(*buffer);
-      output.add(*buffer);
+      this->voice[i]->generate(scratch);
+      output.add(scratch);
     }
   }  
   static MyClass* create(size_t channels, size_t blocksize){
@@ -289,19 +338,26 @@ public:
   virtual ~VoiceAllocatorMultiSignalProcessor(){};
   using MidiProcessor::process;
   void process(AudioBuffer& input, AudioBuffer& output){
-    AudioBuffer* in = &input;
-    if(input.getSamples(0).getData() == output.getSamples(0).getData()){
+    VoiceAllocatorBuffers::View scratch(buffer, buffer->getChannels(), output.getSize());
+    if(VoiceAllocatorBuffers::overlaps(input, output)){
       // the first voice overwrites the input that the others still read
       ASSERT(input_copy != NULL, "In-place processing needs create()");
-      input_copy->copyFrom(input);
-      in = input_copy;
+      VoiceAllocatorBuffers::View copy(input_copy, input.getChannels(), input.getSize());
+      copy.copyFrom(input);
+      process(copy, output, scratch);
+    }else{
+      process(input, output, scratch);
     }
-    this->voice[0]->process(*in, output);
+  }
+protected:
+  void process(AudioBuffer& input, AudioBuffer& output, AudioBuffer& scratch){
+    this->voice[0]->process(input, output);
     for(int i=1; i<VOICES; ++i){
-      this->voice[i]->process(*in, *buffer);
-      output.add(*buffer);
+      this->voice[i]->process(input, scratch);
+      output.add(scratch);
     }
-  }  
+  }
+public:
   static MyClass* create(size_t channels, size_t blocksize){
     AudioBuffer* buffer = AudioBuffer::create(channels, blocksize);
     MyClass* obj = new MyClass(buffer);

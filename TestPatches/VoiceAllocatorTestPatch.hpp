@@ -1,4 +1,5 @@
 #include "TestPatch.hpp"
+#include <algorithm>
 #include <new>
 #include <string.h>
 #include "AbstractSynth.h"
@@ -19,6 +20,10 @@ public:
   float frequency = 0;
   float modulation = 0;
   float pressure = 0;
+  // blocks whose input and output sizes differ
+  int mismatched = 0;
+  // samples generated so far
+  int generated = 0;
   void setFrequency(float freq){ frequency = freq; }
   void setGain(float gain){}
   void gate(bool state){ gated = state; }
@@ -28,12 +33,46 @@ public:
   using AbstractSynth::process;
   float process(float input){ return input + 1; }
   void process(FloatArray input, FloatArray output){
-    for(size_t i=0; i<output.getSize(); ++i)
+    if(input.getSize() != output.getSize())
+      mismatched++;
+    size_t size = std::min(input.getSize(), output.getSize());
+    for(size_t i=0; i<size; ++i)
       output[i] = input[i] + 1;
   }
   void process(AudioBuffer& input, AudioBuffer& output){
+    if(input.getSize() != output.getSize())
+      mismatched++;
     for(int ch=0; ch<output.getChannels(); ++ch)
       process(input.getSamples(ch), output.getSamples(ch));
+  }
+  float generate(){ return ++generated; }
+  void generate(FloatArray output){
+    for(size_t i=0; i<output.getSize(); ++i)
+      output[i] = ++generated;
+  }
+  void generate(AudioBuffer& output){
+    int start = generated;
+    for(int ch=0; ch<output.getChannels(); ++ch){
+      generated = start;
+      generate(output.getSamples(ch));
+    }
+  }
+};
+
+// Channels at arbitrary addresses, to alias some channels of another buffer
+class ChannelBuffer : public AudioBuffer {
+  FloatArray channels[2];
+public:
+  ChannelBuffer(FloatArray left, FloatArray right){
+    channels[0] = left;
+    channels[1] = right;
+  }
+  FloatArray getSamples(int channel){ return channels[channel]; }
+  int getChannels(){ return 2; }
+  int getSize(){ return channels[0].getSize(); }
+  void clear(){
+    channels[0].clear();
+    channels[1].clear();
   }
 };
 
@@ -380,6 +419,129 @@ public:
       AudioBuffer::destroy(input);
       AudioBuffer::destroy(output);
       Processor::destroy(p);
+    }
+    {
+      TEST("multi signal processor in place on any channel");
+      typedef VoiceAllocatorMultiSignalProcessor<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> Processor;
+      Processor* p = Processor::create(2, 16);
+      MockVoice voices[2];
+      p->setVoice(0, &voices[0]);
+      p->setVoice(1, &voices[1]);
+      FloatArray a = FloatArray::create(16);
+      FloatArray b = FloatArray::create(16);
+      FloatArray c = FloatArray::create(16);
+      // only the right channel shared
+      a.setAll(0.5);
+      b.setAll(0.5);
+      c.setAll(7);
+      ChannelBuffer input(a, b);
+      ChannelBuffer output(c, b);
+      p->process(input, output);
+      CHECK_CLOSE(c[0], 3, 1e-6);
+      CHECK_CLOSE(b[0], 3, 1e-6);
+      CHECK_CLOSE(b[15], 3, 1e-6);
+      CHECK_CLOSE(a[0], 0.5, 1e-6);
+      // input right channel is output left channel
+      a.setAll(0.5);
+      b.setAll(2.5);
+      c.setAll(9);
+      ChannelBuffer crossed(b, c);
+      p->process(input, crossed);
+      CHECK_CLOSE(b[0], 3, 1e-6);
+      CHECK_CLOSE(c[0], 7, 1e-6);
+      CHECK_CLOSE(c[15], 7, 1e-6);
+      FloatArray::destroy(a);
+      FloatArray::destroy(b);
+      FloatArray::destroy(c);
+      Processor::destroy(p);
+    }
+    {
+      TEST("signal processor in place on overlapping arrays");
+      typedef VoiceAllocatorSignalProcessor<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> Processor;
+      Processor* p = Processor::create(16);
+      MockVoice voices[2];
+      p->setVoice(0, &voices[0]);
+      p->setVoice(1, &voices[1]);
+      FloatArray samples = FloatArray::create(20);
+      for(size_t i=0; i<samples.getSize(); ++i)
+	samples[i] = i;
+      // output starts 4 samples into the input
+      p->process(samples.subArray(0, 16), samples.subArray(4, 16));
+      for(size_t i=0; i<16; ++i)
+	CHECK_CLOSE(samples[i+4], 2*(i+1.0f), 1e-6);
+      FloatArray::destroy(samples);
+      Processor::destroy(p);
+    }
+    {
+      TEST("signal processor and generator with a block smaller than create()'s");
+      typedef VoiceAllocatorSignalProcessor<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> Processor;
+      typedef VoiceAllocatorSignalGenerator<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> Generator;
+      Processor* p = Processor::create(16);
+      Generator* g = Generator::create(16);
+      MockVoice voices[2];
+      MockVoice generators[2];
+      for(int i=0; i<2; ++i){
+	p->setVoice(i, &voices[i]);
+	g->setVoice(i, &generators[i]);
+      }
+      FloatArray samples = FloatArray::create(16);
+      samples.setAll(0.5);
+      FloatArray block = samples.subArray(0, 8);
+      p->process(block, samples.subArray(8, 8));
+      CHECK_CLOSE(samples[8], 3, 1e-6);
+      CHECK_CLOSE(samples[15], 3, 1e-6);
+      p->process(block, block);
+      CHECK_CLOSE(samples[0], 3, 1e-6);
+      CHECK_CLOSE(samples[7], 3, 1e-6);
+      CHECK_EQUAL(voices[0].mismatched, 0);
+      CHECK_EQUAL(voices[1].mismatched, 0);
+      // every voice advances by the block size
+      g->generate(block);
+      g->generate(block);
+      CHECK_EQUAL(generators[0].generated, 16);
+      CHECK_EQUAL(generators[1].generated, 16);
+      CHECK_CLOSE(samples[0], 2*9, 1e-6);
+      CHECK_CLOSE(samples[7], 2*16, 1e-6);
+      FloatArray::destroy(samples);
+      Processor::destroy(p);
+      Generator::destroy(g);
+    }
+    {
+      TEST("multi signal processor and generator with a block smaller than create()'s");
+      typedef VoiceAllocatorMultiSignalProcessor<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> Processor;
+      typedef VoiceAllocatorMultiSignalGenerator<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> Generator;
+      Processor* p = Processor::create(2, 16);
+      Generator* g = Generator::create(2, 16);
+      MockVoice voices[2];
+      MockVoice generators[2];
+      for(int i=0; i<2; ++i){
+	p->setVoice(i, &voices[i]);
+	g->setVoice(i, &generators[i]);
+      }
+      FloatArray left = FloatArray::create(16);
+      FloatArray right = FloatArray::create(16);
+      left.setAll(0.5);
+      right.setAll(0.5);
+      ChannelBuffer input(left.subArray(0, 8), right.subArray(0, 8));
+      ChannelBuffer output(left.subArray(8, 8), right.subArray(8, 8));
+      p->process(input, output);
+      CHECK_CLOSE(left[8], 3, 1e-6);
+      CHECK_CLOSE(right[15], 3, 1e-6);
+      p->process(input, input);
+      CHECK_CLOSE(left[0], 3, 1e-6);
+      CHECK_CLOSE(right[7], 3, 1e-6);
+      CHECK_EQUAL(voices[0].mismatched, 0);
+      CHECK_EQUAL(voices[1].mismatched, 0);
+      g->generate(input);
+      g->generate(input);
+      CHECK_EQUAL(generators[0].generated, 16);
+      CHECK_EQUAL(generators[1].generated, 16);
+      CHECK_CLOSE(left[0], 2*9, 1e-6);
+      CHECK_CLOSE(right[7], 2*16, 1e-6);
+      FloatArray::destroy(left);
+      FloatArray::destroy(right);
+      Processor::destroy(p);
+      Generator::destroy(g);
     }
   }
 };
