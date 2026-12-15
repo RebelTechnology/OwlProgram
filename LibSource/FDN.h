@@ -726,6 +726,12 @@ private:
   static Attenuation* makeFilter(F*, float sr, float delay, const float* bands){
     return F::create(sr, delay, bands[0], bands[BANDS - 1]);
   }
+  // The correctors sit outside the loop, so they may rise above 0 dB
+  static void unlimit(TwoStageT60Filter* f){
+    f->setLimit(false);
+  }
+  template<class F>
+  static void unlimit(F*){}
   static void design(TwoStageT60Filter* f, const float* bands, float delay){
     f->setT60(bands, delay);
   }
@@ -1732,8 +1738,10 @@ public:
     FDN<N, Attenuation, G, Modulated>* obj = new FDN<N, Attenuation, G, Modulated>(sr, t);
     for(size_t i = 0; i < N; ++i)
       obj->filters[i] = makeFilter((Attenuation*)NULL, sr, (float)obj->delays[i], t);
-    for(size_t ch = 0; ch < 2; ++ch)
+    for(size_t ch = 0; ch < 2; ++ch){
       obj->corrector[ch] = makeFilter((Attenuation*)NULL, sr, sr, c);
+      unlimit(obj->corrector[ch]);
+    }
     obj->scratch = new float[(N + 1) * CHUNK];
     obj->fadeBuf = obj->scratch + N * CHUNK;
     for(size_t i = 0; i < N; ++i){

@@ -526,6 +526,9 @@ public:
   void testCorrector(){
     const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
     FDN<8>* f = FDN<8>::create(SR, t60);
+    CHECK(!f->getCorrector(0)->isLimit());
+    CHECK(!f->getCorrector(1)->isLimit());
+    CHECK(f->getFilter(0)->isLimit());
     double worst = 0;
     for(size_t k = 0; k < BANDS; ++k){
       float m = f->getCorrector(0)->getMagnitude(T60Filter::getBandFrequency(k)) * f->getCorrectorGain();
