@@ -83,15 +83,28 @@
  * just under r = 1; r above 1 self-oscillates (the Devil Fish range), the
  * tanh setting its level. setFeedbackHighpass(0) leaves the highpass out
  * (r = 1 the onset at every cutoff, but the passband then falls as
- * 1 / (1 + k)). The oscillation is on the cutoff within 1 cent up to
- * r = 1.25 and 2 cents at 1.5; harder saturation pulls it further (about
- * 15 cents at r = 2 and 7.7 kHz).
+ * 1 / (1 + k)). setResonanceCompensation(true) keeps the highpass and
+ * scales k instead, to k_c(q) r with k_c the critical feedback (the gain
+ * at which the loop's gain at its -180 degree point is unity), tabulated
+ * as k_c / 17 / (1 + q) over q / (1 + q) beside the tuning (within
+ * 0.25%): r = 1 is then the onset at every cutoff. k_c rises fast below
+ * fh (59 at 30 Hz with fh at 150 Hz), and so does the resonant peak's gain
+ * over the passband's. The oscillation is on the cutoff within 1 cent up
+ * to r = 1.25 and 2 cents at 1.5; harder saturation pulls it further
+ * (about 15 cents at r = 2 and 7.7 kHz).
  *
  * Aliasing: the tanh runs at the sample rate, so its harmonics fold when
  * the ladder lets them through. Sines of 0.5 at drive 4 and resonance 0.95
  * alias at -70 dB or less with the cutoff at 1 kHz (up to 3.5 kHz tones);
- * with the cutoff swept to 5 kHz, -54 dB up to 1.76 kHz tones, -49 dB at
- * 2.5 kHz and -42 dB at 3.5 kHz (owl-fx eval rows blk_diodeladder-*).
+ * with the cutoff swept to 5 kHz, -54 dB up to 1.76 kHz tones and -43 dB
+ * at 3.5 kHz (owl-fx eval rows blk_diodeladder-*). setHighQuality(true)
+ * runs the ladder at twice the sample rate, all of it (the tuning is the
+ * same at the doubled rate), between two polyphase IIR halfbands (elliptic,
+ * after Valenzuela and Constantinides: two allpass branches of three
+ * first-order sections each, flat to 20.2 kHz, 74.5 dB down from 27.8 kHz):
+ * the swept 3.5 kHz tone then aliases at -55 dB, and at a fixed 5 kHz
+ * cutoff -92 dB instead of -42. The halfbands' phase is not linear, and
+ * the mode is off by default.
  *
  * Changes take effect at the next process() call, whose block uses them
  * throughout; process() with a cutoff array updates the coefficients every
@@ -100,9 +113,15 @@
  *
  * Cost: about 35 floating-point operations a sample, one of them a divide,
  * on a serial chain through the loop; a coefficient update (a tangent, a
- * table lookup, six divides; a second tangent when fh changes) per block
- * after a change, or per SUBBLOCK samples in the modulated form. Memory:
- * the object alone (about 30 floats), allocated by create().
+ * table lookup, six divides, a seventh and a second lookup with the
+ * resonance compensation; a second tangent when fh changes) per block
+ * after a change, or per SUBBLOCK samples in the modulated form. The
+ * high-quality mode runs the ladder twice a sample and twelve allpass
+ * sections, about 110 operations: on the host bench 2.3 times the 1x cost
+ * at a fixed cutoff and 1.8 times with the cutoff per sample, which, taking
+ * host ticks as Genius cycles, is about 2% of the Genius and 12% of the
+ * Alchemist (at 2.1 times the Genius's cycles) for one voice. Memory: the
+ * object alone (about 45 floats), allocated by create().
  */
 class DiodeLadder {
 public:
@@ -123,6 +142,21 @@ private:
     0.367832341f, 0.352154115f, 0.337394431f, 0.323566692f, 0.310665596f, 0.298670102f,
     0.287546775f, 0.277253123f, 0.267740686f, 0.258957682f, 0.250851169f, 0.243368689f,
     0.236459476f, 0.230075260f, 0.224170765f};
+  // k_c(q) / 17 / (1 + q), k_c the critical feedback, at q / (1 + q) = i / 32
+  static constexpr float ONSET[TABLE_SIZE] = {
+    1.000000000f, 1.014662243f, 1.033134705f, 1.056061076f, 1.084214023f, 1.118522902f,
+    1.160107047f, 1.210315358f, 1.270772728f, 1.343433506f, 1.430641648f, 1.535196336f,
+    1.660420752f, 1.810230339f, 1.989195460f, 2.202592167f, 2.456434061f, 2.757478460f,
+    3.113201299f, 3.531737650f, 4.021787935f, 4.592493426f, 5.253287842f, 6.013734083f,
+    6.883356153f, 7.871476033f, 8.987063868f, 10.238607756f, 11.634007077f, 13.180491075f,
+    14.884562447f, 16.751964300f, 18.787667853f};
+
+  // the halfband's allpass coefficients, its even and odd branches (an
+  // elliptic polyphase IIR halfband: 6 coefficients, transition 0.04 of the
+  // doubled rate, 74.5 dB stopband)
+  static constexpr int HB_SECTIONS = 3;
+  static constexpr float HB_EVEN[HB_SECTIONS] = {0.068204076f, 0.448676236f, 0.799997564f};
+  static constexpr float HB_ODD[HB_SECTIONS] = {0.240270358f, 0.641122367f, 0.934482236f};
 
   struct Coefficients {
     // Thomas factors of (I - aA): reciprocal pivots m, back-substitution e
@@ -137,12 +171,28 @@ private:
   struct State {
     float s1, s2, s3, s4, sh;
   };
+  // a chain of first-order allpasses (c + z^-1) / (1 + c z^-1) at the base
+  // rate: z[0] the chain's last input, z[i + 1] section i's last output (the
+  // next section's last input)
+  struct Allpasses {
+    float z[HB_SECTIONS + 1];
+  };
+  // the halfband's polyphase branches, up and down, and the decimator's
+  // held odd sample
+  struct Oversampler {
+    Allpasses upEven, upOdd, downEven, downOdd;
+    float odd;
+  };
 
   float sr;
+  float rate;  // the ladder's: sr, or 2 sr in the high-quality mode
   float cutoff = 1000, resonance = 0, drive = 1, highpass = DEFAULT_HIGHPASS;
   float gh;  // tan(pi fh / fs)
   Coefficients c;
   State st = {};
+  Oversampler ov = {};
+  bool hq = false;
+  bool compensated = false;
   bool dirty = true;
 
   static float saturate(float x){
@@ -152,13 +202,13 @@ private:
   }
 
   void updateHighpass(){
-    gh = highpass > 0 ? tanf(M_PI * highpass / sr) : 0.0f;
+    gh = highpass > 0 ? tanf(M_PI * highpass / rate) : 0.0f;
     c.hpGain = 1.0f / (1.0f + gh);
   }
 
   void updateCoefficients(float fc){
     fc = fc < MIN_CUTOFF ? MIN_CUTOFF : (fc > MAX_CUTOFF * sr ? MAX_CUTOFF * sr : fc);
-    float wc = tanf(M_PI * fc / sr);
+    float wc = tanf(M_PI * fc / rate);
     float t = gh / (gh + wc) * (TABLE_SIZE - 1);
     int i = (int)t;
     if(i > TABLE_SIZE - 2)
@@ -180,7 +230,13 @@ private:
     c.w3 = d3 + c.e3 * c.w4;
     c.w2 = d2 + c.e2 * c.w3;
     c.w1 = d1 + c.e1 * c.w2;
-    c.kh = K_CRITICAL * resonance * c.hpGain;
+    if(compensated){
+      // k_c / 17 = ONSET (1 + q), 1 + q = (gh + wc) / wc
+      float onset = ONSET[i] + frac * (ONSET[i + 1] - ONSET[i]);
+      c.kh = K_CRITICAL * resonance * onset * (gh + wc) / wc * c.hpGain;
+    }else{
+      c.kh = K_CRITICAL * resonance * c.hpGain;
+    }
     c.loopInv = 1.0f / (1.0f + c.kh * c.w4);
     c.drive = drive;
   }
@@ -207,12 +263,39 @@ private:
     return x4;
   }
 
+  static inline float allpass(const float* c, Allpasses& a, float in){
+    for(int i = 0; i < HB_SECTIONS; ++i){
+      float out = c[i] * (in - a.z[i + 1]) + a.z[i];
+      a.z[i] = in;
+      in = out;
+    }
+    a.z[HB_SECTIONS] = in;
+    return in;
+  }
+
+  // one base-rate sample at twice the rate: the halfband interpolates the
+  // even and odd phases, the ladder runs on both, the halfband decimates
+  static inline float step2x(const Coefficients& c, State& s, Oversampler& o, float in){
+    float even = step(c, s, allpass(HB_EVEN, o.upEven, in));
+    float odd = step(c, s, allpass(HB_ODD, o.upOdd, in));
+    float out = 0.5f * (allpass(HB_EVEN, o.downEven, even) + allpass(HB_ODD, o.downOdd, o.odd));
+    o.odd = odd;
+    return out;
+  }
+
   void run(const float* in, float* out, size_t len){
     // locals, so the loop keeps them in registers whatever out aliases
     const Coefficients k = c;
     State s = st;
-    for(size_t n = 0; n < len; ++n)
-      out[n] = step(k, s, in[n]);
+    if(hq){
+      Oversampler o = ov;
+      for(size_t n = 0; n < len; ++n)
+        out[n] = step2x(k, s, o, in[n]);
+      ov = o;
+    }else{
+      for(size_t n = 0; n < len; ++n)
+        out[n] = step(k, s, in[n]);
+    }
     st = s;
   }
 
@@ -226,7 +309,7 @@ public:
     }
   }
 
-  DiodeLadder(float sr) : sr(sr) {
+  DiodeLadder(float sr) : sr(sr), rate(sr) {
     prepare();
   }
 
@@ -240,7 +323,8 @@ public:
     return cutoff;
   }
 
-  /** Resonance r in [0, MAX_RESONANCE]: k = 17 r */
+  /** Resonance r in [0, MAX_RESONANCE]: k = 17 r, or k = k_c r with the
+   * resonance compensation */
   void setResonance(float r){
     resonance = r < 0 ? 0 : (r > MAX_RESONANCE ? MAX_RESONANCE : r);
     dirty = true;
@@ -270,13 +354,41 @@ public:
     return highpass;
   }
 
+  /** The high-quality mode: the ladder at twice the sample rate between
+   * halfband filters; off by default */
+  void setHighQuality(bool on){
+    if(on != hq){
+      hq = on;
+      rate = hq ? 2 * sr : sr;
+      ov = Oversampler();
+      dirty = true;
+    }
+  }
+
+  bool isHighQuality() const {
+    return hq;
+  }
+
+  /** The resonance compensation: k = k_c r, so that r = 1 is the onset of
+   * oscillation at every cutoff, with the feedback highpass in; off by
+   * default (k = 17 r, Open303's) */
+  void setResonanceCompensation(bool on){
+    compensated = on;
+    dirty = true;
+  }
+
+  bool isResonanceCompensated() const {
+    return compensated;
+  }
+
   void reset(){
     st = State();
+    ov = Oversampler();
   }
 
   /** One sample, with the settings as of the last prepare() */
   float tick(float in){
-    return step(c, st, in);
+    return hq ? step2x(c, st, ov, in) : step(c, st, in);
   }
 
   void process(const float* in, float* out, size_t len){

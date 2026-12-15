@@ -2,7 +2,8 @@
  * Host micro-benchmark: DiodeLadder (DiodeLadder.h) at block size 32: a
  * fixed cutoff, a cutoff changed every block (one coefficient update per
  * block) and a per-sample cutoff (an update every SUBBLOCK samples), on a
- * saw at resonance 0.9, drive 2, against an inline one-pole lowpass. Prints
+ * saw at resonance 0.9, drive 2, at 1x and in the high-quality (2x) mode,
+ * against an inline one-pole lowpass. Prints
  * ns per sample and, on x86-64, TSC cycles per sample (the TSC counts at
  * its nominal rate, not the core clock, so treat the cycles as a scaled ns
  * figure). Relative figures for one machine only: device CPU comes from HIL.
@@ -71,6 +72,11 @@ int main(){
   d->setResonance(0.9f);
   d->setDrive(2);
   d->setCutoff(1000);
+  DiodeLadder* q = DiodeLadder::create(SR);
+  q->setHighQuality(true);
+  q->setResonance(0.9f);
+  q->setDrive(2);
+  q->setCutoff(1000);
   static float hz[32][BLOCK];
   for(size_t b = 0; b < 32; ++b)
     for(size_t i = 0; i < BLOCK; ++i)
@@ -91,17 +97,26 @@ int main(){
   auto modulated = [d](float* in, float* out, long b){
     d->process(in, out, hz[b], BLOCK);
   };
+  auto fixedHQ = [q](float* in, float* out, long){
+    q->process(in, out, BLOCK);
+  };
+  auto modulatedHQ = [q](float* in, float* out, long b){
+    q->process(in, out, hz[b], BLOCK);
+  };
 
   struct { const char* name; Cost c; } rows[] = {
     {"one-pole lowpass, inline", perSample(onePole)},
     {"DiodeLadder, fixed cutoff", perSample(fixed)},
     {"DiodeLadder, cutoff per block", perSample(perBlock)},
     {"DiodeLadder, cutoff per sample", perSample(modulated)},
+    {"DiodeLadder 2x, fixed cutoff", perSample(fixedHQ)},
+    {"DiodeLadder 2x, cutoff per sample", perSample(modulatedHQ)},
   };
   printf("%-34s %10s %12s\n", "diode ladder (block 32)", "ns/sample", "TSC/sample");
   for(auto& r : rows)
     printf("%-34s %10.3f %12.2f\n", r.name, r.c.ns, r.c.cycles);
 
   DiodeLadder::destroy(d);
+  DiodeLadder::destroy(q);
   return 0;
 }
