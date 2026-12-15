@@ -1,3 +1,36 @@
+v24.2
+-----
+
+* Every LibSource header compiles as a first include; added make header-check, run by make check
+* Fixed ramped fractional delays (InterpolatingCircularFloatBuffer, FractionalCircularBuffer) moving away from the end delay, a click on every delay change
+* Fixed FractionalCircularBuffer read() interpolating towards the past, readAt() and block reads at whole positions and across the end of the buffer, and integer buffers truncating instead of rounding
+* Fixed InterpolatingCircularFloatBuffer cubic and Hermite readAt() at index 0 on buffers whose size is not a power of two
+* DelayProcessors clear their delay lines in create(); FractionalDelayProcessor::process(float) reads at the fractional delay
+* Fixed BiquadFilter::setAllPass() (unstable) and StateVariableFilter::setAllPass() (+9.5 dB peak); fixed native and web multi-stage BiquadFilter stages filtering the input instead of the previous stage's output
+* randf() returns values in [0, 1), fixing a GaussianNoiseGenerator table overread
+* AntialiasedTriangleOscillator stays stable up to fs/2 and wraps in float; native PinkNoiseGenerator uses all 16 octave bins
+* QuadratureSineOscillator, FeedbackQuadratureSineOscillator and ComplexFeedbackQuadratureSineOscillator accumulate phase in 64-bit fixed point, fixing a frequency error at LFO rates; setPhase() wraps any angle
+* StereoFeedbackProcessor and PingPongFeedbackProcessor start with zero feedback
+* Fixed native builds on glibc before 2.38 (debugMessage uses strncpy instead of strlcpy)
+* make load and make store match any OWL-prefixed MIDI device (OWLDEVICE defaults to OWL*)
+* make tests and make sanitize-tests build in Debug; make sanitize-tests passes (leaks fixed in test patches, native ComplexFourierTransform and genlib data)
+* Added make cppcheck and make cppcheck-libs (optional static analysis)
+* Fixed heap region list terminator in main.cpp and ComplexFloatArray::getMaxMagnitudeValue() on an empty array
+* LibSource/owlmath.c: on the device, the C library's sinf, cosf, sincosf, expf, exp2f, exp10f, powf, logf, log2f, log10f and rand/srand are OWL's fast versions for every caller (patch, DaisySP, Faust, Heavy, newlib), with or without -ffast-math; make OWLMATH=no keeps the C library's
+* Patches use about 3 KB more RAM (up to 4.6 KB for Faust and Heavy) for owlmath.c and its tables
+* rand() returns 0 to RAND_MAX (2^31-1), the C library's, instead of 0 to UINT32_MAX
+* Libraries are described by one makefile each, Libraries/<name>.mk, and chosen with LIBS (default: owl-dsp daisysp); removed sources.mk, libs.mk and daisysp.mk; libowlprg.a holds only Source/
+* Libraries are built per platform in Libraries/lib/<PLATFORM>/ (was Libraries/libowlprg.a and libdaisysp.a), by the patch build when needed; make clean keeps them, make realclean removes them
+* Docker: one image for OWL1, OWL2 and OWL3, tagged latest, owl1, owl2 and owl3; choose with make PLATFORM=... (default OWL2)
+* Added TOOLCHAIN=llvm: patch builds with clang and ld.lld, needs LLVM 23 or later (GCC stays the default)
+* Patches built without -mno-unaligned-access: unaligned loads and stores, such as a small memcpy(), use word instructions
+* Added make lint, make lint-libs, make sanitize and make sanitize-tests
+* Native runner implements the rest of the Patch API; fixed WavFile chunk parsing reading past its id fields; native ShortArray::shift() saturates
+* Fixed MultiStateVariableFilter and StereoStateVariableFilter writing past their state from the second channel on
+* Fixed integer divisions in Window::welch(), Window::applyTriangularWindow() and MovingAverage::setModifiedMovingAverage(); PatchParameter initialises its value
+* web: the button state is updated before buttonChanged() is called
+* Fixed implicit double promotions in LibSource; ComplexShort::getPhase() uses atan2f
+* Heavy patches are built with hvcc -p
 * Fixed InterpolatingCircularFloatBuffer cubic and Hermite delays shorter than one sample reading the oldest sample in the buffer
 * Fixed gen~ cubic, spline and spline6 delay reads using stale samples at delays shorter than 3 (spline6: 5) samples
 * gen~ noise uses Max 9's xoshiro128+ generator instead of a 32-bit LCG
