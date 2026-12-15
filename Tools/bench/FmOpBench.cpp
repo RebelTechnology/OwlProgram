@@ -3,9 +3,11 @@
  * every operator sounding (held at output level 99, ratios 1 to 6 at
  * A3), in algorithm 1 (two stacks), 5 (three pairs), 16 (one carrier, five
  * modulators), 32 (six carriers) and 4 (the operator 4 to 6 feedback loop,
- * computed a sample at a time), with feedback 6 and the index limit on;
- * then algorithm 1 with the limit off and with feedback 0; against one
- * FmOp, modulated, rendering a block. Prints ns and timestamp counter
+ * computed a sample at a time), with feedback 6 (oversampled, the
+ * default) and the index limit on; then algorithm 1 with the limit off
+ * and with feedback 0; algorithms 1 and 32 in the DX7 and spectrum-limit
+ * feedback modes; algorithm 1 with the LFO's pitch and amplitude
+ * modulation; against one FmOp, modulated, rendering a block. Prints ns and timestamp counter
  * cycles (x86 only; the TSC runs at the nominal clock, not the boosted
  * one) per sample, and the voice's cost in operators (voice over one
  * operator).
@@ -92,20 +94,29 @@ int main(){
          "Genius %/voice", "Alchemist %/voice");
   printf("%-22s %10.3f %12.2f %8s\n", "FmOp, modulated", one.ns, one.cycles, "1");
 
+  const int OS = FmVoice::FEEDBACK_OVERSAMPLED, DX7 = FmVoice::FEEDBACK_DX7,
+    SPEC = FmVoice::FEEDBACK_SPECTRUM_LIMIT;
   struct Case {
     const char* name;
     int alg;
     int feedback;
     bool limit;
+    int mode;
+    bool lfo;
   };
   const Case cases[] = {
-    {"alg 1, fb 6", 1, 6, true},
-    {"alg 5, fb 6", 5, 6, true},
-    {"alg 16, fb 6", 16, 6, true},
-    {"alg 32, fb 6", 32, 6, true},
-    {"alg 4 (loop), fb 6", 4, 6, true},
-    {"alg 1, fb 6, no limit", 1, 6, false},
-    {"alg 1, fb 0", 1, 0, true},
+    {"alg 1, fb 6", 1, 6, true, OS, false},
+    {"alg 5, fb 6", 5, 6, true, OS, false},
+    {"alg 16, fb 6", 16, 6, true, OS, false},
+    {"alg 32, fb 6", 32, 6, true, OS, false},
+    {"alg 4 (loop), fb 6", 4, 6, true, OS, false},
+    {"alg 1, fb 6, no limit", 1, 6, false, OS, false},
+    {"alg 1, fb 0", 1, 0, true, OS, false},
+    {"alg 1, fb 6, DX7 fb", 1, 6, true, DX7, false},
+    {"alg 1, fb 6, spectrum", 1, 6, true, SPEC, false},
+    {"alg 32, fb 6, DX7 fb", 32, 6, true, DX7, false},
+    {"alg 32, fb 6, spectrum", 32, 6, true, SPEC, false},
+    {"alg 1, fb 6, LFO", 1, 6, true, OS, true},
   };
   for(const Case& c : cases){
     FmPatch p;
@@ -115,9 +126,17 @@ int main(){
     for(int k = 0; k < 6; ++k){
       p.op[k].outputLevel = 99;
       p.op[k].coarse = k + 1;
+      p.op[k].ampModSens = c.lfo ? 2 : 0;
+    }
+    if(c.lfo){
+      p.lfoWave = FmLfo::SINE;
+      p.lfoPitchDepth = 20;
+      p.pitchModSens = 3;
+      p.lfoAmpDepth = 50;
     }
     FmVoice* v = FmVoice::create(SR, BLOCK, table);
     v->setPatch(p);
+    v->setFeedbackMode(c.mode);
     v->setIndexLimit(c.limit ? SR / 2 : 0);
     v->noteOn(57, 100);
     Cost cost = best(samples, [&]{
