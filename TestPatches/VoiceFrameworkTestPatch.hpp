@@ -81,6 +81,54 @@ struct Rig {
   }
 };
 
+// A patch's applyRecord(): the framework's and the macros' records, then
+// parameters and MIDI as a patch handles them
+template<class Framework, class Macros>
+struct CfgTarget {
+  Framework* vf;
+  Macros* macros;
+  float param[64];
+  int params = 0;
+  int midi = 0;
+  CfgTarget(Framework* vf, Macros* macros) : vf(vf), macros(macros) {
+    for(int i=0; i<64; ++i)
+      param[i] = -1;
+  }
+  void applyRecord(const VoiceCfgRecord& r){
+    if(vf->applyRecord(r) || macros->applyRecord(r))
+      return;
+    if(r.isParameter() && r.getId() < 64){
+      param[r.getId()] = r.getFixed();
+      params++;
+    }else if(r.isMidi()){
+      vf->process(r.getMidiMessage());
+      midi++;
+    }
+  }
+};
+
+// Parameters as the device keeps them, 12-bit (Patch::setParameterValue),
+// and the MIDI sent
+struct EchoMockPatch {
+  int16_t value[8] = {};
+  MidiMessage sent[16];
+  int count = 0;
+  float getParameterValue(PatchParameterId pid){
+    return value[pid]/4096.0f;
+  }
+  void setParameterValue(PatchParameterId pid, float v){
+    value[pid] = (int16_t)(v*4096);
+  }
+  void knob(PatchParameterId pid, float v){
+    value[pid] = (int16_t)(v*4096);
+  }
+  void sendMidi(MidiMessage msg){
+    if(count < 16)
+      sent[count] = msg;
+    count++;
+  }
+};
+
 class VoiceFrameworkTestPatch : public TestPatch {
 public:
   VoiceFrameworkTestPatch(){
@@ -480,6 +528,214 @@ public:
       VoiceMacros<3, 4>::destroy(vm);
       ParamResponse::destroy(p);
       ParamResponse::destroy(q);
+    }
+    {
+      TEST(".cfg record bytes: the Witch's parameter and CC records, the settings' framing");
+      // parameter B (1) at 0.5: 0x1000 = 4096 = 0.5 x 8192, high byte first
+      const uint8_t bytes[] = {0xb0, 1, 0x10, 0x00,
+			       0x0b, 0xb0, 7, 100,                     // CC 7 = 100, channel 1
+			       VOICE_CFG_SETTING, VOICE_SET_GLIDE_TIME, 0x01, 0xf4}; // 500 ms
+      VoiceCfgRecord r;
+      memcpy(r.data, bytes, 4);
+      CHECK(r.isParameter());
+      CHECK(!r.isMidi());
+      CHECK_EQUAL(r.getId(), 1);
+      CHECK_EQUAL(r.getFixed(), 0.5f);
+      memcpy(r.data, bytes + 4, 4);
+      CHECK(r.isMidi());
+      CHECK(!r.isParameter());
+      CHECK(r.getMidiMessage().isControlChange());
+      CHECK_EQUAL(r.getMidiMessage().getControllerValue(), 100);
+      memcpy(r.data, bytes + 8, 4);
+      CHECK(!r.isMidi());
+      CHECK_EQUAL(r.getWord(), 500);
+      // the writers make the same bytes
+      VoiceCfgRecord w = VoiceCfgRecord::parameter(1, 0.5f);
+      CHECK(memcmp(w.data, bytes, 4) == 0);
+      w = VoiceCfgRecord::midi(MidiMessage::cc(0, 7, 100));
+      CHECK(memcmp(w.data, bytes + 4, 4) == 0);
+      w = VoiceCfgRecord::setting(VOICE_SET_GLIDE_TIME, 500);
+      CHECK(memcmp(w.data, bytes + 8, 4) == 0);
+      // negative fixed values round trip, and clamp at the int16 range
+      CHECK_CLOSE(VoiceCfgRecord::depth(1, 2, -0.3f).getFixed(), -0.3f, 1/8192.0f);
+      CHECK_CLOSE(VoiceCfgRecord::parameter(0, 9).getFixed(), 32767/8192.0f, 1e-6);
+      CHECK_EQUAL(VoiceCfgRecord::parameter(0, -9).getFixed(), -4);
+    }
+    {
+      TEST(".cfg settings load into the framework and the macros");
+      typedef Rig<2>::Framework Framework;
+      typedef VoiceMacros<2, 3> Macros;
+      Rig<2> r;
+      Macros* vm = Macros::create(48000);
+      ParamResponse* p[3];
+      for(int i=0; i<3; ++i){
+	p[i] = ParamResponse::create(PARAM_SNAP, 0, 1, 0, 48000);
+	vm->add(p[i]);
+      }
+      VoiceCfgRecord cfg[] = {
+	VoiceCfgRecord::setting(VOICE_SET_MODE, VOICE_LEGATO),
+	VoiceCfgRecord::setting(VOICE_SET_GLIDE, GLIDE_LEGATO),
+	VoiceCfgRecord::setting(VOICE_SET_GLIDE_TIME, 250),
+	VoiceCfgRecord::setting(VOICE_SET_PORTAMENTO, 0),
+	VoiceCfgRecord::setting(VOICE_SET_VELOCITY_CURVE, VELOCITY_LINEAR),
+	VoiceCfgRecord::setting(VOICE_SET_VELOCITY_RANGE, 3650),
+	VoiceCfgRecord::setting(VOICE_SET_ZONE_BEND_RANGE, 1200),
+	VoiceCfgRecord::setting(VOICE_SET_NOTE_BEND_RANGE, 2400),
+	VoiceCfgRecord::setting(VOICE_SET_MPE, 0),
+	VoiceCfgRecord::setting(VOICE_SET_FADE_TIME, 500),
+	VoiceCfgRecord::setting(VOICE_SET_RING_TIME, 1500),
+	VoiceCfgRecord::setting(VOICE_SET_SMOOTHING_TIME, 1000),
+	VoiceCfgRecord::setting(VOICE_SET_SLIDE_DEFAULT, 0),
+	VoiceCfgRecord::depth(1, 2, -0.5f),
+	VoiceCfgRecord::snapshot(1, 0, 0.75f),
+	VoiceCfgRecord::macro(0, 0.25f),
+	VoiceCfgRecord::morph(0.5f),
+	VoiceCfgRecord::parameter(PARAMETER_C, 0.125f),
+	VoiceCfgRecord::midi(MidiMessage::cc(0, MIDI_CC_SUSTAIN, 127)),
+      };
+      // with a trailing part record, which is ignored
+      uint8_t image[sizeof(cfg) + 2];
+      memcpy(image, cfg, sizeof(cfg));
+      image[sizeof(cfg)] = VOICE_CFG_SETTING;
+      image[sizeof(cfg) + 1] = VOICE_SET_MODE;
+      CfgTarget<Framework, Macros> t(r.vf, vm);
+      CHECK_EQUAL(applyVoiceCfg(t, image + 0, sizeof(image)), sizeof(cfg)/4);
+      CHECK_EQUAL(r.vf->getMode(), VOICE_LEGATO);
+      CHECK_EQUAL(r.vf->getGlide(), GLIDE_LEGATO);
+      CHECK_CLOSE(r.vf->getGlideTime(), 0.25f, 1e-6);
+      CHECK(!r.vf->isPortamento());
+      CHECK_EQUAL(r.vf->getVelocityMap().getCurve(), VELOCITY_LINEAR);
+      CHECK_CLOSE(r.vf->getVelocityMap().getDynamicRange(), 36.5f, 1e-4);
+      CHECK_CLOSE(r.vf->getZoneBendRange(), 12, 1e-4);
+      CHECK_CLOSE(r.vf->getNoteBendRange(), 24, 1e-4);
+      CHECK(!r.vf->isMpe());
+      CHECK_EQUAL(r.vf->getFadeLength(), 240); // 5 ms at 48 kHz
+      CHECK_EQUAL(r.vf->getRingSamples(), 72000);
+      CHECK_CLOSE(r.vf->getSmoothingTime(), 0.01f, 1e-6);
+      CHECK_EQUAL(r.vf->getSlideDefault(), 0);
+      CHECK_EQUAL(vm->getDepth(1, 2), -0.5f);
+      CHECK_EQUAL(vm->getSnapshot(1, 0), 0.75f);
+      CHECK_EQUAL(vm->getMacroValue(0), 0.25f);
+      CHECK_EQUAL(vm->getMorph(), 0.5f);
+      // the patch's own records reach it
+      CHECK_EQUAL(t.params, 1);
+      CHECK_EQUAL(t.param[PARAMETER_C], 0.125f);
+      CHECK_EQUAL(t.midi, 1);
+      // and the settings act: omni, the zone's 12 semitone bend, sustain held
+      r.vf->setSmoothingTime(0);
+      r.send(MidiMessage::note(5, 60, 100));
+      r.send(MidiMessage::pb(5, 8191));
+      r.run();
+      CHECK(r.find(keyHz(72 - 12/8192.0f)) >= 0);
+      r.send(MidiMessage::note(5, 60, 0));
+      CHECK(r.voice[0].gated);
+      Macros::destroy(vm);
+      for(int i=0; i<3; ++i)
+	ParamResponse::destroy(p[i]);
+    }
+    {
+      TEST(".cfg: out of range settings and indices, and unknown tags, are skipped");
+      typedef Rig<1>::Framework Framework;
+      typedef VoiceMacros<2, 3> Macros;
+      Rig<1> r;
+      Macros* vm = Macros::create(48000);
+      VoiceCfgRecord cfg[] = {
+	VoiceCfgRecord::setting(VOICE_SET_MODE, 7),
+	VoiceCfgRecord::setting(VOICE_SET_VELOCITY_CURVE, 9),
+	VoiceCfgRecord::setting(VOICE_SET_SLIDE_DEFAULT, 200),
+	VoiceCfgRecord::make(VOICE_CFG_SETTING, 99, 1),
+	VoiceCfgRecord::depth(3, 0, 1),
+	VoiceCfgRecord::snapshot(0, 5, 1),
+	VoiceCfgRecord::macro(2, 1),
+	VoiceCfgRecord::make(0x40, 1, 2),
+      };
+      CfgTarget<Framework, Macros> t(r.vf, vm);
+      CHECK_EQUAL(applyVoiceCfg(t, cfg, sizeof(cfg)), 8);
+      CHECK_EQUAL(r.vf->getMode(), VOICE_POLY);
+      CHECK_EQUAL(r.vf->getVelocityMap().getCurve(), VELOCITY_DLS);
+      CHECK_CLOSE(r.vf->getSlideDefault(), 64/127.0f, 1e-7);
+      CHECK_EQUAL(t.params + t.midi, 0);
+      CHECK_EQUAL(vm->getMacroValue(0) + vm->getMacroValue(1), 0);
+      Macros::destroy(vm);
+    }
+    {
+      TEST("CC echo: a knob change goes out as CC, once per step, with hysteresis");
+      EchoMockPatch patch;
+      VoiceCcEcho<2> echo;
+      CHECK_EQUAL(echo.map(PARAMETER_A, 20), 0);
+      CHECK_EQUAL(echo.map(PARAMETER_B, 21, 3), 1);
+      CHECK_EQUAL(echo.map(PARAMETER_C, 22), 2); // full
+      patch.knob(PARAMETER_A, 0.5f);
+      // the first block sends every value, as the Witch's restore()
+      echo.process(&patch);
+      CHECK_EQUAL(patch.count, 2);
+      CHECK_EQUAL(patch.sent[0].getControllerNumber(), 20);
+      CHECK_EQUAL(patch.sent[0].getControllerValue(), 64);
+      CHECK_EQUAL(patch.sent[1].getChannel(), 3);
+      CHECK_EQUAL(patch.sent[1].getControllerValue(), 0);
+      echo.process(&patch);
+      CHECK_EQUAL(patch.count, 2);
+      // jitter about the step edge (63.5) stays quiet
+      patch.knob(PARAMETER_A, 63.3f/127);
+      echo.process(&patch);
+      patch.knob(PARAMETER_A, 64.7f/127);
+      echo.process(&patch);
+      CHECK_EQUAL(patch.count, 2);
+      // a real move goes out
+      patch.knob(PARAMETER_A, 100/127.0f);
+      echo.process(&patch);
+      CHECK_EQUAL(patch.count, 3);
+      CHECK_EQUAL(patch.sent[2].getControllerValue(), 100);
+      CHECK(patch.sent[2].isControlChange());
+    }
+    {
+      TEST("CC echo: a received CC sets its parameter and is not sent back");
+      EchoMockPatch patch;
+      VoiceCcEcho<2> echo;
+      echo.map(PARAMETER_A, 20);
+      echo.map(PARAMETER_B, 21);
+      patch.knob(PARAMETER_A, 0.2f);
+      echo.process(&patch);
+      patch.count = 0;
+      // not mapped: left to the patch
+      CHECK(!echo.processMidi(&patch, MidiMessage::cc(0, 30, 5)));
+      CHECK(!echo.processMidi(&patch, MidiMessage::cc(1, 20, 5)));
+      CHECK(!echo.processMidi(&patch, MidiMessage::note(0, 20, 5)));
+      for(int v=0; v<128; v+=9){
+	CHECK(echo.processMidi(&patch, MidiMessage::cc(0, 20, v)));
+	CHECK_CLOSE(patch.getParameterValue(PARAMETER_A), v/127.0f, 1/4096.0f);
+	echo.process(&patch);
+      }
+      CHECK_EQUAL(patch.count, 0);
+      // then the knob moves: it is echoed
+      patch.knob(PARAMETER_A, 0.9f);
+      echo.process(&patch);
+      CHECK_EQUAL(patch.count, 1);
+      CHECK_EQUAL(patch.sent[0].getControllerValue(), 114);
+    }
+    {
+      TEST("CC echo: a reading that lags a received CC waits, then goes out if it never arrives");
+      EchoMockPatch patch;
+      VoiceCcEcho<1> echo;
+      echo.map(PARAMETER_A, 20);
+      echo.setHoldBlocks(2);
+      patch.knob(PARAMETER_A, 0.2f);
+      echo.process(&patch);
+      patch.count = 0;
+      // the device reports the CC's value a block late: no echo of 0.2
+      echo.received(0, 100);
+      echo.process(&patch);
+      patch.knob(PARAMETER_A, 100/127.0f);
+      echo.process(&patch);
+      CHECK_EQUAL(patch.count, 0);
+      // a reading that never takes the CC's value: sent after the hold
+      echo.received(0, 10);
+      echo.process(&patch);
+      echo.process(&patch);
+      CHECK_EQUAL(patch.count, 0);
+      echo.process(&patch);
+      CHECK_EQUAL(patch.count, 1);
+      CHECK_EQUAL(patch.sent[0].getControllerValue(), 100);
     }
   }
 };
