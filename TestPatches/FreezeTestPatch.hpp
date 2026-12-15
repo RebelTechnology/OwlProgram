@@ -3,6 +3,8 @@
 #include "Allpass.h"
 #include "Mixer.h"
 #include "T60Filter.h"
+#include <type_traits>
+#include <utility>
 
 /*
  * Unit test for Freeze: the crossfade is equal power and ends exactly at the
@@ -96,7 +98,37 @@ public:
     return (float)sqrt(e / len);
   }
 
+  template<typename A, typename B, typename = void>
+  struct CreateAccepts : std::false_type {};
+  template<typename A, typename B>
+  struct CreateAccepts<A, B, decltype((void)Freeze::create(std::declval<A>(), std::declval<B>()))>
+    : std::true_type {};
+
   FreezeTestPatch(){
+    {
+      TEST("create forms");
+      Freeze* a = Freeze::create();
+      CHECK_EQUAL(a->getFadeLength(), Freeze::DEFAULT_FADE);
+      CHECK_EQUAL(a->getFeedback(), 0.0f);
+      Freeze* b = Freeze::create(2400, 0.7f);
+      CHECK_EQUAL(b->getFadeLength(), (size_t)2400);
+      CHECK_EQUAL(b->getFeedback(), 0.7f);
+      Freeze* c = Freeze::createFadeTime(SR, 0.1f);
+      CHECK_EQUAL(c->getFadeLength(), (size_t)4800);
+      CHECK_EQUAL(c->getFeedback(), 0.0f);
+      Freeze* d = Freeze::createFadeTime(SR, 0.2f, 0.5f);
+      CHECK_EQUAL(d->getFadeLength(), (size_t)9600);
+      CHECK_EQUAL(d->getFeedback(), 0.5f);
+      Freeze::destroy(a);
+      Freeze::destroy(b);
+      Freeze::destroy(c);
+      Freeze::destroy(d);
+      // a sample rate or a time in seconds is not taken as a length in samples
+      static_assert(CreateAccepts<int, float>::value, "create(samples, feedback)");
+      static_assert(CreateAccepts<size_t, float>::value, "create(samples, feedback)");
+      static_assert(!CreateAccepts<float, float>::value, "create(sr, seconds) must not compile");
+      static_assert(!CreateAccepts<double, float>::value, "create(sr, seconds) must not compile");
+    }
     {
       TEST("released");
       Freeze* f = Freeze::create(100, 0.7f);
@@ -224,7 +256,7 @@ public:
     }
     {
       TEST("fade length");
-      Freeze* f = Freeze::create(SR, 0.05f, 0.0f);
+      Freeze* f = Freeze::createFadeTime(SR, 0.05f, 0.0f);
       CHECK_EQUAL(f->getFadeLength(), (size_t)2400);
       f->setFrozen(true);
       float c[4800], s[4800];
