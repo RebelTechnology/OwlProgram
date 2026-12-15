@@ -378,11 +378,15 @@ public:
     snapFreq = reals + 6 * n;
     for(size_t k = 0; k < size; ++k)
       window[k] = 0.5f - 0.5f * cosf(twopi * (float)k / (float)size);
-    // the squared windows' overlap-add, the same at every sample for hop <= N/4
-    double sum = 0;
+    // the squared windows' overlap-add, the same at every sample for hop <= N/4:
+    // their sum over the frame divided by the hop, summed pairwise in place (N
+    // a power of two) so that single precision loses no more than log2 N roundings
     for(size_t k = 0; k < size; ++k)
-      sum += (double)window[k] * window[k];
-    float scale = (float)(hop / sum);
+      synthWindow[k] = window[k] * window[k];
+    for(size_t step = 1; step < size; step *= 2)
+      for(size_t k = 0; k < size; k += 2 * step)
+        synthWindow[k] += synthWindow[k + step];
+    float scale = (float)hop / synthWindow[0];
     for(size_t k = 0; k < size; ++k)
       synthWindow[k] = window[k] * scale;
     reset();
