@@ -204,12 +204,14 @@ protected:
 public:
   /**
    * Processing in place (input and output the same samples) needs a copy of the
-   * input, which only create() allocates.
+   * input: create() allocates it, otherwise the first in-place block does.
    */
   template <typename... Args>
   VoiceAllocatorSignalProcessor(FloatArray buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
-  virtual ~VoiceAllocatorSignalProcessor(){};
+  virtual ~VoiceAllocatorSignalProcessor(){
+    FloatArray::destroy(input_copy);
+  }
   using MidiProcessor::process;
   float process(float input){
     float sample = 0;
@@ -220,7 +222,10 @@ public:
   void process(FloatArray input, FloatArray output){
     if(input.getData() == output.getData()){
       // the first voice overwrites the input that the others still read
-      ASSERT(input_copy.getSize() >= input.getSize(), "In-place processing needs create()");
+      if(input_copy.getSize() < input.getSize()){
+        FloatArray::destroy(input_copy);
+        input_copy = FloatArray::create(input.getSize());
+      }
       FloatArray copy = input_copy.subArray(0, input.getSize());
       copy.copyFrom(input);
       input = copy;
@@ -239,7 +244,6 @@ public:
   }
   static void destroy(MyClass* obj){
     FloatArray::destroy(obj->buffer);
-    FloatArray::destroy(obj->input_copy);
     delete obj;
   }
 };
@@ -281,19 +285,33 @@ protected:
   AudioBuffer* input_copy = NULL;
 public:
   /**
-   * Processing in place (input and output the same samples) needs a copy of the
-   * input, which only create() allocates.
+   * Processing in place (any output channel the same samples as an input
+   * channel) needs a copy of the input: create() allocates it, otherwise the
+   * first in-place block does.
    */
   template <typename... Args>
   VoiceAllocatorMultiSignalProcessor(AudioBuffer* buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
-  virtual ~VoiceAllocatorMultiSignalProcessor(){};
+  virtual ~VoiceAllocatorMultiSignalProcessor(){
+    AudioBuffer::destroy(input_copy);
+  }
   using MidiProcessor::process;
+  static bool aliases(AudioBuffer& input, AudioBuffer& output){
+    for(int i=0; i<input.getChannels(); ++i)
+      for(int j=0; j<output.getChannels(); ++j)
+        if(input.getSamples(i).getData() == output.getSamples(j).getData())
+          return true;
+    return false;
+  }
   void process(AudioBuffer& input, AudioBuffer& output){
     AudioBuffer* in = &input;
-    if(input.getSamples(0).getData() == output.getSamples(0).getData()){
+    if(aliases(input, output)){
       // the first voice overwrites the input that the others still read
-      ASSERT(input_copy != NULL, "In-place processing needs create()");
+      if(input_copy == NULL || input_copy->getChannels() != input.getChannels() ||
+         input_copy->getSize() != input.getSize()){
+        AudioBuffer::destroy(input_copy);
+        input_copy = AudioBuffer::create(input.getChannels(), input.getSize());
+      }
       input_copy->copyFrom(input);
       in = input_copy;
     }
@@ -311,7 +329,6 @@ public:
   }
   static void destroy(MyClass* obj){
     AudioBuffer::destroy(obj->buffer);
-    AudioBuffer::destroy(obj->input_copy);
     delete obj;
   }
 };

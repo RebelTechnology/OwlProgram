@@ -381,5 +381,36 @@ public:
       AudioBuffer::destroy(output);
       Processor::destroy(p);
     }
+    {
+      TEST("processors built without create() process in place");
+      typedef VoiceAllocatorSignalProcessor<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> Processor;
+      typedef VoiceAllocatorMultiSignalProcessor<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> MultiProcessor;
+      MockVoice voices[2];
+      FloatArray scratch = FloatArray::create(16);
+      Processor* p = new Processor(scratch);
+      p->setVoice(0, &voices[0]);
+      p->setVoice(1, &voices[1]);
+      FloatArray samples = FloatArray::create(16);
+      samples.setAll(0.5);
+      p->process(samples, samples);
+      CHECK_CLOSE(samples[0], 3, 1e-6);
+      CHECK_CLOSE(samples[15], 3, 1e-6);
+      delete p;
+      FloatArray::destroy(samples);
+      FloatArray::destroy(scratch);
+      AudioBuffer* multiScratch = AudioBuffer::create(2, 16);
+      MultiProcessor* m = new MultiProcessor(multiScratch);
+      m->setVoice(0, &voices[0]);
+      m->setVoice(1, &voices[1]);
+      AudioBuffer* buffer = AudioBuffer::create(2, 16);
+      buffer->clear();
+      buffer->add(0.5);
+      m->process(*buffer, *buffer);
+      CHECK_CLOSE(buffer->getSamples(0)[0], 3, 1e-6);
+      CHECK_CLOSE(buffer->getSamples(1)[15], 3, 1e-6);
+      delete m;
+      AudioBuffer::destroy(buffer);
+      AudioBuffer::destroy(multiScratch);
+    }
   }
 };
