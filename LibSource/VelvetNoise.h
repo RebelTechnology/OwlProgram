@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <cmath>
 #include "basicmaths.h"
 #include "DelayLine.h"
 #include "RandomLFO.h"
@@ -24,27 +25,35 @@
  * rho has floor(L rho) pulses, each one multiply-add per sample.
  *
  * Each output has its own sequence from the seed: the same seed, density,
- * length and T60 always give the same response. The pulse table is drawn
- * again by every setter, and costs a few RNG calls and an expf() per pulse:
- * not for per-block modulation. By default the new table applies at once, to
- * the whole history (a jump on a running signal). With setFadeLength() the
- * setters fade instead: a second table, on the same line, takes the new
- * settings and the output crossfades from the old table to it, both read
- * from the one input history. A change that arrives during a fade waits for
- * it to end, then fades from there to the newest settings.
+ * length and T60 always give the same response. Drawing a pulse costs a few
+ * RNG calls and an expf(). Until the first process(), a setter draws the
+ * table at once. From then on a setter only records the change, and
+ * process() draws the new table into the second one: the first DRAW_AT_ONCE
+ * pulses per output at once, then one pulse per output per sample, so a
+ * table of n pulses applies n - DRAW_AT_ONCE samples after the change (at
+ * once for up to DRAW_AT_ONCE pulses), at the same sample whatever the block
+ * length; the setters called between two process() calls draw once. By default the new table then applies to the whole history (a
+ * jump on a running signal). With setFadeLength() the output instead
+ * crossfades from the old table to it, both read from the one input
+ * history. A change that arrives while one is drawn or faded waits for it to
+ * end, then goes from there to the newest settings. getPulseCount(),
+ * getOffset() and getGain() give the table playing (the incoming one during
+ * a fade); isChanging() says a change is under way.
  *
  * Memory: one DelayLine of maxLength + CHUNK + 1 samples, rounded up to a
  * power of two (create short sequences first to keep them out of SDRAM),
- * and 9 bytes per pulse per output for the table, sized at create() for
- * maxLength * maxDensity, twice once fading is set up; nothing is allocated
- * while processing. Block reads per pulse are contiguous runs of the line,
- * split only at the wrap. A fade reads the line for both tables' pulses.
+ * and two tables of 9 bytes per pulse per output, sized at create() for
+ * maxLength * maxDensity; nothing is allocated after create(). Block reads
+ * per pulse are contiguous runs of the line, split only at the wrap. A fade
+ * reads the line for both tables' pulses.
  */
 class VelvetNoise {
 public:
   /** Block process() works on chunks of at most CHUNK frames */
   static constexpr size_t CHUNK = 64;
   static constexpr size_t MAX_OUTPUTS = 2;
+  /** Pulses per output a running change draws without delay */
+  static constexpr size_t DRAW_AT_ONCE = 64;
 protected:
   DelayLine<DELAY_INTEGER>* line;
   size_t outputs;
@@ -60,27 +69,47 @@ protected:
   float t60;
   uint32_t seed;
   bool normalised;
-  // the outgoing table of a fade: allocated by the first setFadeLength()
+  // the second table: the outgoing one during a fade, the one being drawn before
   uint32_t* oldOffsets;
   float* oldGains;
   uint8_t* oldSlots;
   size_t oldCount;
   size_t fadeLength;
   size_t fadePos;
-  CrossfadeLaw law;
+  CrossfadeLaw law;     // the running fade's
+  CrossfadeLaw nextLaw; // the next fade's
   bool fading;
-  bool pending; // a change arrived during the fade
+  bool pending; // a change arrived during a draw or fade
+  bool running; // process() has run: changes are drawn there
+  // the draw under way, into drawOffsets, drawGains, drawSlots
+  bool drawing;
+  bool cut; // the drawn table applies without a fade
+  uint32_t* drawOffsets;
+  float* drawGains;
+  uint8_t* drawSlots;
+  size_t drawCount, drawn;
+  size_t drawDelay, drawElapsed; // samples from the change to the table applying
+  float drawTd, drawSpan, drawEnd, drawDecay;
+  bool drawNormalised;
+  RandomSource rng[MAX_OUTPUTS];
+  float energy[MAX_OUTPUTS];
 
   VelvetNoise(float sr, float maxLength, float maxDensity, size_t outputs)
     : outputs(outputs), count(0), sr(sr), maxLength(maxLength), density(maxDensity),
-      length(maxLength), t60(INFINITY), seed(0), normalised(true),
-      oldOffsets(NULL), oldGains(NULL), oldSlots(NULL), oldCount(0),
-      fadeLength(0), fadePos(0), law(XFADE_EQUAL_GAIN), fading(false), pending(false) {
+      length(maxLength), t60(INFINITY), seed(0), normalised(true), oldCount(0),
+      fadeLength(0), fadePos(0), law(XFADE_EQUAL_GAIN), nextLaw(XFADE_EQUAL_GAIN),
+      fading(false), pending(false), running(false), drawing(false), cut(false),
+      drawOffsets(NULL), drawGains(NULL), drawSlots(NULL), drawCount(0), drawn(0),
+      drawDelay(0), drawElapsed(0), drawTd(1), drawSpan(0), drawEnd(0), drawDecay(0),
+      drawNormalised(true) {
     capacity = (size_t)ceilf(maxLength * maxDensity) + 1;
     line = DelayLine<DELAY_INTEGER>::create((size_t)ceilf(maxLength * sr) + CHUNK + 1);
     offsets = new uint32_t[outputs * capacity];
     gains = new float[outputs * capacity];
     slots = new uint8_t[outputs * capacity];
+    oldOffsets = new uint32_t[outputs * capacity];
+    oldGains = new float[outputs * capacity];
+    oldSlots = new uint8_t[outputs * capacity];
   }
   virtual ~VelvetNoise(){
     DelayLine<DELAY_INTEGER>::destroy(line);
@@ -97,38 +126,66 @@ protected:
     return 0;
   }
 
-  /** Draw the pulse table from the current settings */
-  void generate(){
-    const float td = sr / density;
-    const float span = max(td - 1.0f, 0.0f);
-    const float end = length * sr;
-    count = min((size_t)(end / td), capacity);
-    const float decay = isfinite(t60) ? -6.907755279f / (t60 * sr) : 0.0f; // ln(10^-3)
+  /** Start a draw of the current settings into the table k, g, sl */
+  void beginDraw(uint32_t* k, float* g, uint8_t* sl){
+    drawOffsets = k;
+    drawGains = g;
+    drawSlots = sl;
+    drawTd = sr / density;
+    drawSpan = max(drawTd - 1.0f, 0.0f);
+    drawEnd = length * sr;
+    drawCount = min((size_t)(drawEnd / drawTd), capacity);
+    drawDecay = std::isfinite(t60) ? -6.907755279f / (t60 * sr) : 0.0f; // ln(10^-3)
+    drawNormalised = normalised;
     for(size_t c = 0; c < outputs; ++c){
-      RandomSource rng(seed + (uint32_t)c * 0x9e3779b9u);
-      uint32_t* k = offsets + c * capacity;
-      float* g = gains + c * capacity;
-      uint8_t* sl = slots + c * capacity;
-      float energy = 0.0f;
-      for(size_t m = 0; m < count; ++m){
-        float r1 = rng.nextFloat();
-        uint32_t bits = rng.next();
-        float r3 = rng.nextFloat();
-        uint32_t pos = (uint32_t)(m * td + r1 * span + 0.5f);
+      rng[c].setSeed(seed + (uint32_t)c * 0x9e3779b9u);
+      energy[c] = 0.0f;
+    }
+    drawn = 0;
+  }
+  /** Draw the pulses up to n per output */
+  void drawTo(size_t n){
+    n = min(n, drawCount);
+    for(size_t c = 0; c < outputs; ++c){
+      RandomSource& r = rng[c];
+      uint32_t* k = drawOffsets + c * capacity;
+      float* g = drawGains + c * capacity;
+      uint8_t* sl = drawSlots + c * capacity;
+      float e = energy[c];
+      for(size_t m = drawn; m < n; ++m){
+        float r1 = r.nextFloat();
+        uint32_t bits = r.next();
+        float r3 = r.nextFloat();
+        uint32_t pos = (uint32_t)(m * drawTd + r1 * drawSpan + 0.5f);
         if(m > 0 && pos <= k[m - 1]) // float rounding at large m
           pos = k[m - 1] + 1;
         k[m] = pos;
-        float v = expf(decay * (float)pos);
+        float v = expf(drawDecay * (float)pos);
         g[m] = (bits & 0x80000000u) ? v : -v;
-        sl[m] = slot((float)pos / end, r3);
-        energy += v * v;
+        sl[m] = slot((float)pos / drawEnd, r3);
+        e += v * v;
       }
-      if(normalised && energy > 0){
-        float scale = 1.0f / sqrtf(energy);
-        for(size_t m = 0; m < count; ++m)
+      energy[c] = e;
+    }
+    drawn = max(drawn, n);
+  }
+  /** The drawn table's normalisation: one multiply per pulse */
+  void finishDraw(){
+    for(size_t c = 0; c < outputs; ++c){
+      if(drawNormalised && energy[c] > 0){
+        float scale = 1.0f / sqrtf(energy[c]);
+        float* g = drawGains + c * capacity;
+        for(size_t m = 0; m < drawCount; ++m)
           g[m] *= scale;
       }
     }
+  }
+  /** Draw the current table again from the current settings, at once */
+  void generate(){
+    beginDraw(offsets, gains, slots);
+    drawTo(drawCount);
+    finishDraw();
+    count = drawCount;
   }
 
   /** out[i] += sum over the table of g x(i - k), the chunk already written */
@@ -167,31 +224,74 @@ protected:
       out[i] = gin[i] * out[i] + gout[i] * old[i];
   }
 
-  /** The settings changed: draw the table at once, or fade to it */
-  void update(){
-    if(fadeLength == 0)
-      generate();
-    else if(fading)
-      pending = true;
-    else
-      startFade();
-  }
-  void startFade(){
+  void swapTables(){
     uint32_t* k = offsets; offsets = oldOffsets; oldOffsets = k;
     float* g = gains; gains = oldGains; oldGains = g;
     uint8_t* sl = slots; slots = oldSlots; oldSlots = sl;
     oldCount = count;
-    generate();
+  }
+  void beginFade(){
+    law = nextLaw;
     fadePos = 0;
     fading = true;
+  }
+
+  /** The settings changed: draw the table, or record the change for process() */
+  void update(){
+    if(drawing && drawn == 0 && drawElapsed == 0){
+      // not begun: draw the newest settings instead, so a block's setters draw once
+      const bool c = cut;
+      startDraw();
+      cut = c;
+    }else if(fading || drawing)
+      pending = true;
+    else if(running)
+      startDraw();
+    else if(fadeLength == 0)
+      generate();
+    else
+      startFade();
+  }
+  /** Before the first process(): the new table at once, fading from the old */
+  void startFade(){
+    swapTables();
+    generate();
+    beginFade();
     pending = false;
   }
-  /** Go to the newest settings at once, ending any fade */
-  void endFadeNow(){
-    if(pending)
-      generate();
-    fading = false;
+  /** A running change: draw the second table over the next chunks */
+  void startDraw(){
+    beginDraw(oldOffsets, oldGains, oldSlots);
+    drawDelay = drawCount > DRAW_AT_ONCE ? drawCount - DRAW_AT_ONCE : 0;
+    drawElapsed = 0;
+    drawing = true;
+    cut = false;
     pending = false;
+  }
+  /** The drawn table plays: by a fade, or at once */
+  void applyDraw(){
+    finishDraw();
+    swapTables();
+    count = drawCount;
+    drawing = false;
+    if(fadeLength > 0 && !cut)
+      beginFade();
+    else if(pending)
+      startDraw();
+    cut = false;
+  }
+  /**
+   * End any fade on the incoming table; the newest settings at once before
+   * the first process(), else drawn and then applied without a fade
+   */
+  void endFadeNow(){
+    fading = false;
+    if(!running){
+      settle();
+    }else if(drawing || pending){
+      startDraw();
+      cut = true;
+    }
   }
   /** The fade's gains over the next len samples (t at 1 holds 1 and 0 exactly) */
   void ramp(float* gin, float* gout, size_t len) const {
@@ -216,12 +316,6 @@ protected:
         gout[i] = 1.0f - t;
       }
     }
-  }
-  /** Room for the outgoing table; DarkVelvet adds its filter buses */
-  virtual void allocateFade(){
-    oldOffsets = new uint32_t[outputs * capacity];
-    oldGains = new float[outputs * capacity];
-    oldSlots = new uint8_t[outputs * capacity];
   }
 
 public:
@@ -277,7 +371,7 @@ public:
   size_t getOutputs() const {
     return outputs;
   }
-  /** Pulses per output */
+  /** Pulses per output in the table playing */
   size_t getPulseCount() const {
     return count;
   }
@@ -295,15 +389,15 @@ public:
    * once) by law: XFADE_EQUAL_GAIN for tables that share their pulse places
    * and signs (a new T60 or length at the same density and seed: strongly
    * correlated), XFADE_EQUAL_POWER for unrelated ones (a new seed or
-   * density), XFADE_LINEAR as equal gain with corners at the ends. The first
-   * call with samples > 0 allocates the second table: call it at setup,
-   * after the first configure(). 0 ends a running fade at once.
+   * density), XFADE_LINEAR as equal gain with corners at the ends. A running
+   * fade keeps its position as a fraction of the new length, and its law;
+   * 0 ends it at once.
    */
   void setFadeLength(size_t samples, CrossfadeLaw fadeLaw = XFADE_EQUAL_GAIN){
-    if(samples > 0 && oldOffsets == NULL)
-      allocateFade();
+    if(fading && samples > 0 && samples != fadeLength)
+      fadePos = min((size_t)(((uint64_t)fadePos * samples + fadeLength / 2) / fadeLength), samples - 1);
     fadeLength = samples;
-    law = fadeLaw;
+    nextLaw = fadeLaw;
     if(samples == 0)
       endFadeNow();
   }
@@ -311,13 +405,34 @@ public:
     return fadeLength;
   }
   CrossfadeLaw getFadeLaw() const {
-    return law;
+    return nextLaw;
   }
   /** A fade is running: both tables are read */
   bool isFading() const {
     return fading;
   }
-  /** Clear the line and any filter state, keeping the newest table and ending any fade */
+  /** A change is waiting, being drawn or fading: the newest settings are not yet all that plays */
+  bool isChanging() const {
+    return fading || drawing || pending;
+  }
+  /**
+   * Go to the newest settings at once, ending any fade: this draws what
+   * a running change has not, up to a whole table, so it belongs in setup
+   * code, not processAudio()
+   */
+  void settle(){
+    fading = false;
+    if(drawing || pending)
+      generate();
+    drawing = false;
+    pending = false;
+    cut = false;
+  }
+  /**
+   * Clear the line and any filter state and end any fade; a change under
+   * way applies, without a fade, once drawn (at once before the first
+   * process())
+   */
   virtual void clear(){
     line->clear();
     endFadeNow();
@@ -333,15 +448,31 @@ public:
     float* outs[2] = {left, right};
     process(in, outs, len, 2);
   }
+  /** As many frames as the shorter of input and output */
   void process(FloatArray input, FloatArray output){
-    process(input.getData(), output.getData(), output.getSize());
+    process(input.getData(), output.getData(), min(input.getSize(), output.getSize()));
   }
   /** The first n outputs (at most getOutputs()) */
   void process(const float* in, float* const* outs, size_t len, size_t n){
     n = min(n, outputs);
+    running = true;
     float buf[MAX_OUTPUTS][CHUNK];
-    for(size_t done = 0; done < len; done += CHUNK){
-      size_t m = min(CHUNK, len - done);
+    size_t m;
+    for(size_t done = 0; done < len; done += m){
+      m = min(CHUNK, len - done);
+      if(drawing){
+        if(drawElapsed >= drawDelay){
+          drawTo(drawCount);
+          applyDraw();
+        }else{
+          // end the chunk where the table applies, whatever the block length
+          m = min(m, drawDelay - drawElapsed);
+          drawElapsed += m;
+          drawTo(DRAW_AT_ONCE + drawElapsed);
+        }
+      }
+      if(fading) // a change waiting for the fade starts at its last sample
+        m = min(m, fadeLength - fadePos);
       line->write(in + done, m);
       if(fading){
         float gin[CHUNK], gout[CHUNK];
@@ -352,7 +483,7 @@ public:
         if(fadePos >= fadeLength){
           fading = false;
           if(pending)
-            startFade();
+            startDraw();
         }
       }else{
         for(size_t c = 0; c < n; ++c)
@@ -397,7 +528,7 @@ protected:
  * of one filter are summed before it, so the cost over VelvetNoise is K
  * filters per output, not one per pulse: 4 multiply-adds per filter per
  * sample. A fade (setFadeLength()) mixes the two tables' pulses on the
- * buses, before the filters, and adds 2 KB of buses at its allocation.
+ * buses, before the filters, on 2 KB of buses allocated at create().
  */
 class DarkVelvet : public VelvetNoise {
 public:
@@ -414,6 +545,9 @@ private:
       fadeBus(NULL) {
     design();
     clearFilters();
+    // after design(): with -Os -ffast-math, how this constructor inlines
+    // decides whether design()'s powf is folded at compile time (an ulp)
+    fadeBus = new float[MAX_FILTERS][CHUNK];
   }
   ~DarkVelvet(){
     delete[] fadeBus;
@@ -465,10 +599,6 @@ protected:
     }
     filter(c, bus, out, len);
   }
-  void allocateFade() override {
-    VelvetNoise::allocateFade();
-    fadeBus = new float[MAX_FILTERS][CHUNK];
-  }
   /** Output c: the buses through their filters, summed */
   void filter(size_t c, float (*bus)[CHUNK], float* out, size_t len){
     memset(out, 0, len * sizeof(float));
@@ -487,9 +617,10 @@ protected:
   }
 public:
   /**
-   * K filters (2 to MAX_FILTERS) with corners from bright to dark Hz; the
-   * pulses are assigned again, and the filters cleared, at once: this ends
-   * any fade, and does not fade
+   * K filters (2 to MAX_FILTERS) with corners from bright to dark Hz: the
+   * filters change and clear at once, ending any fade, and the pulses are
+   * assigned again without a fade (after the first process(), once drawn:
+   * until then the old assignment plays, past K on the darkest filter)
    */
   void setDictionary(size_t k, float brightHz, float darkHz){
     filters = min(max(k, (size_t)2), MAX_FILTERS);
@@ -499,7 +630,16 @@ public:
     clearFilters();
     fading = false;
     pending = false;
-    generate();
+    if(running){
+      // one compare per pulse: the playing table's filters stay in range
+      for(size_t i = 0; i < outputs * capacity; ++i)
+        slots[i] = min(slots[i], (uint8_t)(filters - 1));
+      startDraw();
+      cut = true;
+    }else{
+      drawing = false;
+      generate();
+    }
   }
   size_t getFilterCount() const {
     return filters;
