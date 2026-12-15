@@ -402,6 +402,20 @@ private:
  * or a dense matrix loaded with setMatrix(const float*)) or, with
  * setTimeVarying(true), the TVMatrix around it.
  *
+ * Freeze and hold (processHeld; Freeze.h): a hold gain s per sample, in
+ * [0, 1], blends each line's filtered output y with its input x, and the
+ * corrected output with the uncorrected, as (1 - s) y + s x: s = 0 is
+ * process(), to the bit, and s = 1 is lossless mode, to the bit, with the
+ * filters still running so that a release picks up from their state. With
+ * |H| <= 1, |(1 - s) H + s| <= 1, so the loop stays passive through the
+ * fade, and a Freeze's hold gains move it from the design's decay to an
+ * infinite one per sample, with no redesign. The input gain (FREEZE_MODE_FREEZE
+ * mutes the input) is the caller's, on the input. It costs a copy and a
+ * blend per line and sample, and the corrector's in chunks of CHUNK.
+ * setDecayScale(scale) shortens every decay with no redesign either: an
+ * extra broadband gain per line, ramped, for a ducked or level-dependent
+ * decay; at 1 (the default) the lines take no extra multiply.
+ *
  * Default delays are primes (so pairwise co-prime) spread log-uniformly, with
  * a geometric standard deviation of 1.32-1.39 and no dependency of order up
  * to DEPENDENCY_ORDER (Schlecht & Habets 2017; Schlecht's thesis, eq. 5.33):
@@ -626,6 +640,12 @@ private:
   bool pendingRedesign = true;
   /** Whether the last change redesigned the filters */
   bool fadeDesigned = true;
+  /** setDecayScale()'s scale, and each line's extra gain: as applied, its target and ramp step */
+  float decayScale = 1;
+  float decayGain[N], decayTarget[N], decayStep[N];
+  size_t decayLeft = 0;
+  /** Whether any line's extra gain is not 1 or still ramping */
+  bool decaying = false;
 
   FDNModulation<N, Modulated> mod;
 
@@ -718,11 +738,68 @@ private:
     return t;
   }
 
+  /**
+   * Each line's extra gain for decayScale, for the delays set: line i's
+   * 1 kHz per-pass gain in dB, at its group's T60, times 1 / scale - 1;
+   * ramped over the ramp length unless snap
+   */
+  void updateDecay(bool snap){
+    if(decayScale == 1 && !decaying)
+      return;
+    for(size_t i = 0; i < N; ++i){
+      // an infinite T60 is 0 dB per pass: no extra loss
+      const float db = T60Filter::gainDb(t60s[i / GROUP_SIZE][REFERENCE_BAND], (float)target[i], sr);
+      decayTarget[i] = decayScale == 1 ? 1.0f : exp10f(db * (1.0f / decayScale - 1) * 0.05f);
+    }
+    if(snap || ramp == 0){
+      memcpy(decayGain, decayTarget, sizeof(decayGain));
+      decayLeft = 0;
+    }else{
+      for(size_t i = 0; i < N; ++i)
+        decayStep[i] = (decayTarget[i] - decayGain[i]) / ramp;
+      decayLeft = ramp;
+    }
+    decaying = decayScale != 1 || decayLeft > 0;
+  }
+
+  /** Line i's extra gain over its chunk of len samples, a */
+  void applyDecay(size_t i, float* a, size_t len){
+    const size_t r = min(len, decayLeft);
+    float g = decayGain[i];
+    const float step = decayStep[i];
+    for(size_t n = 0; n < r; ++n){
+      g += step;
+      a[n] *= g;
+    }
+    if(r == decayLeft)
+      g = decayTarget[i];
+    for(size_t n = r; n < len; ++n)
+      a[n] *= g;
+    decayGain[i] = g;
+  }
+
+  /** The chunk's end for the decay ramp */
+  void advanceDecay(size_t len){
+    if(decayLeft > len){
+      decayLeft -= len;
+      return;
+    }
+    decayLeft = 0;
+    decaying = decayScale != 1;
+  }
+
+  /** a = s >= 1 ? dry : (1 - s) a + s dry, per sample */
+  static void hold(float* a, const float* dry, const float* s, size_t len){
+    for(size_t n = 0; n < len; ++n)
+      a[n] = s[n] >= 1.0f ? dry[n] : s[n] > 0 ? a[n] + s[n] * (dry[n] - a[n]) : a[n];
+  }
+
   void redesign(bool snap){
     for(size_t i = 0; i < N; ++i){
       float c[BANDS];
       design(filters[i], lineT60s(i, c), (float)target[i]);
     }
+    updateDecay(snap);
     float t[BANDS];
     gainTarget = correctorDesign(t);
     for(size_t c = 0; c < 2; ++c)
@@ -891,8 +968,8 @@ private:
     }
   }
 
-  /** One chunk of len <= min(CHUNK, minDelay) samples; right may be NULL */
-  void processChunk(const float* in, float* left, float* right, size_t len){
+  /** One chunk of len <= min(CHUNK, minDelay) samples; right and s, its hold gains, may be NULL */
+  void processChunk(const float* in, float* left, float* right, size_t len, const float* s){
     float fade[CHUNK];
     if(fading){
       const float inc = 1.0f / fadeTotal;
@@ -917,9 +994,23 @@ private:
         for(size_t n = 0; n < len; ++n)
           a[n] += fade[n] * (fadeBuf[n] - a[n]);
       }
-      if(!lossless)
-        filters[i]->process(bufs[i], bufs[i], len);
+      if(!lossless){
+        if(s || decaying){
+          float dry[CHUNK];
+          if(s)
+            memcpy(dry, bufs[i], len * sizeof(float));
+          filters[i]->process(bufs[i], bufs[i], len);
+          if(decaying)
+            applyDecay(i, bufs[i], len);
+          if(s)
+            hold(bufs[i], dry, s, len);
+        }else{
+          filters[i]->process(bufs[i], bufs[i], len);
+        }
+      }
     }
+    if(decaying && !lossless)
+      advanceDecay(len);
     for(size_t n = 0; n < len; ++n){
       float l = 0, r = 0;
       for(size_t i = 0; i < N; ++i){
@@ -957,7 +1048,7 @@ private:
     }
   }
 
-  void run(const float* in, float* left, float* right, size_t len, bool stereo){
+  void run(const float* in, float* left, float* right, size_t len, bool stereo, const float* s = NULL){
     // the output is written after the input is read: in may be left or right
     float x[CHUNK];
     silent = false;
@@ -974,14 +1065,32 @@ private:
         if(mod.active)
           k = min(k, CONTROL - mod.control);
       memcpy(x, in + n, k * sizeof(float));
-      processChunk(x, left + n, stereo ? right + n : NULL, k);
+      processChunk(x, left + n, stereo ? right + n : NULL, k, s ? s + n : NULL);
       n += k;
     }
     if(!lossless && correcting){
-      corrector[0]->process(left, left, len);
-      if(stereo)
-        corrector[1]->process(right, right, len);
-      applyGain(left, stereo ? right : NULL, len);
+      if(s){
+        // the corrected output blended with the uncorrected as the lines are
+        float dl[CHUNK], dr[CHUNK];
+        for(size_t n = 0; n < len; n += CHUNK){
+          const size_t k = min(CHUNK, len - n);
+          memcpy(dl, left + n, k * sizeof(float));
+          corrector[0]->process(left + n, left + n, k);
+          if(stereo){
+            memcpy(dr, right + n, k * sizeof(float));
+            corrector[1]->process(right + n, right + n, k);
+          }
+          applyGain(left + n, stereo ? right + n : NULL, k);
+          hold(left + n, dl, s + n, k);
+          if(stereo)
+            hold(right + n, dr, s + n, k);
+        }
+      }else{
+        corrector[0]->process(left, left, len);
+        if(stereo)
+          corrector[1]->process(right, right, len);
+        applyGain(left, stereo ? right : NULL, len);
+      }
     }
   }
 
@@ -1008,6 +1117,10 @@ private:
     updateGains();
     gain = gainTarget = 1;
     gainStep = 0;
+    for(size_t i = 0; i < N; ++i){
+      decayGain[i] = decayTarget[i] = 1;
+      decayStep[i] = 0;
+    }
     if constexpr(Modulated){
       setModulationMaxCents(DEFAULT_MAX_CENTS);
       for(size_t i = 0; i < N; ++i){
@@ -1231,6 +1344,25 @@ public:
     return lossless;
   }
 
+  /**
+   * Shorten the decay without a redesign: scale in (0, 1] multiplies the
+   * 1 kHz T60 of every group (1, the default, leaves the design alone).
+   * Each line takes an extra broadband gain, its 1 kHz per-pass gain in dB
+   * times 1 / scale - 1, which adds 60 (1 / scale - 1) / T60(1 kHz) dB/s to
+   * every band's decay rate: a band of T60 T then decays in
+   * 1 / (1 / T + (1 / scale - 1) / T60(1 kHz)). The gains ramp over the
+   * ramp length from where they are, cost N exp10f per call and a multiply
+   * per line and sample while not 1; the line filters and the tone
+   * corrector keep their design. Values above 1 are 1, below 1e-3 1e-3.
+   */
+  void setDecayScale(float scale){
+    decayScale = max(1e-3f, min(scale, 1.0f));
+    updateDecay(false);
+  }
+  float getDecayScale() const {
+    return decayScale;
+  }
+
   /** Switch the tone corrector (on by default) */
   void setToneCorrection(bool value){
     correcting = value;
@@ -1391,6 +1523,7 @@ public:
     corrector[1]->reset();
     for(size_t g = 0; g < G; ++g)
       tv[g].reset();
+    updateDecay(true);
   }
 
   using SignalProcessor::process;
@@ -1409,6 +1542,19 @@ public:
   /** Mono in, both outputs; in may be left or right */
   void process(const float* in, float* left, float* right, size_t len){
     run(in, left, right, len, true);
+  }
+  /**
+   * As process(in, out, len), the loop held by hold, len gains in [0, 1]
+   * (Freeze::getHoldGains): each line's filtered output y and the corrected
+   * output blend with what they filter, x, as (1 - s) y + s x; NULL is
+   * process(). hold may be in unless in is out; never an output.
+   */
+  void processHeld(const float* in, float* out, const float* hold, size_t len){
+    run(in, out, NULL, len, false, hold);
+  }
+  /** As process(in, left, right, len), held by hold (as processHeld(in, out, hold, len)) */
+  void processHeld(const float* in, float* left, float* right, const float* hold, size_t len){
+    run(in, left, right, len, true, hold);
   }
 
   /**

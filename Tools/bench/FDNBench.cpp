@@ -6,9 +6,11 @@
  * its delays crossfade without a break (setDelays() at every fade's end;
  * the filter redesigns are in it) and fading with the design kept
  * (setDelays(d, false)); ModulatedFDN's reads (0.3 ms at 2.5 Hz, Hermite
- * and Lagrange-3, lossless, and the shelf), and at depth 0. Prints ns and timestamp counter cycles
+ * and Lagrange-3, lossless, and the shelf), and at depth 0; held through
+ * processHeld() (hold gains mid-fade, and the shelf) and at a decay scale
+ * of 0.7 (setDecayScale). Prints ns and timestamp counter cycles
  * (x86 only; the TSC runs at the nominal clock, not the boosted one) per
- * output sample, the cost of one setT60(), of a ModulatedFDN's depth move
+ * output sample, the cost of one setT60(), of one setDecayScale(), of a ModulatedFDN's depth move
  * (with and without the redesign for the interpolation loss), and of picking the default
  * delays at other sample rates (getDefaultDelays(sr)); then GroupedFDN at
  * G = 2 and 4, its groups coupled (the coupling's cost is in the gap to the
@@ -76,7 +78,8 @@ static void print(const char* name, int n, Cost c){
 // mode: 0 mono, 1 stereo, 2 lossless, 3 TVMatrix, 4 fading, 5 dense matrix,
 // 6 lossless dense, 7 circulant (static Mixer), 11 fading, the design
 // kept; with MOD, a ModulatedFDN: 8 modulated (Hermite), 9 modulated
-// (Lagrange-3), 10 lossless modulated, 12 depth 0; grouped (G > 1)
+// (Lagrange-3), 10 lossless modulated, 12 depth 0; 13 held (processHeld,
+// hold gains 0.5), 14 decay scale 0.7; grouped (G > 1)
 // FDNs have their groups coupled, at T60 and T60B
 template<size_t N, class A, size_t G = 1, bool MOD = false>
 static Cost run(int mode){
@@ -119,9 +122,13 @@ static Cost run(int mode){
     f->getTVMatrix().setRate(1.0f);
     f->getTVMatrix().setDepth(0.5f);
   }
-  static float in[BLOCK], left[BLOCK], right[BLOCK];
-  for(size_t i = 0; i < BLOCK; ++i)
+  if(mode == 14)
+    f->setDecayScale(0.7f);
+  static float in[BLOCK], left[BLOCK], right[BLOCK], hold[BLOCK];
+  for(size_t i = 0; i < BLOCK; ++i){
     in[i] = (float)((i * 7919) % 113) / 113.0f - 0.5f;
+    hold[i] = 0.5f;
+  }
   Cost c = best(SAMPLES, [&]{
     for(long i = 0; i < SAMPLES; i += BLOCK){
       if(mode == 4 && !f->isFading())
@@ -130,6 +137,8 @@ static Cost run(int mode){
         f->setDelays(sizes[size ^= 1], false);
       if(mode == 1)
         f->process(in, left, right, BLOCK);
+      else if(mode == 13)
+        f->processHeld(in, left, hold, BLOCK);
       else
         f->process(in, left, BLOCK);
       sink = left[0];
@@ -148,6 +157,18 @@ static Cost design(){
       f->setT60(i & 1 ? T60 : T60B);
   });
   FDN<N, A>::destroy(f);
+  return c;
+}
+
+template<size_t N>
+static Cost decayScale(){
+  FDN<N>* f = FDN<N>::create(SR, T60);
+  const long changes = 2000;
+  Cost c = best(changes, [&]{
+    for(long i = 0; i < changes; ++i)
+      f->setDecayScale(i & 1 ? 0.7f : 0.5f);
+  });
+  FDN<N>::destroy(f);
   return c;
 }
 
@@ -192,8 +213,11 @@ static void rows(){
   print("two-stage, modulated", N, run<N, TwoStageT60Filter, 1, true>(8));
   print("two-stage, modulated L3", N, run<N, TwoStageT60Filter, 1, true>(9));
   print("lossless modulated", N, run<N, TwoStageT60Filter, 1, true>(10));
+  print("two-stage, held", N, run<N, TwoStageT60Filter>(13));
+  print("two-stage, decay scale", N, run<N, TwoStageT60Filter>(14));
   print("shelf, mono", N, run<N, ShelfT60Filter>(0));
   print("shelf, modulated", N, run<N, ShelfT60Filter, 1, true>(8));
+  print("shelf, held", N, run<N, ShelfT60Filter>(13));
   print("one-pole, mono", N, run<N, OnePoleT60Filter>(0));
 }
 
@@ -215,6 +239,9 @@ int main(){
   print("two-stage", 8, design<8, TwoStageT60Filter>());
   print("two-stage", 16, design<16, TwoStageT60Filter>());
   print("shelf", 16, design<16, ShelfT60Filter>());
+  printf("%-28s %3s %10s %10s\n", "setDecayScale", "N", "ns/call", "TSC cyc");
+  print("two-stage", 8, decayScale<8>());
+  print("two-stage", 16, decayScale<16>());
   printf("%-28s %3s %10s %10s\n", "setModulationDepth", "N", "ns/move", "TSC cyc");
   print("two-stage, redesign", 4, depthMove<4>(true));
   print("two-stage, redesign", 16, depthMove<16>(true));
