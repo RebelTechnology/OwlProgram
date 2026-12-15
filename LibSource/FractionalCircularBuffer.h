@@ -343,6 +343,19 @@ inline int32_t FractionalCircularBuffer<int32_t>::fromFloat(float value){
   return roundToNearest(value);
 }
 
+/**
+ * Saturate: the slot after the newest sample holds the oldest one, whose delta
+ * is against the previous lap, so a read between them can leave the range
+ */
+template<>
+inline int16_t FractionalCircularBuffer<int16_t>::fromFloat(float value){
+  if(value >= 32767.0f)
+    return INT16_MAX;
+  if(value <= -32768.0f)
+    return INT16_MIN;
+  return roundToNearest(value);
+}
+
 typedef FractionalCircularBuffer<float> FractionalCircularFloatBuffer;
 typedef FractionalCircularBuffer<int16_t> FractionalCircularShortBuffer;
 typedef FractionalCircularBuffer<int32_t> FractionalCircularIntBuffer;
