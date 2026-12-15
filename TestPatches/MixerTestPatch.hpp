@@ -8,7 +8,8 @@
  * documented structure, and maps blocks as it maps frames; a dense matrix
  * maps as loaded (the identity until one is) and, as a TVMatrix base, stays
  * orthogonal; TVMatrix is orthogonal at every sample, equals its base at
- * depth 0, and rotates at the rates and depth it is set to.
+ * depth 0, and rotates at the rates and depth it is set to. The AudioBuffer
+ * forms give the channel-pointer forms' output bit for bit.
  */
 class MixerTestPatch : public TestPatch {
 public:
@@ -174,6 +175,105 @@ public:
         same = same && y[i] == out[i][n] && y[i] == inplace[i][n];
     }
     CHECK(same);
+  }
+
+  /*
+   * process(AudioBuffer&, AudioBuffer&) gives the float* const* form's
+   * output bit for bit, in place and not, over successive blocks; an output
+   * wider and longer than the input keeps its extra channel and tail; a
+   * buffer of fewer than N channels is not processed.
+   */
+  template<size_t N, class P, class Make>
+  void testAudioBuffer(Make make){
+    const size_t LEN = 48;
+    const float MARK = 7.0f;
+    P* ref = make();
+    P* dut = make();
+    P* inplace = make();
+    float x[N][LEN], y[N][LEN];
+    float* xs[N];
+    float* ys[N];
+    for(size_t i = 0; i < N; ++i){
+      xs[i] = x[i];
+      ys[i] = y[i];
+    }
+    AudioBuffer* in = AudioBuffer::create(N + 1, LEN);
+    AudioBuffer* out = AudioBuffer::create(N + 1, LEN + 5);
+    AudioBuffer* io = AudioBuffer::create(N, LEN);
+    RandomSource rng(17);
+    size_t differ = 0, touched = 0;
+    for(int block = 0; block < 10; ++block){
+      for(size_t i = 0; i < N + 1; ++i){
+        for(size_t n = 0; n < LEN; ++n){
+          float v = rng.nextBipolar();
+          in->getSamples(i)[n] = v;
+          if(i < N)
+            x[i][n] = io->getSamples(i)[n] = v;
+        }
+        out->getSamples(i).setAll(MARK);
+      }
+      ref->process(xs, ys, LEN);
+      dut->process(*in, *out);
+      inplace->process(*io, *io);
+      for(size_t i = 0; i < N; ++i)
+        for(size_t n = 0; n < LEN; ++n)
+          differ += (out->getSamples(i)[n] != y[i][n]) + (io->getSamples(i)[n] != y[i][n]);
+      for(size_t i = 0; i < N + 1; ++i)
+        for(size_t n = i < N ? LEN : 0; n < LEN + 5; ++n)
+          touched += out->getSamples(i)[n] != MARK;
+    }
+    CHECK_EQUAL(differ, 0);
+    CHECK_EQUAL(touched, 0);
+#ifdef NDEBUG
+    if constexpr(N > 1){
+      // with assertions compiled out, too few channels leave the output as it was
+      AudioBuffer* narrow = AudioBuffer::create(N - 1, LEN);
+      for(size_t i = 0; i < N - 1; ++i)
+        narrow->getSamples(i).setAll(MARK);
+      for(size_t i = 0; i < N + 1; ++i)
+        out->getSamples(i).setAll(MARK);
+      dut->process(*in, *narrow);
+      dut->process(*narrow, *out);
+      touched = 0;
+      for(size_t i = 0; i < N - 1; ++i)
+        for(size_t n = 0; n < LEN; ++n)
+          touched += narrow->getSamples(i)[n] != MARK;
+      for(size_t i = 0; i < N + 1; ++i)
+        for(size_t n = 0; n < LEN + 5; ++n)
+          touched += out->getSamples(i)[n] != MARK;
+      CHECK_EQUAL(touched, 0);
+      AudioBuffer::destroy(narrow);
+    }
+#endif
+    AudioBuffer::destroy(in);
+    AudioBuffer::destroy(out);
+    AudioBuffer::destroy(io);
+    P::destroy(ref);
+    P::destroy(dut);
+    P::destroy(inplace);
+  }
+
+  template<size_t N>
+  void testMixerAudioBuffer(){
+    for(MixerType type : TYPES)
+      testAudioBuffer<N, Mixer<N>>([=]{ return Mixer<N>::create(type); });
+    static float dense[N * N];
+    RandomSource rng(23);
+    for(size_t i = 0; i < N * N; ++i)
+      dense[i] = rng.nextBipolar();
+    testAudioBuffer<N, Mixer<N>>([]{
+        Mixer<N>* mixer = Mixer<N>::create();
+        mixer->setDenseMatrix(dense);
+        return mixer;
+      });
+    if constexpr(N >= 2){
+      testAudioBuffer<N, TVMatrix<N>>([]{
+          TVMatrix<N>* tv = TVMatrix<N>::create(SR, MIXER_HOUSEHOLDER);
+          tv->setRate(3);
+          tv->setDepth(2);
+          return tv;
+        });
+    }
   }
 
   // TVMatrix orthogonal at every one of `samples` samples, for every base type
@@ -345,6 +445,14 @@ public:
     {
       TEST("Mixer N=16 orthogonal, structure, block");
       testMixer<16>();
+    }
+    {
+      TEST("Mixer and TVMatrix AudioBuffer forms");
+      testMixerAudioBuffer<1>();
+      testMixerAudioBuffer<2>();
+      testMixerAudioBuffer<4>();
+      testMixerAudioBuffer<8>();
+      testMixerAudioBuffer<16>();
     }
     {
       TEST("Mixer setType");

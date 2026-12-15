@@ -3,9 +3,34 @@
 
 #include <stddef.h>
 #include "basicmaths.h"
+#include "message.h"
+#include "AudioBuffer.h"
 
 // the per-frame transforms must inline at -Os (native Release) as at -O3
 #define MIXER_INLINE inline __attribute__((always_inline))
+
+/**
+ * Gathers the first N channels of input and output as the float* const*
+ * block forms take them, once per block rather than a virtual getSamples()
+ * per channel per call, and returns the frames to process: the shorter of
+ * the two buffers. A buffer of fewer than N channels asserts and returns 0
+ * frames, so nothing is processed; channels past N are left untouched.
+ * input and output may be the same buffer.
+ */
+template<size_t N>
+inline size_t gatherChannels(AudioBuffer& input, AudioBuffer& output, float** in, float** out){
+  ASSERT(input.getChannels() >= (int)N && output.getChannels() >= (int)N, "Too few channels");
+  if(input.getChannels() < (int)N || output.getChannels() < (int)N)
+    return 0;
+  for(size_t i = 0; i < N; ++i){
+    in[i] = input.getSamples(i).getData();
+    out[i] = output.getSamples(i).getData();
+  }
+  int a = input.getSize();
+  int b = output.getSize();
+  int len = min(a, b);
+  return len > 0 ? (size_t)len : 0;
+}
 
 /**
  * The orthogonal N x N matrix of a Mixer.
@@ -63,7 +88,9 @@ struct MixerHadamardStage<N, N> {
  *
  * process(in, out) maps one frame (in and out may be the same array);
  * process(inputs, outputs, len) maps len frames held in N channel buffers,
- * for loops whose delays are at least a block long. The static hadamard()
+ * for loops whose delays are at least a block long; process(input, output)
+ * maps the first N channels of a patch's AudioBuffers (gatherChannels()),
+ * through the channel-buffer form. The static hadamard()
  * and householder() transforms need no instance.
  *
  * Memory: 2N floats (the circulant row) and a pointer to the dense matrix,
@@ -278,6 +305,14 @@ public:
     }
     }
   }
+  /** Map the first N channels of input into output (gatherChannels()); output may be input */
+  void process(AudioBuffer& input, AudioBuffer& output) const {
+    float* in[N];
+    float* out[N];
+    size_t len = gatherChannels<N>(input, output, in, out);
+    if(len)
+      process(in, out, len);
+  }
 
   static constexpr float hadamardScale(){
     return N == 1 ? 1.0f : N == 2 ? 0.70710678118654752f : N == 4 ? 0.5f
@@ -484,6 +519,17 @@ public:
         outputs[i][n] = x[i];
       advance();
     }
+  }
+  /**
+   * Map the first N channels of input into output (gatherChannels()),
+   * A(n) advancing per frame; output may be input
+   */
+  void process(AudioBuffer& input, AudioBuffer& output){
+    float* in[N];
+    float* out[N];
+    size_t len = gatherChannels<N>(input, output, in, out);
+    if(len)
+      process(in, out, len);
   }
   /** Advance A(n) by len samples without mapping anything */
   void skip(size_t len){

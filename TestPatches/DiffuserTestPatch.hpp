@@ -1,6 +1,7 @@
 #include "TestPatch.hpp"
 #include "Diffuser.h"
 #include "RandomLFO.h"
+#include <type_traits>
 
 /*
  * Unit test for DiffuserStage<N>, Diffuser<N> and AllpassFDN<N> (Diffuser.h),
@@ -13,7 +14,7 @@
  * Stage count: k stages turn an impulse into N^k echoes (fewer only where
  * delay sums coincide), within getSpread(). Determinism: the same seed gives
  * bit-identical output, block processing at any length gives the per-frame
- * output exactly.
+ * output exactly, and the AudioBuffer forms give the channel-pointer forms'.
  */
 class DiffuserTestPatch : public TestPatch {
 public:
@@ -233,6 +234,62 @@ public:
     release<N>(c);
   }
 
+  /*
+   * The AudioBuffer forms give the float* const* forms' output bit for bit
+   * over successive blocks: process(in, out) into a wider output (whose
+   * extra channel is untouched) and in place, and DiffuserStage's in-place
+   * process(buffer).
+   */
+  template<size_t N, class P, class Make>
+  void testAudioBuffer(Make make){
+    const size_t LEN = 64;
+    const float MARK = 7.0f;
+    P* ref = make();
+    P* dut = make();
+    P* inplace = make();
+    float** x = buffers<N>(LEN);
+    float** y = buffers<N>(LEN);
+    AudioBuffer* in = AudioBuffer::create(N, LEN);
+    AudioBuffer* out = AudioBuffer::create(N + 1, LEN);
+    AudioBuffer* io = AudioBuffer::create(N, LEN);
+    RandomSource rng(11);
+    size_t differ = 0, touched = 0;
+    for(int block = 0; block < 40; ++block){
+      for(size_t i = 0; i < N; ++i)
+        for(size_t n = 0; n < LEN; ++n)
+          x[i][n] = in->getSamples(i)[n] = io->getSamples(i)[n] = rng.nextBipolar();
+      out->getSamples(N).setAll(MARK);
+      if constexpr(std::is_same<P, DiffuserStage<N>>::value){
+        for(size_t i = 0; i < N; ++i)
+          memcpy(y[i], x[i], LEN * sizeof(float));
+        ref->process(y, LEN);
+        for(size_t i = 0; i < N; ++i)
+          out->getSamples(i).copyFrom(in->getSamples(i));
+        dut->process(*out);
+        inplace->process(*io);
+      }else{
+        ref->process(x, y, LEN);
+        dut->process(*in, *out);
+        inplace->process(*io, *io);
+      }
+      for(size_t i = 0; i < N; ++i)
+        for(size_t n = 0; n < LEN; ++n)
+          differ += (out->getSamples(i)[n] != y[i][n]) + (io->getSamples(i)[n] != y[i][n]);
+      for(size_t n = 0; n < LEN; ++n)
+        touched += out->getSamples(N)[n] != MARK;
+    }
+    CHECK_EQUAL(differ, 0);
+    CHECK_EQUAL(touched, 0);
+    AudioBuffer::destroy(in);
+    AudioBuffer::destroy(out);
+    AudioBuffer::destroy(io);
+    release<N>(x);
+    release<N>(y);
+    P::destroy(ref);
+    P::destroy(dut);
+    P::destroy(inplace);
+  }
+
   // paraunitary: unit energy from every input, orthogonal at every lag
   template<size_t N>
   void testAllpassFDN(MixerType type, float g){
@@ -278,6 +335,10 @@ public:
     // a shortest delay below a block and below the chunk: chunks of 3
     testBlocks<N, AllpassFDN<N>>([]{ return AllpassFDN<N>::create(3, 150, 0.7f); });
     testBlocks<N, AllpassFDN<N>>([]{ return AllpassFDN<N>::create(41, 300, -0.5f, MIXER_HOUSEHOLDER); });
+    testAudioBuffer<N, DiffuserStage<N>>([]{ return DiffuserStage<N>::create(150, 3); });
+    testAudioBuffer<N, Diffuser<N>>([]{ return Diffuser<N>::create(4, 40, 2, 9); });
+    testAudioBuffer<N, AllpassFDN<N>>([]{ return AllpassFDN<N>::create(3, 150, 0.7f); });
+    testAudioBuffer<N, AllpassFDN<N>>([]{ return AllpassFDN<N>::create(41, 300, -0.5f, MIXER_HOUSEHOLDER); });
     testAllpassFDN<N>(MIXER_HADAMARD, 0.7f);
     testAllpassFDN<N>(MIXER_HOUSEHOLDER, -0.6f);
     testAllpassFDN<N>(MIXER_CIRCULANT, 0.5f);
