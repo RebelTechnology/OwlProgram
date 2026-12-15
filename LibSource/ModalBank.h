@@ -178,10 +178,11 @@ private:
     return sinf((float)M_PI * m * x) * sinf((float)M_PI * n * y);
   }
 
-  // modes with qlo <= q <= qhi, q = (m / lx)^2 + (n / ly)^2; with out, also
-  // writes up to limit (m, n) pairs there
-  static size_t plateModes(float lx, float ly, float qlo, float qhi, size_t limit = 0, int* out = NULL){
-    size_t k = 0;
+  // the modes with qlo <= q <= qhi, q = (m / lx)^2 + (n / ly)^2, by m: for
+  // each m with any, visit(m, nlo, nhi) for its n in [nlo, nhi], while visit
+  // returns true
+  template<typename Visit>
+  static void plateRows(float lx, float ly, float qlo, float qhi, Visit visit){
     for(int m = 1; ; ++m){
       float qm = (m / lx) * (m / lx);
       if(qm > qhi)
@@ -191,17 +192,17 @@ private:
       nlo = max(nlo, 1);
       if(nhi < nlo)
         continue;
-      if(out){
-        for(int n = nlo; n <= nhi && k < limit; ++n, ++k){
-          out[2 * k] = m;
-          out[2 * k + 1] = n;
-        }
-        if(k >= limit)
-          break;
-      }else{
-        k += nhi - nlo + 1;
-      }
+      if(!visit(m, nlo, nhi))
+        break;
     }
+  }
+
+  static size_t plateModes(float lx, float ly, float qlo, float qhi){
+    size_t k = 0;
+    plateRows(lx, ly, qlo, qhi, [&k](int, int nlo, int nhi){
+      k += nhi - nlo + 1;
+      return true;
+    });
     return k;
   }
 
@@ -335,13 +336,17 @@ public:
       }
       qhi = lo;
     }
-    // (m, n) pairs go in the targets' storage, which design() rewrites
-    static_assert(sizeof(Target) >= 2 * sizeof(int), "Target holds an (m, n) pair");
-    int* mn = (int*)(void*)target;
-    size_t n = plateModes(lx, ly, qlo, qhi, maxModes, mn);
+    // each (m, n) waits in the table entry it becomes, as floats (exact: m
+    // and n are far below 2^24)
+    size_t n = 0;
+    plateRows(lx, ly, qlo, qhi, [&](int m, int nlo, int nhi){
+      for(int j = nlo; j <= nhi && n < maxModes; ++j, ++n)
+        modes[n] = {(float)m, (float)j, 0, 0, 0};
+      return n < maxModes;
+    });
     float scale = n ? p.gain / sqrtf((float)n) : 0;
     for(size_t k = 0; k < n; ++k){
-      int m = mn[2 * k], j = mn[2 * k + 1];
+      int m = (int)modes[k].frequency, j = (int)modes[k].t60;
       float f = a * ((m / lx) * (m / lx) + (j / ly) * (j / ly));
       modes[k] = {f, getPlateT60(p, f), shape(m, j, p.inputX, p.inputY),
                   scale * shape(m, j, p.leftX, p.leftY), scale * shape(m, j, p.rightX, p.rightY)};
