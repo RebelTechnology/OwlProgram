@@ -127,9 +127,9 @@ FDN_SHARED bool fdnModulationStep(size_t n, RandomLFO* wander, const float* span
  * the top octaves (Hermite: 0.44 dB at 11 kHz, 1.5 at 16, 5.1 at 22), and
  * the filters' make-up follows the band centres smoothly, so made up at
  * the centres it overshoots in the lower half of each octave, whose slower
- * decay the octave's T60 follows: the hall rows' 16 kHz octave then decays
- * 11-15% long. Taken at 0.9 times the centre, their 8 and 16 kHz octaves
- * land within 2.1% of their T60s (a calibration, at 0.3 ms and 2.5 Hz).
+ * decay the octave's T60 follows: for T60s from 3 s at 31.25 Hz to 0.5 s at
+ * 16 kHz the 16 kHz octave then decays 11-15% long. At 0.9 times the centre
+ * the 8 and 16 kHz octaves land within 2.1% (calibrated at 0.3 ms, 2.5 Hz).
  */
 constexpr float FDN_LOSS_FREQUENCY = 0.9f;
 
@@ -495,16 +495,16 @@ private:
  * below its centre (FDN_LOSS_FREQUENCY), at most 0 dB (a band the loss
  * would need gain for, a frozen one say, keeps 0 dB and decays by the
  * loss alone). The loss is the mean of -20 log10 |H| over the fractions of
- * offsets spread evenly over [-depth, depth] (fdnInterpolationLoss); in
- * blk_fdn's hall rows the 8 and 16 kHz octaves' T60s then come within
- * 2.1% of their targets. Making it up costs nothing per sample; a change of depth or
- * interpolation redesigns the filters, as setT60() does, only if it moves
- * the loss by more than LOSS_TOLERANCE, and once the reads are integer
- * again the filters return to the T60s' design. The loop stays passive
- * (filter gains at most 0 dB, |H| <= 1 at every fraction); a fraction's
- * loss differs from the mean (at 16 kHz, 0 to 3.3 dB), which the passes
- * average out. The attenuation filters are designed for the centre
- * delays m_i: the offsets, a fraction of a
+ * offsets spread evenly over [-depth, depth] (fdnInterpolationLoss); for
+ * T60s from 3 s at 31.25 Hz to 0.5 s at 16 kHz the 8 and 16 kHz octaves'
+ * T60s then come within 2.1% of their targets. Making it up costs nothing
+ * per sample; a change of depth or interpolation redesigns the filters, as
+ * setT60() does, only if it moves the loss by more than LOSS_TOLERANCE,
+ * and once the reads are integer again the filters return to the T60s'
+ * design. The loop stays passive (filter gains at most 0 dB, |H| <= 1 at
+ * every fraction); a fraction's loss differs from the mean (at 16 kHz, 0
+ * to 3.3 dB), which the passes average out. The attenuation filters are
+ * designed for the centre delays m_i: the offsets, a fraction of a
  * millisecond, move a line's T60 by depth / m_i at most. Control points
  * fall every CONTROL samples of the stream, whatever the block size; the
  * offset ramps linearly between them, so the pitch is constant within a
@@ -526,8 +526,8 @@ private:
  * in the stage delays too) and each pass turns an echo into a velvet burst
  * of GROUP_SIZE^K pulses over the stages' spread, where the scalar matrix
  * gives one. The line filters and the corrector are designed for each
- * line's delay plus the stages' mean delay (a lumped design). In blk_fdn's
- * hall rows the mixing time (NED 0.9) falls from 514 to 160 ms at N = 4
+ * line's delay plus the stages' mean delay (a lumped design). For the T60s
+ * above (3 s to 0.5 s) the mixing time (NED 0.9) falls from 514 to 160 ms at N = 4
  * and from 256 to 41 ms at N = 8 (K = 2, density 1/8), and from 66 to 28
  * ms at N = 16 (K = 1, 1/30), the worst band's T60 error staying under
  * 5.5%; K = 2 at N = 16 spreads an echo over more than a line's length,

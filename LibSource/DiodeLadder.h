@@ -97,7 +97,7 @@
  * the ladder lets them through. Sines of 0.5 at drive 4 and resonance 0.95
  * alias at -70 dB or less with the cutoff at 1 kHz (up to 3.5 kHz tones);
  * with the cutoff swept to 5 kHz, -54 dB up to 1.76 kHz tones and -43 dB
- * at 3.5 kHz (owl-fx eval rows blk_diodeladder-*). setHighQuality(true)
+ * at 3.5 kHz. setHighQuality(true)
  * runs the ladder at twice the sample rate, all of it (the tuning is the
  * same at the doubled rate), between two polyphase IIR halfbands (elliptic,
  * after Valenzuela and Constantinides: two allpass branches of three

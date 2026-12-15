@@ -32,7 +32,7 @@
  *
  * Below the threshold T the wet signal passes bit-exact; above the knee it
  * is turned down by the depth in dB. On eight noise onsets over a 233 Hz
- * sine (owl-fx eval rows blk_ducker-sweep-onsets-*) this ducks without a
+ * sine this ducks without a
  * click for attacks from 0.5 ms up, at 12 and 24 dB of depth; with the
  * detector's gain taken straight from e on a linear knee, attacks under
  * 10 ms click at every onset. An attack of 0 still clicks. The gain is

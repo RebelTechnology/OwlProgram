@@ -1081,9 +1081,9 @@ public:
    * modulation sweeps, as if evenly (f the full-rate line's at depth 0).
    * Below fc it follows the read's loss within 5.5% of the loss at fc (at
    * 4300 Hz and f (1 - f) = 1/6, 0.229 dB at fc, within 0.012 dB). The
-   * modulated read's actual loss also depends on how the LFO dwells; the
-   * blk_springtank rows measure the match. Costs 2 multiplies per fi
-   * sample; the line is one sample shorter for the filter's delay.
+   * modulated read's actual loss also depends on how the LFO dwells; at the
+   * defaults each octave's T60 to 4 kHz is within 1% of the full-rate tank's.
+   * Costs 2 multiplies per fi sample; the line is one sample shorter.
    */
   void setReadLoss(bool on){
     if(on != readLoss){

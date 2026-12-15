@@ -60,7 +60,7 @@
  * moves by up to the range from one sweep to the next, which smears the
  * comb over those lags, and the latency grows by half the range.
  *
- * Figures from the owl-fx rows (eval/cases/blk_pitchshifter.mk), an octave
+ * Measured figures, an octave
  * up, linear reads; comb: the average comb's peaks over its mean level, on
  * white noise; AM: envelope peak over trough of a sine with the heads in
  * phase, in quadrature and in antiphase:

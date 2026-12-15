@@ -64,8 +64,8 @@ enum RateScale {
  * | 29761/48000    | 29.76 kHz     | 10.2 kHz      | 14.9 kHz              |
  * | 1/2            | 24 kHz        | 8.2 kHz       | 12 kHz                |
  *
- * The owl-fx rows (eval/cases/blk_ratechanger.mk) measure the round trip
- * through an identity tank at ratios 1 to 1/4: passband ripple at most
+ * Measured on the round trip through an identity tank at ratios 1 to 1/4:
+ * passband ripple at most
  * 0.004 dB, everything but the signal (aliasing, imaging) at most -88.7 dB
  * re it, tones above the internal Nyquist frequency back at -87 dB or less,
  * the phase delay within 1e-4 samples of getLatency(). A 16-tap prototype

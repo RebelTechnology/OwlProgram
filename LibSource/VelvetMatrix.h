@@ -53,7 +53,7 @@ public:
   static constexpr size_t MAX_STAGES = 3;
   static constexpr size_t CHUNK = 32;
   /**
-   * Pulses per sample. In blk_fdn's hall rows at K = 2 it keeps the T60
+   * Pulses per sample. In a hall FDN (T60 3 s to 0.5 s) at K = 2 it keeps the T60
    * error and the colour at N = 4 and 8 below those of Schlecht's example
    * 1 / 30, whose spread is 3.75 times as long, and mixes N = 8 sooner
    */
