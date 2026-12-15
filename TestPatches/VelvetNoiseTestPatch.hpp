@@ -1,5 +1,30 @@
+#include <new>
 #include "TestPatch.hpp"
 #include "VelvetNoise.h"
+
+// Counts allocations, but under the address sanitizer, which owns operator new
+#if defined(__SANITIZE_ADDRESS__)
+#define VELVET_NO_COUNT
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define VELVET_NO_COUNT
+#endif
+#endif
+static size_t velvetAllocations = 0;
+#ifndef VELVET_NO_COUNT
+void* operator new(size_t size){
+  ++velvetAllocations;
+  return malloc(size ? size : 1);
+}
+void* operator new[](size_t size){
+  ++velvetAllocations;
+  return malloc(size ? size : 1);
+}
+void operator delete(void* p) noexcept { free(p); }
+void operator delete[](void* p) noexcept { free(p); }
+void operator delete(void* p, size_t) noexcept { free(p); }
+void operator delete[](void* p, size_t) noexcept { free(p); }
+#endif
 
 /*
  * Unit test for VelvetNoise and DarkVelvet (VelvetNoise.h).
@@ -19,8 +44,14 @@
  * the law's slope allows, against one jump without a fade; a change during a
  * fade waits for it, then fades on, ending on the newest table exactly;
  * clear() and a zero fade length end a fade; an idle fade is bit-identical;
- * the block length does not change a fade's output. DarkVelvet fades with no
- * step and ends on the new sequence's output.
+ * the block length does not change a fade's output; a new fade length
+ * during a fade keeps the gain continuous. Running changes: the setter
+ * draws nothing, the table applies DRAW_AT_ONCE pulses short of its count
+ * samples later (at once for small tables) whatever the block length, and
+ * settle() draws it at once. Nothing allocates after create(). The
+ * FloatArray process() takes the shorter length. DarkVelvet fades with no
+ * step and ends on the new sequence's output; a running setDictionary()
+ * keeps the playing pulses on its filters.
  */
 class VelvetNoiseTestPatch : public TestPatch {
 public:
@@ -85,6 +116,13 @@ public:
     v->configure(1500, 0.01f, INFINITY);
     CHECK_EQUAL((float)v->getPulseCount(), 15.0f);
     bool unit = true;
+    for(size_t m = 0; m < v->getPulseCount(); ++m)
+      unit = unit && fabsf(v->getGain(0, m)) == 1.0f;
+    CHECK(unit);
+    // a T60 not above 0 is flat, as INFINITY
+    v->setT60(-1);
+    CHECK(std::isinf(v->getT60()));
+    unit = true;
     for(size_t m = 0; m < v->getPulseCount(); ++m)
       unit = unit && fabsf(v->getGain(0, m)) == 1.0f;
     CHECK(unit);
@@ -319,7 +357,7 @@ public:
       CHECK(v->getFadeLaw() == l);
       dc(v, 1, warm, 2048);
       v->setLength(0.01f);
-      CHECK(v->isFading());
+      CHECK(v->isChanging());
       dc(v, 1, gin, N + 64);
       CHECK(!v->isFading());
       v->setLength(0);
@@ -368,18 +406,24 @@ public:
         v->process(x + i, y[0] + i, y[1] + i, 32);
       Table before(v), after;
       v->setSeed(ch.seed);
+      // 200 pulses: drawn over 200 - DRAW_AT_ONCE samples, then the fade
+      const size_t start = pre + v->getPulseCount() - VelvetNoise::DRAW_AT_ONCE;
+      size_t i = pre;
+      for(; !v->isFading(); i += 32)
+        v->process(x + i, y[0] + i, y[1] + i, 32);
+      CHECK(i > start && i <= start + 32);
       after.copy(v);
       v->setT60(ch.t60); // during the fade: waits for it
       CHECK_EQUAL((float)v->getOffset(0, 5), (float)after.k[0][5]);
-      for(size_t i = pre; i < n; i += 32)
+      for(; i < n; i += 32)
         v->process(x + i, y[0] + i, y[1] + i, 32);
-      // the first fade, from just before it starts
+      // the first fade, from before the change
       double worst = 0;
       for(size_t c = 0; c < 2; ++c){
-        for(size_t i = pre - 512; i < pre + N; ++i){
+        for(size_t i = pre - 512; i < start + N; ++i){
           double old = before.convolve(c, x, i), gi = 0, go = 1;
-          if(i >= pre)
-            law(ch.law, min((double)(i - pre + 1) / N, 1.0), gi, go);
+          if(i >= start)
+            law(ch.law, min((double)(i - start + 1) / N, 1.0), gi, go);
           double ref = go * old + (gi > 0 ? gi * after.convolve(c, x, i) : 0);
           worst = max(worst, fabs(ref - y[c][i]));
         }
@@ -408,8 +452,8 @@ public:
       dc(v, 1, y, 2048);
       const double s0 = tableSum(v);
       v->setLength(0.02f);
-      const double s1 = tableSum(v);
       dc(v, 1, y + 2048, n - 2048);
+      const double s1 = tableSum(v);
       double step = 0;
       for(size_t i = 2048; i < n; ++i)
         step = max(step, (double)fabsf(y[i] - y[i - 1]));
@@ -429,6 +473,28 @@ public:
     delete[] y;
   }
 
+  /** Zeros through v until its change is done; whether it faded on the way */
+  static bool runOut(VelvetNoise* v){
+    float buf[32];
+    bool faded = false;
+    for(int b = 0; b < 1000 && v->isChanging(); ++b){
+      memset(buf, 0, sizeof(buf));
+      v->process(buf, buf, 32);
+      faded = faded || v->isFading();
+    }
+    return faded;
+  }
+
+  /** A fresh sequence's gain 7 at 1000 pulses/s, 0.1 s, seed 6 and t60 */
+  static float freshGain(float t60){
+    VelvetNoise* f = VelvetNoise::create(SR, 0.1f, 2000);
+    f->configure(1000, 0.1f, t60);
+    f->setSeed(6);
+    float g = f->getGain(0, 7);
+    VelvetNoise::destroy(f);
+    return g;
+  }
+
   void testFadeQueue(){
     TEST("VelvetNoise fade: a change during a fade waits for its end, then fades on");
     const size_t N = 1024, n = 16384;
@@ -444,50 +510,64 @@ public:
     v->setFadeLength(N, XFADE_EQUAL_POWER);
     ref->configure(1000, 0.1f, 0.3f);
     ref->setSeed(6);
-    const size_t at = 8192;
+    // 100 pulses: each change is drawn over 36 samples, then fades
+    const size_t count = ref->getPulseCount();
+    const size_t delay = count - VelvetNoise::DRAW_AT_ONCE;
+    const size_t at = 8192, end = at + 2 * (delay + N);
     for(size_t i = 0; i < at; i += 32)
       v->process(x + i, y + i, 32);
     v->setDensity(1000);
-    const size_t count = v->getPulseCount();
-    bool waiting = true, fading = true;
-    for(size_t i = at; i < at + 2 * N; i += 32){
+    bool waiting = true, changing = true, faded = false;
+    size_t i = at;
+    for(; i < end; i += 32){
       if(i == at + N / 2)
         v->setSeed(6);
-      fading = fading && v->isFading();
+      changing = changing && v->isChanging();
       v->process(x + i, y + i, 32);
-      if(i + 32 < at + N)
+      faded = faded || v->isFading();
+      if(v->isFading() && i + 32 < at + delay + N)
         waiting = waiting && v->getPulseCount() == count && v->getSeed() == 6 * (i >= at + N / 2);
     }
     CHECK(waiting);
-    CHECK(fading);
-    CHECK(!v->isFading());
-    for(size_t i = at + 2 * N; i < n; i += 32)
+    CHECK(changing);
+    CHECK(faded);
+    CHECK(!v->isChanging());
+    for(; i < n; i += 32)
       v->process(x + i, y + i, 32);
     for(size_t i = 0; i < n; i += 32)
       ref->process(x + i, z + i, 32);
     // two fades later: the newest table alone, as a fresh sequence's output
     bool same = true;
-    for(size_t i = at + 2 * N; i < n; ++i)
+    for(size_t i = end; i < n; ++i)
       same = same && y[i] == z[i];
     CHECK(same);
 
     TEST("VelvetNoise fade: clear() and a fade length of 0 end a fade, at the newest settings");
     v->setT60(0.5f);
     v->setT60(0.6f);
-    CHECK(v->isFading());
+    CHECK(v->isChanging());
     v->clear();
     CHECK(!v->isFading());
     CHECK_EQUAL(v->getT60(), 0.6f);
-    ref->configure(1000, 0.1f, 0.6f);
-    CHECK_EQUAL(v->getGain(0, 7), ref->getGain(0, 7));
+    CHECK(!runOut(v));
+    CHECK_EQUAL(v->getGain(0, 7), freshGain(0.6f));
+    // a clear() during the fade: the incoming table at once
     v->setT60(0.7f);
+    float buf[32] = {};
+    while(!v->isFading())
+      v->process(buf, buf, 32);
+    v->clear();
+    CHECK(!v->isChanging());
+    CHECK_EQUAL(v->getGain(0, 7), freshGain(0.7f));
     v->setT60(0.8f);
+    v->setT60(0.9f);
     v->setFadeLength(0);
     CHECK(!v->isFading());
-    ref->setT60(0.8f);
-    CHECK_EQUAL(v->getGain(0, 7), ref->getGain(0, 7));
-    v->setT60(0.9f); // at once now
-    CHECK(!v->isFading());
+    CHECK(!runOut(v));
+    CHECK_EQUAL(v->getGain(0, 7), freshGain(0.9f));
+    v->setT60(1.0f); // at once now
+    CHECK(!runOut(v));
+    CHECK_EQUAL(v->getGain(0, 7), freshGain(1.0f));
     VelvetNoise::destroy(v);
     VelvetNoise::destroy(ref);
     delete[] x;
@@ -501,6 +581,7 @@ public:
     v->clear();
     v->setSeed(1);
     v->configure(1500, 0.2f, 0.15f);
+    v->settle();
     v->clear();
     for(size_t i = 0; i < at; i += 64)
       v->process(x + i, y + i, min((size_t)64, at - i));
@@ -587,8 +668,8 @@ public:
       dc(v, 1, y, at);
       const double s0 = tableSum(v);
       v->setLength(0.05f);
-      const double s1 = tableSum(v);
       dc(v, 1, y + at, n - at);
+      const double s1 = tableSum(v);
       double step = 0;
       for(size_t i = at; i < n; ++i)
         step = max(step, (double)fabsf(y[i] - y[i - 1]));
@@ -633,6 +714,243 @@ public:
     delete[] z;
   }
 
+  void testFadeLengthChange(){
+    TEST("VelvetNoise fade: a new fade length during a fade keeps the gain continuous");
+    const size_t N = 4800, at = 2048, n = at + 3 * N;
+    float* y = new float[n];
+    VelvetNoise* v = VelvetNoise::create(SR, 0.05f, 2000);
+    v->setNormalised(false);
+    v->configure(2000, 0.03f, 0.05f);
+    v->setSeed(2);
+    v->setFadeLength(N, XFADE_EQUAL_GAIN);
+    dc(v, 1, y, at);
+    const double s0 = tableSum(v);
+    v->setLength(0.015f);
+    dc(v, 1, y + at, N / 2);
+    // half way: half way through 2N; the running fade keeps its law
+    v->setFadeLength(2 * N, XFADE_EQUAL_POWER);
+    CHECK(v->getFadeLaw() == XFADE_EQUAL_POWER);
+    CHECK(v->isFading());
+    dc(v, 1, y + at + N / 2, n - at - N / 2);
+    CHECK(!v->isFading());
+    const double s1 = tableSum(v);
+    const double jump = fabs(s1 - s0);
+    CHECK(jump > 0.05);
+    double step = 0;
+    for(size_t i = at; i < n; ++i)
+      step = max(step, (double)fabsf(y[i] - y[i - 1]));
+    CHECK(step <= jump * M_PI_2 / N * 1.01 + 1e-6);
+    if(step > jump * M_PI_2 / N * 1.01 + 1e-6)
+      debugMessage("step, jump", (float)step, (float)jump);
+    // three quarters of the way: N / 2 samples after the change
+    double gi, go;
+    law(XFADE_EQUAL_GAIN, 0.75, gi, go);
+    CHECK(fabs(y[at + N - 1] - (go * s0 + gi * s1)) < 1e-4 * jump);
+    CHECK(fabs(y[n - 1] - s1) < 1e-5);
+    VelvetNoise::destroy(v);
+    delete[] y;
+  }
+
+  /** n samples of x through v in blocks of len, changing to seed 5 and length at `at` */
+  void runChange(VelvetNoise* v, const float* x, float* y, size_t n, size_t at,
+                        size_t len, float length){
+    for(size_t i = 0; i < at; i += 32)
+      v->process(x + i, y + i, min((size_t)32, at - i));
+    const uint32_t k3 = v->getOffset(0, 3);
+    const size_t count = v->getPulseCount();
+    v->setSeed(5);
+    v->setLength(length);
+    // the setter draws nothing
+    CHECK(v->isChanging());
+    CHECK(v->getPulseCount() == count && v->getOffset(0, 3) == k3);
+    for(size_t i = at; i < n; i += len)
+      v->process(x + i, y + i, min(len, n - i));
+  }
+
+  void testRunningDraw(){
+    TEST("VelvetNoise draw: a running change applies DRAW_AT_ONCE pulses short of its count later");
+    const size_t n = 16384, at = 4096, F = 1000;
+    float* x = new float[n];
+    float* y = new float[n];
+    float* za = new float[n];
+    float* zb = new float[n];
+    RandomSource rng(21);
+    for(size_t i = 0; i < n; ++i)
+      x[i] = rng.nextBipolar();
+    // 400 pulses to 300 (drawn over 236 samples), and to 60 (at once)
+    const float lengths[] = {0.15f, 0.03f};
+    for(float length : lengths){
+      for(int faded = 0; faded < 2; ++faded){
+        VelvetNoise* v = VelvetNoise::create(SR, 0.2f, 2000);
+        VelvetNoise* a = VelvetNoise::create(SR, 0.2f, 2000);
+        VelvetNoise* b = VelvetNoise::create(SR, 0.2f, 2000);
+        v->configure(2000, 0.2f, 0.2f);
+        a->configure(2000, 0.2f, 0.2f);
+        b->configure(2000, length, 0.2f);
+        b->setSeed(5);
+        if(faded)
+          v->setFadeLength(F, XFADE_EQUAL_POWER);
+        const size_t count = b->getPulseCount();
+        const size_t delay = count > VelvetNoise::DRAW_AT_ONCE ? count - VelvetNoise::DRAW_AT_ONCE : 0;
+        CHECK_EQUAL((float)delay, length > 0.1f ? 236.0f : 0.0f);
+        for(size_t i = 0; i < n; i += 32){
+          a->process(x + i, za + i, 32);
+          b->process(x + i, zb + i, 32);
+        }
+        const size_t lens[] = {7, 32, 100};
+        for(size_t len : lens){
+          v->clear();
+          v->setSeed(0);
+          v->configure(2000, 0.2f, 0.2f);
+          v->settle();
+          v->clear();
+          runChange(v, x, y, n, at, len, length);
+          const size_t on = at + delay + (faded ? F : 0);
+          bool before = true, after = true;
+          for(size_t i = 0; i < at + delay; ++i)
+            before = before && y[i] == za[i];
+          for(size_t i = on; i < n; ++i)
+            after = after && y[i] == zb[i];
+          CHECK(before);
+          CHECK(after);
+          if(faded){
+            CHECK(y[at + delay + F / 2] != za[at + delay + F / 2] && y[at + delay + F / 2] != zb[at + delay + F / 2]);
+          }
+          CHECK(!v->isChanging());
+          if(!before || !after)
+            debugMessage("length, faded, block", length, (float)faded, (float)len);
+        }
+        VelvetNoise::destroy(v);
+        VelvetNoise::destroy(a);
+        VelvetNoise::destroy(b);
+      }
+    }
+    TEST("VelvetNoise draw: settle() applies a running change at once");
+    VelvetNoise* v = VelvetNoise::create(SR, 0.2f, 2000);
+    VelvetNoise* b = VelvetNoise::create(SR, 0.2f, 2000);
+    v->setFadeLength(F);
+    v->process(x, y, 32);
+    v->setSeed(9);
+    v->setT60(0.3f);
+    CHECK(v->isChanging());
+    v->settle();
+    CHECK(!v->isChanging());
+    b->setSeed(9);
+    b->setT60(0.3f);
+    bool same = v->getPulseCount() == b->getPulseCount();
+    for(size_t m = 0; same && m < b->getPulseCount(); ++m)
+      same = v->getOffset(0, m) == b->getOffset(0, m) && v->getGain(0, m) == b->getGain(0, m);
+    CHECK(same);
+    VelvetNoise::destroy(v);
+    VelvetNoise::destroy(b);
+    delete[] x;
+    delete[] y;
+    delete[] za;
+    delete[] zb;
+  }
+
+  void testNoAllocation(){
+    TEST("VelvetNoise: nothing allocates after create(), fades and draws included");
+    float* x = new float[256];
+    memset(x, 0, 256 * sizeof(float));
+    x[0] = 1;
+    VelvetNoise* v = VelvetNoise::create(SR, 0.2f, 2000, 2);
+    DarkVelvet* d = DarkVelvet::create(SR, 0.2f, 2000, 2);
+    const size_t before = velvetAllocations;
+    VelvetNoise* both[] = {v, d};
+    for(VelvetNoise* s : both){
+      s->setFadeLength(512, XFADE_EQUAL_POWER);
+      s->setSeed(3);
+      for(int k = 0; k < 40; ++k){
+        if(k % 4 == 0)
+          s->setT60(0.1f + 0.01f * k);
+        if(k == 9)
+          s->setFadeLength(1024);
+        s->process(x, x + 64, x + 128, 64);
+      }
+      s->setFadeLength(0);
+      s->setDensity(1000);
+      s->process(x, x + 64, x + 128, 64);
+      s->clear();
+    }
+    d->setDictionary(3, 10000, 2000);
+    d->setSpread(0.2f);
+    d->process(x, x + 64, x + 128, 64);
+#ifndef VELVET_NO_COUNT
+    CHECK_EQUAL((float)(velvetAllocations - before), 0.0f);
+#else
+    (void)before;
+#endif
+    VelvetNoise::destroy(v);
+    DarkVelvet::destroy(d);
+    delete[] x;
+  }
+
+  void testShortInput(){
+    TEST("VelvetNoise processing: FloatArray process() takes the shorter length");
+    VelvetNoise* v = VelvetNoise::create(SR, 0.01f, 2000);
+    VelvetNoise* ref = VelvetNoise::create(SR, 0.01f, 2000);
+    float h[64] = {}, r[64] = {};
+    h[0] = 1;
+    ref->process(h, r, 64);
+    FloatArray in = FloatArray::create(16);
+    FloatArray out = FloatArray::create(64);
+    in.clear();
+    in[0] = 1;
+    out.setAll(7);
+    v->process(in, out);
+    bool head = true, tail = true;
+    for(size_t i = 0; i < 16; ++i)
+      head = head && out[i] == r[i];
+    for(size_t i = 16; i < 64; ++i)
+      tail = tail && out[i] == 7;
+    CHECK(head);
+    CHECK(tail);
+    // a longer input: as many frames as the output
+    FloatArray longIn = FloatArray::create(64);
+    FloatArray shortOut = FloatArray::create(16);
+    longIn.clear();
+    longIn[0] = 1;
+    v->clear();
+    v->process(longIn, shortOut);
+    head = true;
+    for(size_t i = 0; i < 16; ++i)
+      head = head && shortOut[i] == r[i];
+    CHECK(head);
+    FloatArray::destroy(in);
+    FloatArray::destroy(out);
+    FloatArray::destroy(longIn);
+    FloatArray::destroy(shortOut);
+    VelvetNoise::destroy(v);
+    VelvetNoise::destroy(ref);
+  }
+
+  void testDarkDictionary(){
+    TEST("DarkVelvet: a running setDictionary() keeps the playing pulses on its filters, then reassigns them");
+    float x[64] = {};
+    DarkVelvet* d = DarkVelvet::create(SR, 0.2f, 2000);
+    DarkVelvet* ref = DarkVelvet::create(SR, 0.2f, 2000);
+    d->configure(2000, 0.2f, 0.2f);
+    ref->configure(2000, 0.2f, 0.2f);
+    ref->setDictionary(3, 10000, 2000);
+    d->setFadeLength(1000);
+    d->process(x, x, 64);
+    d->setDictionary(3, 10000, 2000);
+    CHECK(d->isChanging());
+    CHECK(!d->isFading());
+    bool range = true;
+    for(size_t m = 0; m < d->getPulseCount(); ++m)
+      range = range && d->getSlot(0, m) < 3;
+    CHECK(range);
+    CHECK(!runOut(d));
+    bool same = d->getPulseCount() == ref->getPulseCount();
+    for(size_t m = 0; same && m < ref->getPulseCount(); ++m)
+      same = d->getSlot(0, m) == ref->getSlot(0, m) && d->getGain(0, m) == ref->getGain(0, m);
+    CHECK(same);
+    DarkVelvet::destroy(d);
+    DarkVelvet::destroy(ref);
+  }
+
   VelvetNoiseTestPatch(){
     testTable();
     testSeeds();
@@ -644,5 +962,10 @@ public:
     testFadeQueue();
     testFadeBlocks();
     testDarkFade();
+    testFadeLengthChange();
+    testRunningDraw();
+    testNoAllocation();
+    testShortInput();
+    testDarkDictionary();
   }
 };
