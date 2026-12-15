@@ -119,10 +119,14 @@ public:
       Freeze* d = Freeze::createFadeTime(SR, 0.2f, 0.5f);
       CHECK_EQUAL(d->getFadeLength(), (size_t)9600);
       CHECK_EQUAL(d->getFeedback(), 0.5f);
+      Freeze* e = Freeze::create(SR, 0.2f, 0.5f);
+      CHECK_EQUAL(e->getFadeLength(), (size_t)9600);
+      CHECK_EQUAL(e->getFeedback(), 0.5f);
       Freeze::destroy(a);
       Freeze::destroy(b);
       Freeze::destroy(c);
       Freeze::destroy(d);
+      Freeze::destroy(e);
       // a sample rate or a time in seconds is not taken as a length in samples
       static_assert(CreateAccepts<int, float>::value, "create(samples, feedback)");
       static_assert(CreateAccepts<size_t, float>::value, "create(samples, feedback)");
