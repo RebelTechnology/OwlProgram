@@ -1,6 +1,16 @@
 #ifndef __VoiceAllocator_h__
 #define __VoiceAllocator_h__
 
+#include <cmath>
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+#include "MidiProcessor.h"
+#include "SignalGenerator.h"
+#include "SignalProcessor.h"
+#include "AudioBuffer.h"
+#include "message.h"
+
 template<class SynthVoice, int VOICES>
 class VoiceAllocator : public MidiProcessor {
 protected:
@@ -84,7 +94,7 @@ public:
     dosustain = value;
   }
   virtual void sustainOff(){}
-  void rpn(uint16_t id, uint8_t msb, uint8_t lsb, MidiMessage msg){
+  virtual void rpn(uint16_t id, uint8_t msb, uint8_t lsb, MidiMessage msg){
     switch(id){
     case MIDI_RPN_PITCH_BEND_RANGE: {
       float semitones = msb + lsb/100.0f; // semitones and cents
@@ -126,15 +136,17 @@ public:
       break;
     // case MIDI_CC_DATA_INCR: // Data Button Increment
     // case MIDI_CC_DATA_DECR: // Data Button Decrement
-    case MIDI_CC_RPN_LSB: // RPN LSB comes first
-      rpn_id = msg.getControllerValue();
+    // The parameter number's MSB and LSB may come in either order.
+    case MIDI_CC_RPN_LSB:
+      rpn_id = (rpn_id & 0x3f80) | msg.getControllerValue();
       break;
-    case MIDI_CC_RPN_MSB: // Then comes RPN MSB
-      rpn_id |= msg.getControllerValue() << 7;
-      if(rpn_id == MIDI_RPN_RESET){ // RPN reset
-	rpn_id = 0;
-	rpn_msb = 0;
-      }
+    case MIDI_CC_RPN_MSB:
+      rpn_id = (rpn_id & 0x7f) | (msg.getControllerValue() << 7);
+      break;
+    case MIDI_CC_NRPN_LSB:
+    case MIDI_CC_NRPN_MSB:
+      // NRPNs are not supported: deselect, so that their data entry is ignored
+      rpn_id = MIDI_RPN_RESET;
       break;
     case MIDI_CC_DATAENTRY_MSB: // Data Entry MSB
       rpn_msb = msg.getControllerValue();
@@ -187,7 +199,12 @@ class VoiceAllocatorSignalProcessor : public Allocator, public SignalProcessor {
   typedef VoiceAllocatorSignalProcessor<Allocator, SynthVoice, VOICES> MyClass;
 protected:
   FloatArray buffer;
+  FloatArray input_copy;
 public:
+  /**
+   * Processing in place (input and output the same samples) needs a copy of the
+   * input, which only create() allocates.
+   */
   template <typename... Args>
   VoiceAllocatorSignalProcessor(FloatArray buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
@@ -200,17 +217,28 @@ public:
     return sample;
   }
   void process(FloatArray input, FloatArray output){
-    for(int i=0; i<VOICES; ++i){
+    if(input.getData() == output.getData()){
+      // the first voice overwrites the input that the others still read
+      ASSERT(input_copy.getSize() >= input.getSize(), "In-place processing needs create()");
+      FloatArray copy = input_copy.subArray(0, input.getSize());
+      copy.copyFrom(input);
+      input = copy;
+    }
+    this->voice[0]->process(input, output);
+    for(int i=1; i<VOICES; ++i){
       this->voice[i]->process(input, buffer);
       output.add(buffer);
     }
   }
   static MyClass* create(size_t blocksize){
     FloatArray buffer = FloatArray::create(blocksize);    
-    return new MyClass(buffer);
+    MyClass* obj = new MyClass(buffer);
+    obj->input_copy = FloatArray::create(blocksize);
+    return obj;
   }
   static void destroy(MyClass* obj){
     FloatArray::destroy(obj->buffer);
+    FloatArray::destroy(obj->input_copy);
     delete obj;
   }
 };
@@ -249,24 +277,40 @@ class VoiceAllocatorMultiSignalProcessor : public Allocator, public MultiSignalP
   typedef VoiceAllocatorMultiSignalProcessor<Allocator, SynthVoice, VOICES> MyClass;
 protected:
   AudioBuffer* buffer;
+  AudioBuffer* input_copy = NULL;
 public:
+  /**
+   * Processing in place (input and output the same samples) needs a copy of the
+   * input, which only create() allocates.
+   */
   template <typename... Args>
   VoiceAllocatorMultiSignalProcessor(AudioBuffer* buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
   virtual ~VoiceAllocatorMultiSignalProcessor(){};
   using MidiProcessor::process;
   void process(AudioBuffer& input, AudioBuffer& output){
-    for(int i=0; i<VOICES; ++i){
-      this->voice[i]->process(input, *buffer);
+    AudioBuffer* in = &input;
+    if(input.getSamples(0).getData() == output.getSamples(0).getData()){
+      // the first voice overwrites the input that the others still read
+      ASSERT(input_copy != NULL, "In-place processing needs create()");
+      input_copy->copyFrom(input);
+      in = input_copy;
+    }
+    this->voice[0]->process(*in, output);
+    for(int i=1; i<VOICES; ++i){
+      this->voice[i]->process(*in, *buffer);
       output.add(*buffer);
     }
   }  
   static MyClass* create(size_t channels, size_t blocksize){
     AudioBuffer* buffer = AudioBuffer::create(channels, blocksize);
-    return new MyClass(buffer);
+    MyClass* obj = new MyClass(buffer);
+    obj->input_copy = AudioBuffer::create(channels, blocksize);
+    return obj;
   }
   static void destroy(MyClass* obj){
     AudioBuffer::destroy(obj->buffer);
+    AudioBuffer::destroy(obj->input_copy);
     delete obj;
   }
 };
