@@ -264,6 +264,9 @@ public:
     normalised = value;
     update();
   }
+  bool isNormalised() const {
+    return normalised;
+  }
   /** Density, length and T60 at once, drawing the table once */
   void configure(float pulsesPerSecond, float seconds, float t60Seconds){
     density = min(max(pulsesPerSecond, 1.0f), 0.5f * sr);

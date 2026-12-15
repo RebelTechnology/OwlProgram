@@ -310,6 +310,12 @@ public:
   void setT60(const float* bands){
     setT60(bands[0], bands[BANDS - 1]);
   }
+  float getT60Low() const {
+    return t60Low;
+  }
+  float getT60High() const {
+    return t60High;
+  }
   void setCrossover(float hz){
     crossover = hz;
     design(false);

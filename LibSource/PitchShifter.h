@@ -726,6 +726,9 @@ public:
   void setHysteresis(float semitones){
     hysteresis = max(semitones, 0.0f);
   }
+  float getHysteresis() const {
+    return hysteresis;
+  }
 
   int32_t getMaxSyncRange() const {
     return maxSync;
