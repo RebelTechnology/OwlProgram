@@ -310,6 +310,33 @@ public:
 	CHECK_EQUAL(output[i], input[i] - 1); // input[i] - 0.75
       FractionalCircularIntBuffer::destroy(buffer);
     }
+    {
+      TEST("setAll(nonzero) then fractional reads return the value");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(8);
+      buffer->setAll(0.5f);
+      for(float pos : {0.25f, 2.5f, 7.75f})
+	CHECK_EQUAL(buffer->readAt(pos), 0.5f);
+      float output[8];
+      buffer->setReadIndex(3.5f);
+      CHECK_EQUAL(buffer->read(), 0.5f);
+      buffer->read(output, 8);
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], 0.5f);
+      buffer->setAll(0.25f);
+      float input[4] = {0.25f, 0.25f, 0.25f, 0.25f};
+      buffer->delay(input, output, 4, 2.5f);
+      for(size_t i=0; i<4; ++i)
+	CHECK_EQUAL(output[i], 0.25f);
+      FractionalCircularFloatBuffer::destroy(buffer);
+      FractionalCircularShortBuffer* sbuf = FractionalCircularShortBuffer::create(8);
+      sbuf->setAll(-1000);
+      CHECK_EQUAL(sbuf->readAt(3.5f), -1000);
+      FractionalCircularShortBuffer::destroy(sbuf);
+      FractionalCircularIntBuffer* ibuf = FractionalCircularIntBuffer::create(8);
+      ibuf->setAll(1000000);
+      CHECK(ibuf->readAt(3.5f) == 1000000);
+      FractionalCircularIntBuffer::destroy(ibuf);
+    }
   }
 };
 

@@ -297,7 +297,7 @@ public:
   void setAll(const T value){
     for(size_t i=0; i<size; ++i){
       data[i] = value;
-      delta[i] = value;
+      delta[i] = 0;
     }
   }
 
