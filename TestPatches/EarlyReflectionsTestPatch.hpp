@@ -20,6 +20,12 @@
  * follows it, and with no fade or before running a change is immediate.
  * Blocked render: the same output to float rounding at every block length,
  * across the line's wrap and through a fade; filtered tables unchanged.
+ * Staged update: a change while running takes 2 x outputs calls (a
+ * scatter()) or outputs calls (the taps alone), the pattern steps during a
+ * fade and the taps after it, then the default's table and fade to the bit
+ * when the default makes the change in the last step's call; a change
+ * during the steps restarts the taps; before running, clear() and turning
+ * it off apply at once.
  */
 class EarlyReflectionsTestPatch : public TestPatch {
 public:
@@ -894,6 +900,261 @@ public:
     EarlyReflections::destroy(fast);
   }
 
+  /** a and b hold the same table, tap for tap, on every output */
+  static bool sameTable(EarlyReflections* a, EarlyReflections* b){
+    for(size_t c = 0; c < a->getOutputs(); ++c){
+      if(a->getTapCount(c) != b->getTapCount(c))
+        return false;
+      for(size_t m = 0; m < a->getTapCount(c); ++m)
+        if(a->getTapOffset(c, m) != b->getTapOffset(c, m) || a->getTapGain(c, m) != b->getTapGain(c, m) ||
+           a->getTapGroup(c, m) != b->getTapGroup(c, m))
+          return false;
+    }
+    return true;
+  }
+
+  /**
+   * One block of noise through a and b; true if their outputs are the same
+   * to the bit. `rng` carries the noise from block to block.
+   */
+  static bool sameBlock(EarlyReflections* a, EarlyReflections* b, RandomSource& rng, size_t len){
+    float x[128], y[4][128];
+    for(size_t i = 0; i < len; ++i)
+      x[i] = rng.nextBipolar();
+    a->process(x, y[0], y[1], len);
+    b->process(x, y[2], y[3], len);
+    return memcmp(y[0], y[2], len * sizeof(float)) == 0 && memcmp(y[1], y[3], len * sizeof(float)) == 0;
+  }
+
+  void testStaged(){
+    TEST("EarlyReflections staged update: off by default, a change before running applies at once");
+    EarlyReflections* plain = EarlyReflections::create(SR, 0.3f, 256, 2);
+    EarlyReflections* staged = EarlyReflections::create(SR, 0.3f, 256, 2);
+    CHECK(!staged->isStagedUpdate());
+    staged->setStagedUpdate(true);
+    CHECK(staged->isStagedUpdate());
+    EarlyReflections* both[] = {plain, staged};
+    for(EarlyReflections* e : both){
+      e->setBlockedRender(true);
+      e->setFadeLength(512);
+      e->scatter(256, 0.25f, EarlyReflections::GATE, 0, 16);
+      e->setSize(0.8f);
+    }
+    CHECK(!staged->isStaging());
+    CHECK(sameTable(plain, staged));
+
+    TEST("EarlyReflections staged update: a scatter() of 256 taps takes six calls, then the same fade");
+    RandomSource rng(3);
+    const size_t len = 128;
+    bool same = true;
+    for(int k = 0; k < 4; ++k)
+      same &= sameBlock(plain, staged, rng, len);
+    // the staged one now, the default five calls later: the fades start together
+    staged->scatter(256, 0.25f, EarlyReflections::REVERSE, 0.5f, 16);
+    int steps = 0;
+    for(int k = 0; k < 5; ++k){
+      CHECK(staged->isStaging());
+      CHECK(!staged->isFading());
+      same &= sameBlock(plain, staged, rng, len);
+      ++steps;
+    }
+    plain->scatter(256, 0.25f, EarlyReflections::REVERSE, 0.5f, 16);
+    CHECK(staged->isStaging());
+    same &= sameBlock(plain, staged, rng, len);
+    ++steps;
+    CHECK(steps == 6);
+    CHECK(!staged->isStaging());
+    CHECK(staged->isFading());
+    for(int k = 0; k < 8; ++k)
+      same &= sameBlock(plain, staged, rng, len);
+    CHECK(!staged->isFading());
+    CHECK(same);
+    CHECK(sameTable(plain, staged));
+
+    TEST("EarlyReflections staged update: a size change takes two calls");
+    staged->setSize(0.6f);
+    same = sameBlock(plain, staged, rng, len);
+    CHECK(staged->isStaging());
+    plain->setSize(0.6f);
+    same &= sameBlock(plain, staged, rng, len);
+    CHECK(!staged->isStaging());
+    CHECK(staged->isFading());
+    for(int k = 0; k < 8; ++k)
+      same &= sameBlock(plain, staged, rng, len);
+    CHECK(same);
+    CHECK(sameTable(plain, staged));
+
+    TEST("EarlyReflections staged update: the pattern during a fade, the taps after it");
+    staged->setSize(0.9f);
+    same = sameBlock(plain, staged, rng, len);
+    plain->setSize(0.9f);
+    same &= sameBlock(plain, staged, rng, len);
+    CHECK(staged->isFading());
+    // the fade: 512 samples, that call and the next three; the patterns,
+    // two calls each, run through its last three and one call past it
+    staged->scatter(200, 0.2f, EarlyReflections::DECAY, 0.3f, 4);
+    same &= sameBlock(plain, staged, rng, len);
+    same &= sameBlock(plain, staged, rng, len);
+    CHECK(staged->getPatternCount(1) != 200);
+    CHECK(staged->isFading());
+    same &= sameBlock(plain, staged, rng, len);
+    CHECK(!staged->isFading());
+    same &= sameBlock(plain, staged, rng, len);
+    CHECK(staged->getPatternCount(1) == 200);
+    CHECK(staged->isStaging());
+    same &= sameBlock(plain, staged, rng, len);
+    CHECK(staged->isStaging());
+    CHECK(staged->isStaging());
+    plain->scatter(200, 0.2f, EarlyReflections::DECAY, 0.3f, 4);
+    same &= sameBlock(plain, staged, rng, len);
+    CHECK(!staged->isStaging());
+    CHECK(staged->isFading());
+    for(int k = 0; k < 8; ++k)
+      same &= sameBlock(plain, staged, rng, len);
+    CHECK(same);
+    CHECK(sameTable(plain, staged));
+
+    TEST("EarlyReflections staged update: a change during the steps starts the taps again");
+    EarlyReflections* ref = EarlyReflections::create(SR, 0.3f, 256, 2);
+    ref->scatter(256, 0.25f, EarlyReflections::GATE, 0, 9);
+    ref->setSize(1.1f);
+    staged->scatter(256, 0.25f, EarlyReflections::GATE, 0, 9);
+    plain->scatter(256, 0.25f, EarlyReflections::GATE, 0, 9);
+    for(int k = 0; k < 5; ++k) // both patterns, output 0's taps
+      sameBlock(plain, staged, rng, len);
+    staged->setSize(1.1f);
+    plain->setSize(1.1f);
+    sameBlock(plain, staged, rng, len);
+    CHECK(staged->isStaging());
+    CHECK(!staged->isFading());
+    sameBlock(plain, staged, rng, len);
+    CHECK(!staged->isStaging());
+    CHECK(staged->isFading());
+    CHECK(staged->getSize() == 1.1f);
+    // the default faded twice, the scatter() then the size; staged, once
+    for(int k = 0; k < 8; ++k)
+      sameBlock(plain, staged, rng, len);
+    CHECK(sameTable(ref, staged));
+    CHECK(sameTable(plain, staged));
+    same = true;
+    for(int k = 0; k < 4; ++k)
+      same &= sameBlock(plain, staged, rng, len);
+    CHECK(same);
+
+    TEST("EarlyReflections staged update: STAGE_TAPS taps a call, the default's patterns to the bit");
+    {
+      const size_t counts[] = {0, 1, 127, 128, 129, 200, 256};
+      for(size_t count : counts){
+        staged->scatter(count, 0.2f, EarlyReflections::REVERSE, 0.3f, 21);
+        plain->scatter(count, 0.2f, EarlyReflections::REVERSE, 0.3f, 21);
+        size_t calls = 0;
+        while(staged->isStaging() && calls < 100){
+          sameBlock(plain, staged, rng, len);
+          ++calls;
+        }
+        const size_t parts = (count + EarlyReflections::STAGE_TAPS - 1) / EarlyReflections::STAGE_TAPS;
+        CHECK(calls == 2 * max(parts, (size_t)1) + 2);
+        bool pattern = true;
+        for(size_t c = 0; c < 2; ++c){
+          pattern &= staged->getPatternCount(c) == plain->getPatternCount(c);
+          for(size_t m = 0; m < plain->getPatternCount(c); ++m)
+            pattern &= staged->getPatternTime(c, m) == plain->getPatternTime(c, m) &&
+              staged->getPatternGain(c, m) == plain->getPatternGain(c, m);
+        }
+        CHECK(pattern);
+        for(int k = 0; k < 12; ++k)
+          sameBlock(plain, staged, rng, len);
+        CHECK(sameTable(plain, staged));
+      }
+    }
+
+    TEST("EarlyReflections staged update: a fade length of 0 applies after the last step");
+    for(EarlyReflections* e : both)
+      e->setFadeLength(0);
+    staged->scatter(128, 0.2f, EarlyReflections::DECAY, 0.4f, 2);
+    for(int k = 0; k < 3; ++k)
+      sameBlock(plain, staged, rng, len);
+    CHECK(staged->isStaging());
+    plain->scatter(128, 0.2f, EarlyReflections::DECAY, 0.4f, 2);
+    same = sameBlock(plain, staged, rng, len);
+    CHECK(!staged->isStaging());
+    CHECK(!staged->isFading());
+    CHECK(sameTable(plain, staged));
+    for(int k = 0; k < 4; ++k)
+      same &= sameBlock(plain, staged, rng, len);
+    CHECK(same);
+
+    TEST("EarlyReflections staged update: setTaps(), setRoom() and filters stage the taps");
+    for(EarlyReflections* e : both)
+      e->setFadeLength(256);
+    staged->scatter(256, 0.25f, EarlyReflections::GATE, 0, 5);
+    sameBlock(plain, staged, rng, len); // output 0's pattern
+    {
+      // one output's taps: the other output's staged pattern is written first
+      const float t[] = {0.001f, 0.01f, 0.02f};
+      const float g[] = {0.5f, -0.25f, 0.125f};
+      staged->setTaps(0, t, g, 3);
+      CHECK(staged->getPatternCount(1) == 256);
+      plain->scatter(256, 0.25f, EarlyReflections::GATE, 0, 5);
+      plain->setTaps(0, t, g, 3);
+      CHECK(plain->isFading());
+    }
+    same = sameBlock(plain, staged, rng, len);
+    CHECK(staged->isStaging());
+    same &= sameBlock(plain, staged, rng, len);
+    CHECK(!staged->isStaging());
+    for(int k = 0; k < 4; ++k)
+      same &= sameBlock(plain, staged, rng, len);
+    CHECK(!same); // the default faded two calls earlier
+    CHECK(sameTable(plain, staged));
+    EarlyReflections::Room room;
+    room.groups = 2;
+    ref->setRoom(room);
+    ref->setGroupFilter(1, 0.7f, 0.2f, 2000);
+    staged->setRoom(room);
+    staged->setGroupFilter(1, 0.7f, 0.2f, 2000);
+    plain->setRoom(room);
+    plain->setGroupFilter(1, 0.7f, 0.2f, 2000);
+    sameBlock(plain, staged, rng, len);
+    CHECK(staged->isStaging());
+    sameBlock(plain, staged, rng, len);
+    CHECK(!staged->isStaging());
+    CHECK(staged->isFading());
+    for(int k = 0; k < 6; ++k)
+      sameBlock(plain, staged, rng, len);
+    CHECK(sameTable(ref, staged));
+    CHECK(sameTable(plain, staged));
+    same = true;
+    for(int k = 0; k < 4; ++k)
+      same &= sameBlock(plain, staged, rng, len);
+    CHECK(same);
+
+    TEST("EarlyReflections staged update: clear() and turning it off complete a staged change");
+    staged->scatter(100, 0.1f, EarlyReflections::REVERSE, 0.2f, 8);
+    CHECK(staged->isStaging());
+    staged->clear();
+    CHECK(!staged->isStaging());
+    plain->clear();
+    plain->scatter(100, 0.1f, EarlyReflections::REVERSE, 0.2f, 8);
+    CHECK(sameTable(plain, staged));
+    // running again: a change stages
+    sameBlock(plain, staged, rng, len);
+    staged->setSize(1.5f);
+    CHECK(staged->isStaging());
+    staged->setStagedUpdate(false);
+    CHECK(!staged->isStaging());
+    CHECK(staged->isFading());
+    plain->setSize(1.5f);
+    same = true;
+    for(int k = 0; k < 4; ++k)
+      same &= sameBlock(plain, staged, rng, len);
+    CHECK(same);
+    CHECK(sameTable(plain, staged));
+    EarlyReflections::destroy(ref);
+    EarlyReflections::destroy(plain);
+    EarlyReflections::destroy(staged);
+  }
+
   EarlyReflectionsTestPatch(){
     testTaps();
     testProcess();
@@ -903,5 +1164,6 @@ public:
     testFade();
     testGroups();
     testBlocked();
+    testStaged();
   }
 };

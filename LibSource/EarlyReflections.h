@@ -81,7 +81,10 @@
  * fade. A setter costs a few operations per tap (setRoom(): per image, with
  * a sqrtf and a powf per distinct coefficient of the walls it hits),
  * plus sorting: not for per-block modulation, but fine
- * for a knob, since the fade hides the jump.
+ * for a knob, since the fade hides the jump. All of that lands in the call
+ * that makes the change; setStagedUpdate() spreads scatter()'s pattern and
+ * the table's derive over the following process() calls instead, at most
+ * STAGE_TAPS taps of a pattern or one output's table per call.
  *
  * Memory: one DelayLine of maxLength * sr + CHUNK + 1 samples rounded up to
  * a power of two (lands in SDRAM past a few hundred ms), 27 bytes per tap
@@ -96,6 +99,8 @@ public:
   static constexpr size_t MAX_OUTPUTS = 2;
   static constexpr size_t DEFAULT_FADE = 1024;
   static constexpr size_t MAX_GROUPS = 4;
+  /** A staged scatter() writes at most this many taps of a pattern per process() call */
+  static constexpr size_t STAGE_TAPS = 128;
 
   enum Shape {
     DECAY,
@@ -166,10 +171,25 @@ private:
   size_t fadeTotal, fadePosition;
   bool fading, pending, running;
   bool blocked = false;
+  // staged changes (setStagedUpdate()): scatter()'s parameters, the next
+  // output to scatter (outputs: none) and where in its pattern, and the
+  // next output to derive
+  bool staged = false;
+  size_t scatterCount = 0;
+  float scatterLength = 0, scatterCell = 0, scatterRate = 0;
+  Shape scatterShape = DECAY;
+  uint32_t scatterSeed = 0;
+  size_t scatterNext;
+  size_t scatterTap = 0;
+  RandomSource scatterRng;
+  float scatterEnergy = 0;
+  bool deriveWanted = false;
+  size_t deriveNext = 0;
 
   EarlyReflections(float sr, float maxLength, size_t maxTaps, size_t outputs)
     : outputs(outputs), capacity(max(maxTaps, (size_t)1)), sr(sr), maxLength(maxLength), size(1),
-      fadeLength(DEFAULT_FADE), fadeTotal(0), fadePosition(0), fading(false), pending(false), running(false) {
+      fadeLength(DEFAULT_FADE), fadeTotal(0), fadePosition(0), fading(false), pending(false), running(false),
+      scatterNext(outputs) {
     maxOffset = (size_t)ceilf(maxLength * sr);
     line = DelayLine<DELAY_INTEGER>::create(maxOffset + CHUNK + 1);
     times = new float[outputs * capacity];
@@ -241,6 +261,12 @@ private:
 
   /** The pattern at the current size, and the group filters, into table t */
   void derive(Table* t){
+    deriveFilters(t);
+    for(size_t c = 0; c < outputs; ++c)
+      deriveOutput(t, c);
+  }
+
+  void deriveFilters(Table* t){
     for(size_t k = 0; k < MAX_GROUPS; ++k){
       const float low = groupLow[k], high = groupHigh[k];
       t->filtered[k] = !(low == 1 && high == 1);
@@ -250,39 +276,41 @@ private:
       t->b1[k] = (low * K - high) * norm;
       t->a1[k] = (K - 1) * norm;
     }
-    for(size_t c = 0; c < outputs; ++c){
-      const float* tc = times + c * capacity;
-      const float* ac = amps + c * capacity;
-      const uint8_t* gc = groupOf + c * capacity;
-      uint32_t* k = t->offsets + c * capacity;
-      float* g = t->gains + c * capacity;
-      uint8_t* q = t->groups + c * capacity;
-      size_t n = 0;
-      uint32_t active = 0;
-      const float scale = size * sr;
-      for(size_t m = 0; m < patternCount[c]; ++m){
-        float pos = tc[m] * scale + 0.5f;
-        if(!(pos < (float)maxOffset + 1.0f))
-          break;
-        uint32_t off = (uint32_t)max(pos, 0.0f);
-        // a tap of the same group on this sample, among those already there
-        size_t j = n;
-        while(j > 0 && k[j - 1] == off && q[j - 1] != gc[m])
-          --j;
-        if(j > 0 && k[j - 1] == off){
-          g[j - 1] += ac[m];
-        }else{
-          k[n] = off;
-          g[n] = ac[m];
-          q[n] = gc[m];
-          if(t->filtered[gc[m]])
-            active |= 1u << gc[m];
-          ++n;
-        }
+  }
+
+  /** Output c's taps of table t, after deriveFilters(t) */
+  void deriveOutput(Table* t, size_t c){
+    const float* tc = times + c * capacity;
+    const float* ac = amps + c * capacity;
+    const uint8_t* gc = groupOf + c * capacity;
+    uint32_t* k = t->offsets + c * capacity;
+    float* g = t->gains + c * capacity;
+    uint8_t* q = t->groups + c * capacity;
+    size_t n = 0;
+    uint32_t active = 0;
+    const float scale = size * sr;
+    for(size_t m = 0; m < patternCount[c]; ++m){
+      float pos = tc[m] * scale + 0.5f;
+      if(!(pos < (float)maxOffset + 1.0f))
+        break;
+      uint32_t off = (uint32_t)max(pos, 0.0f);
+      // a tap of the same group on this sample, among those already there
+      size_t j = n;
+      while(j > 0 && k[j - 1] == off && q[j - 1] != gc[m])
+        --j;
+      if(j > 0 && k[j - 1] == off){
+        g[j - 1] += ac[m];
+      }else{
+        k[n] = off;
+        g[n] = ac[m];
+        q[n] = gc[m];
+        if(t->filtered[gc[m]])
+          active |= 1u << gc[m];
+        ++n;
       }
-      t->count[c] = n;
-      t->active[c] = active;
     }
+    t->count[c] = n;
+    t->active[c] = active;
   }
 
   /**
@@ -295,8 +323,97 @@ private:
         next->state[c][k] = (next->active[c] & (1u << k)) ? current->state[c][k] : 0.0f;
   }
 
+  /**
+   * Up to `limit` more taps of output scatterNext's scatter() pattern, from
+   * the stored parameters, then its unit-energy scale once all are there.
+   * The default path calls it with no limit for every output in turn, so it
+   * is the same arithmetic staged or not.
+   */
+  void scatterPart(size_t limit){
+    const size_t c = scatterNext;
+    const size_t count = scatterCount;
+    const float length = scatterLength;
+    const float cell = scatterCell;
+    const float rate = scatterRate;
+    const Shape shape = scatterShape;
+    float* tc = times + c * capacity;
+    float* ac = amps + c * capacity;
+    if(scatterTap == 0){
+      scatterRng.setSeed(scatterSeed + (uint32_t)c * 0x9e3779b9u);
+      scatterEnergy = 0;
+      memset(groupOf + c * capacity, 0, count);
+    }
+    const size_t end = count - scatterTap > limit ? scatterTap + limit : count;
+    RandomSource rng = scatterRng;
+    float energy = scatterEnergy;
+    for(size_t m = scatterTap; m < end; ++m){
+      float t = ((float)m + rng.nextFloat()) * cell;
+      uint32_t bits = rng.next();
+      float v = expf(rate * (shape == REVERSE ? length - t : t));
+      tc[m] = t;
+      ac[m] = (bits & 0x80000000u) ? v : -v;
+      energy += v * v;
+    }
+    scatterRng = rng;
+    scatterEnergy = energy;
+    scatterTap = end;
+    if(end < count)
+      return;
+    if(energy > 0){
+      float scale = 1.0f / sqrtf(energy);
+      for(size_t m = 0; m < count; ++m)
+        ac[m] *= scale;
+    }
+    patternCount[c] = count;
+    scatterTap = 0;
+    ++scatterNext;
+  }
+
+  /** The staged scatter() taps not yet written, at once */
+  void finishScatter(){
+    while(scatterNext < outputs)
+      scatterPart(capacity);
+  }
+
+  /**
+   * One step of a staged change, at the start of process(): the next
+   * STAGE_TAPS taps of a scatter() pattern; else, once no fade runs (the
+   * fade renders the next table), the next output's taps of the next table. After the
+   * last output's taps the new table starts its fade, or applies with a
+   * fade length of 0. A change during the steps starts the taps again from
+   * output 0, so the table always comes from one pattern and size.
+   */
+  void step(){
+    if(scatterNext < outputs){
+      scatterPart(STAGE_TAPS);
+      return;
+    }
+    if(!deriveWanted || fading)
+      return;
+    if(deriveNext == 0)
+      deriveFilters(next);
+    deriveOutput(next, deriveNext++);
+    if(deriveNext < outputs)
+      return;
+    deriveWanted = false;
+    carryState();
+    if(fadeLength == 0){
+      swapTables();
+    }else{
+      fading = true;
+      fadeTotal = fadeLength;
+      fadePosition = 0;
+    }
+  }
+
   /** Apply the pattern: at once, or by a fade, or after the fade running */
   void update(){
+    if(staged && running){
+      // step() derives the table over the next process() calls
+      deriveWanted = true;
+      deriveNext = 0;
+      return;
+    }
     if(fading){
       pending = true;
       return;
@@ -484,6 +601,7 @@ public:
   void setTaps(size_t c, const float* t, const float* g, size_t n, const uint8_t* groups = NULL){
     if(c >= outputs)
       return;
+    finishScatter();
     patternCount[c] = 0;
     for(size_t m = 0; m < n; ++m)
       insert(c, max(t[m], 0.0f), g[m], groups ? groups[m] : 0);
@@ -491,6 +609,8 @@ public:
   }
   /** The same taps on every output */
   void setTaps(const float* t, const float* g, size_t n, const uint8_t* groups = NULL){
+    scatterNext = outputs;
+    scatterTap = 0;
     for(size_t c = 0; c < outputs; ++c){
       patternCount[c] = 0;
       for(size_t m = 0; m < n; ++m)
@@ -541,29 +661,16 @@ public:
   void scatter(size_t count, float length, Shape shape, float t60, uint32_t seed){
     count = min(count, capacity);
     length = max(length, 0.0f);
-    const float cell = count ? length / count : 0;
-    const float rate = shape != GATE && t60 > 0 && isfinite(t60) ? -6.907755279f / t60 : 0.0f; // ln(10^-3)
-    for(size_t c = 0; c < outputs; ++c){
-      RandomSource rng(seed + (uint32_t)c * 0x9e3779b9u);
-      float* tc = times + c * capacity;
-      float* ac = amps + c * capacity;
-      memset(groupOf + c * capacity, 0, count);
-      float energy = 0;
-      for(size_t m = 0; m < count; ++m){
-        float t = ((float)m + rng.nextFloat()) * cell;
-        uint32_t bits = rng.next();
-        float v = expf(rate * (shape == REVERSE ? length - t : t));
-        tc[m] = t;
-        ac[m] = (bits & 0x80000000u) ? v : -v;
-        energy += v * v;
-      }
-      if(energy > 0){
-        float scale = 1.0f / sqrtf(energy);
-        for(size_t m = 0; m < count; ++m)
-          ac[m] *= scale;
-      }
-      patternCount[c] = count;
-    }
+    scatterCount = count;
+    scatterLength = length;
+    scatterCell = count ? length / count : 0;
+    scatterRate = shape != GATE && t60 > 0 && isfinite(t60) ? -6.907755279f / t60 : 0.0f; // ln(10^-3)
+    scatterShape = shape;
+    scatterSeed = seed;
+    scatterNext = 0;
+    scatterTap = 0;
+    if(!(staged && running))
+      finishScatter();
     update();
   }
 
@@ -589,6 +696,8 @@ public:
     const float reach = maxLength * c0;
     const int order = max(room.order, 0);
     const int groups = clamp(room.groups, 1, (int)MAX_GROUPS);
+    scatterNext = outputs;
+    scatterTap = 0;
     for(size_t c = 0; c < outputs; ++c){
       patternCount[c] = 0;
       float rx = outputs > 1 ? r[0] + ((float)c - 0.5f * (outputs - 1)) * room.spacing : r[0];
@@ -645,6 +754,38 @@ public:
   }
   bool isBlockedRender() const {
     return blocked;
+  }
+  /**
+   * Spread a change made while running over the process() calls that
+   * follow, so no call carries all of it: a scatter() of n taps takes
+   * ceil(n / STAGE_TAPS) calls per output for the patterns, then one per
+   * output for the taps (six for 256 taps on 2 outputs); a size,
+   * setTaps(), setRoom() or filter change, the taps' calls alone. The pattern steps
+   * may run during a fade; the taps wait for its end, as a change during a
+   * fade does. The new table then fades in (or applies, with a fade length
+   * of 0) in the call of the last step: the same table and fade as by
+   * default, that many calls later. Before
+   * the first process(), a change still applies at once. Off by default;
+   * turning it off completes a staged change at once.
+   */
+  void setStagedUpdate(bool on){
+    if(on == staged)
+      return;
+    staged = on;
+    if(!on){
+      finishScatter();
+      if(deriveWanted){
+        deriveWanted = false;
+        update();
+      }
+    }
+  }
+  bool isStagedUpdate() const {
+    return staged;
+  }
+  /** A staged change is still being worked through */
+  bool isStaging() const {
+    return scatterNext < outputs || deriveWanted;
   }
   /** Crossfade length for table changes, in samples; 0 changes at once */
   void setFadeLength(size_t samples){
@@ -714,6 +855,12 @@ public:
         swapTables();
       }
     }
+    finishScatter();
+    if(deriveWanted){
+      deriveWanted = false;
+      derive(next);
+      swapTables();
+    }
     running = false;
   }
 
@@ -734,6 +881,8 @@ public:
   void process(const float* in, float* const* outs, size_t len, size_t n){
     n = min(n, outputs);
     running = true;
+    if(staged)
+      step();
     float buf[MAX_OUTPUTS][CHUNK];
     float other[CHUNK];
     float fade[CHUNK];
