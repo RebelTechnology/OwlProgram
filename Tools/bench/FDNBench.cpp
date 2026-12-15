@@ -7,8 +7,10 @@
  * the filter redesigns are in it) and fading with the design kept
  * (setDelays(d, false)); ModulatedFDN's reads (0.3 ms at 2.5 Hz, Hermite
  * and Lagrange-3, lossless, and the shelf), and at depth 0; held through
- * processHeld() (hold gains mid-fade, and the shelf) and at a decay scale
- * of 0.7 (setDecayScale). Prints ns and timestamp counter cycles
+ * processHeld() (hold gains mid-fade, and the shelf), at a decay scale
+ * of 0.7 (setDecayScale), and with velvet feedback matrix stages
+ * (setVelvetMatrix; K = 1 and 2 at the default density, and lossless at
+ * K = 2). Prints ns and timestamp counter cycles
  * (x86 only; the TSC runs at the nominal clock, not the boosted one) per
  * output sample, the cost of one setT60(), of one setDecayScale(), of a ModulatedFDN's depth move
  * (with and without the redesign for the interpolation loss), and of picking the default
@@ -79,7 +81,8 @@ static void print(const char* name, int n, Cost c){
 // 6 lossless dense, 7 circulant (static Mixer), 11 fading, the design
 // kept; with MOD, a ModulatedFDN: 8 modulated (Hermite), 9 modulated
 // (Lagrange-3), 10 lossless modulated, 12 depth 0; 13 held (processHeld,
-// hold gains 0.5), 14 decay scale 0.7; grouped (G > 1)
+// hold gains 0.5), 14 decay scale 0.7, 15 velvet K = 1, 16 velvet K = 2,
+// 17 lossless velvet K = 2; grouped (G > 1)
 // FDNs have their groups coupled, at T60 and T60B
 template<size_t N, class A, size_t G = 1, bool MOD = false>
 static Cost run(int mode){
@@ -124,6 +127,12 @@ static Cost run(int mode){
   }
   if(mode == 14)
     f->setDecayScale(0.7f);
+  if(mode == 15)
+    f->setVelvetMatrix(1);
+  if(mode == 16 || mode == 17)
+    f->setVelvetMatrix(2);
+  if(mode == 17)
+    f->setLossless(true);
   static float in[BLOCK], left[BLOCK], right[BLOCK], hold[BLOCK];
   for(size_t i = 0; i < BLOCK; ++i){
     in[i] = (float)((i * 7919) % 113) / 113.0f - 0.5f;
@@ -215,6 +224,9 @@ static void rows(){
   print("lossless modulated", N, run<N, TwoStageT60Filter, 1, true>(10));
   print("two-stage, held", N, run<N, TwoStageT60Filter>(13));
   print("two-stage, decay scale", N, run<N, TwoStageT60Filter>(14));
+  print("two-stage, velvet K 1", N, run<N, TwoStageT60Filter>(15));
+  print("two-stage, velvet K 2", N, run<N, TwoStageT60Filter>(16));
+  print("lossless velvet K 2", N, run<N, TwoStageT60Filter>(17));
   print("shelf, mono", N, run<N, ShelfT60Filter>(0));
   print("shelf, modulated", N, run<N, ShelfT60Filter, 1, true>(8));
   print("shelf, held", N, run<N, ShelfT60Filter>(13));

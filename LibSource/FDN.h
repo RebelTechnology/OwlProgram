@@ -9,6 +9,7 @@
 #include "T60Filter.h"
 #include "TimeChange.h"
 #include "RandomLFO.h"
+#include "VelvetMatrix.h"
 
 // Code that FDN types share, out of line so that one copy serves them all
 // (OWL2's PATCHRAM holds several), and not cloned per call site either:
@@ -509,6 +510,24 @@ private:
  * none of it, neither code nor state: OWL2's PATCHRAM fits several FDN
  * types, and every one would grow by about 1.4 kB.
  *
+ * Velvet feedback matrix (setVelvetMatrix(K, density); off by default;
+ * Schlecht & Habets 2020): K VelvetMatrix stages of short delays and
+ * Hadamards after each group's matrix make the feedback matrix a
+ * paraunitary FIR matrix, so lossless mode stays lossless (the energy held
+ * in the stage delays too) and each pass turns an echo into a velvet burst
+ * of GROUP_SIZE^K pulses over the stages' spread, where the scalar matrix
+ * gives one. The line filters and the corrector are designed for each
+ * line's delay plus the stages' mean delay (a lumped design). In blk_fdn's
+ * hall rows the mixing time (NED 0.9) falls from 514 to 160 ms at N = 4
+ * and from 256 to 41 ms at N = 8 (K = 2, density 1/8), and from 66 to 28
+ * ms at N = 16 (K = 1, 1/30), the worst band's T60 error staying under
+ * 5.5%; K = 2 at N = 16 spreads an echo over more than a line's length,
+ * and the lumped design's T60 error grows to 7-40%. It costs per line and
+ * sample, per stage, a write and a read of the stage delay and the
+ * Hadamard's log2 GROUP_SIZE adds and a multiply; with it off, a test per
+ * group and chunk, and an FDN that never calls setVelvetMatrix() links
+ * none of the stages' processing (only their clear and free).
+ *
  * Processing runs in chunks of at most CHUNK samples and no longer than the
  * shortest delay (old or new while fading), so a delay of one sample works
  * (at one sample per chunk). Nothing is allocated outside create().
@@ -541,7 +560,10 @@ private:
  * and the scratch (N + 1) * CHUNK floats; the object holds GROUP_SIZE^2
  * floats for a dense matrix (1 kB at N = 16) and, in a ModulatedFDN, a
  * RandomLFO and three floats per line and BANDS floats of loss (under 1 kB
- * at N = 16). At rates
+ * at N = 16); velvet stages, the next power of two above each stage delay
+ * plus CHUNK floats per line and stage (K = 2 at 1/8: 3 kB at N = 4, 14 kB
+ * at N = 8; K = 1 at 1/30, N = 16: 23 kB), taken
+ * by setVelvetMatrix(). At rates
  * other than 48 kHz, create() also takes, and frees, 2 * DEPENDENCY_ORDER times the longest
  * delay in bytes to pick the delays. create() allocates the FDN object
  * (matrix, gains) first, then the filters and scratch, then the lines, so
@@ -649,6 +671,24 @@ private:
 
   FDNModulation<N, Modulated> mod;
 
+  /** Each group's velvet stages after its matrix, or NULL (the default: none) */
+  VelvetMatrix<GROUP_SIZE>* velvet[G] = {};
+  /**
+   * How they run: set with them, so that an FDN that never takes them links
+   * none of their code
+   */
+  void (*runVelvet)(VelvetMatrix<GROUP_SIZE>*, float* const*, size_t) = NULL;
+
+  static void velvetProcess(VelvetMatrix<GROUP_SIZE>* v, float* const* x, size_t len){
+    v->process(x, len);
+  }
+
+  /** Line i's loop delay for the design: its delay set, plus the velvet stages' mean */
+  float loopDelay(size_t i) const {
+    const VelvetMatrix<GROUP_SIZE>* v = velvet[i / GROUP_SIZE];
+    return v ? (float)target[i] + v->getMeanDelay() : (float)target[i];
+  }
+
   /** Whether the lines are read through the modulated reads: never in FDN */
   bool modulating() const {
     if constexpr(Modulated)
@@ -691,7 +731,7 @@ private:
     for(size_t i = 0; i < N; ++i){
       const float t60 = t60s[i / GROUP_SIZE][k];
       const float t = t60 > MIN_T60 ? min(t60, CORRECTOR_MAX_T60) : MIN_T60;
-      float g2 = exp10f(T60Filter::gainDb(t, (float)target[i], sr) / 10.0f);
+      float g2 = exp10f(T60Filter::gainDb(t, loopDelay(i), sr) / 10.0f);
       e += g2 / max(1.0f - g2, 1e-9f);
     }
     return e;
@@ -724,7 +764,7 @@ private:
   const float* lineT60s(size_t i, float* c) const {
     const float* t = t60s[i / GROUP_SIZE];
     if constexpr(Modulated){
-      const float delay = (float)target[i];
+      const float delay = loopDelay(i);
       for(size_t k = 0; k < BANDS; ++k){
         if(mod.loss[k] == 0){
           c[k] = t[k];
@@ -748,7 +788,7 @@ private:
       return;
     for(size_t i = 0; i < N; ++i){
       // an infinite T60 is 0 dB per pass: no extra loss
-      const float db = T60Filter::gainDb(t60s[i / GROUP_SIZE][REFERENCE_BAND], (float)target[i], sr);
+      const float db = T60Filter::gainDb(t60s[i / GROUP_SIZE][REFERENCE_BAND], loopDelay(i), sr);
       decayTarget[i] = decayScale == 1 ? 1.0f : exp10f(db * (1.0f / decayScale - 1) * 0.05f);
     }
     if(snap || ramp == 0){
@@ -797,7 +837,7 @@ private:
   void redesign(bool snap){
     for(size_t i = 0; i < N; ++i){
       float c[BANDS];
-      design(filters[i], lineT60s(i, c), (float)target[i]);
+      design(filters[i], lineT60s(i, c), loopDelay(i));
     }
     updateDecay(snap);
     float t[BANDS];
@@ -1027,6 +1067,8 @@ private:
         tv[g].process(group, group, len);
       else
         mixer.process(group, group, len);
+      if(velvet[g])
+        runVelvet(velvet[g], group, len);
     }
     if constexpr(G > 1)
       if(coupled)
@@ -1336,6 +1378,31 @@ public:
     return tv[group];
   }
 
+  /**
+   * Velvet feedback matrix stages (VelvetMatrix) after every group's matrix:
+   * K stages of density pulses per sample, group g's drawn from seed + g;
+   * K = 0 removes them (the default). The line filters and the corrector
+   * are redesigned for the loops lengthened by the stages' mean delay (the
+   * filters ramp as for setT60(); the make-up and decay gains, whose loop
+   * changes at once, do not). Allocates (and frees) the
+   * stage delays: at setup, not on the audio thread; the stages start
+   * silent.
+   */
+  void setVelvetMatrix(size_t stages, float density = VelvetMatrix<GROUP_SIZE>::DEFAULT_DENSITY,
+                       uint32_t seed = 0){
+    for(size_t g = 0; g < G; ++g){
+      if(velvet[g])
+        VelvetMatrix<GROUP_SIZE>::destroy(velvet[g]);
+      velvet[g] = stages ? VelvetMatrix<GROUP_SIZE>::create(stages, density, seed + (uint32_t)g) : NULL;
+    }
+    runVelvet = stages ? velvetProcess : NULL;
+    redesign(true);
+  }
+  /** Group group's velvet stages (the whole matrix's at G = 1), or NULL */
+  VelvetMatrix<GROUP_SIZE>* getVelvetMatrix(size_t group = 0){
+    return velvet[group];
+  }
+
   /** Bypass the attenuation filters and the tone corrector */
   void setLossless(bool value){
     lossless = value;
@@ -1521,8 +1588,11 @@ public:
     }
     corrector[0]->reset();
     corrector[1]->reset();
-    for(size_t g = 0; g < G; ++g)
+    for(size_t g = 0; g < G; ++g){
       tv[g].reset();
+      if(velvet[g])
+        velvet[g]->clear();
+    }
     updateDecay(true);
   }
 
@@ -1589,6 +1659,9 @@ public:
     }
     Attenuation::destroy(obj->corrector[0]);
     Attenuation::destroy(obj->corrector[1]);
+    for(size_t g = 0; g < G; ++g)
+      if(obj->velvet[g])
+        VelvetMatrix<GROUP_SIZE>::destroy(obj->velvet[g]);
     delete[] obj->scratch;
     delete obj;
   }
