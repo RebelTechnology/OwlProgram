@@ -542,9 +542,12 @@ private:
 
   DarkVelvet(float sr, float maxLength, float maxDensity, size_t outputs)
     : VelvetNoise(sr, maxLength, maxDensity, outputs), filters(4), bright(12000), dark(1000), spread(0.5f),
-      fadeBus(new float[MAX_FILTERS][CHUNK]) {
+      fadeBus(NULL) {
     design();
     clearFilters();
+    // after design(): with -Os -ffast-math, how this constructor inlines
+    // decides whether design()'s powf is folded at compile time (an ulp)
+    fadeBus = new float[MAX_FILTERS][CHUNK];
   }
   ~DarkVelvet(){
     delete[] fadeBus;
