@@ -6,9 +6,10 @@
 #include "basicmaths.h"
 
 /**
- * Type of the delta table of a FractionalCircularBuffer<T>: integer deltas are
- * twice as wide as the samples, since the difference of two samples spans
- * twice the sample range
+ * Type of the delta table of a FractionalCircularBuffer<T>: the difference of
+ * two samples spans twice the sample range, so int16_t deltas are int32_t.
+ * int32_t deltas are float: reads interpolate in float anyway, and a 64-bit
+ * delta would need a library call per sample to convert on a Cortex-M
  */
 template<typename T>
 struct FractionalCircularBufferDelta {
@@ -20,13 +21,13 @@ struct FractionalCircularBufferDelta<int16_t> {
 };
 template<>
 struct FractionalCircularBufferDelta<int32_t> {
-  typedef int64_t type;
+  typedef float type;
 };
 
 /**
  * Circular buffer that keeps a delta table of differences for faster fractional delay lines.
  * Note that this class requires twice as much buffer space as CircularBuffer,
- * and three times as much for integer types.
+ * and three times as much for int16_t.
  */
 template<typename T = float>
 class FractionalCircularBuffer {
@@ -294,7 +295,7 @@ public:
   void setAll(const T value){
     for(size_t i=0; i<size; ++i){
       data[i] = value;
-      delta[i] = value;
+      delta[i] = 0;
     }
   }
 

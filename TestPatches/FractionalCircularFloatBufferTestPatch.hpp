@@ -265,8 +265,8 @@ public:
       CHECK_CLOSE((float)buffer->readAt(0.25f), -1073741824.0f, 256);
       CHECK_CLOSE((float)buffer->readAt(0.75f), 1073741824.0f, 256);
       CHECK_CLOSE((float)buffer->readAt(1.5f), 0.0f, 256);
-      CHECK_EQUAL(buffer->readAt(0), INT32_MIN);
-      CHECK_EQUAL(buffer->readAt(1), INT32_MAX); // saturates, rather than casting 2^31
+      CHECK(buffer->readAt(0) == INT32_MIN);
+      CHECK(buffer->readAt(1) == INT32_MAX); // saturates, rather than casting 2^31
       FractionalCircularIntBuffer::destroy(buffer);
     }
     {
@@ -281,6 +281,13 @@ public:
       for(size_t i=1; i<8; ++i)
 	CHECK_EQUAL(output[i], input[i] - 1); // input[i] - 0.75
       FractionalCircularIntBuffer::destroy(buffer);
+    }
+    {
+      TEST("setAll leaves no deltas");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(8);
+      buffer->setAll(0.5f);
+      CHECK_CLOSE(buffer->readAt(2.5f), 0.5f, 1e-6);
+      FractionalCircularFloatBuffer::destroy(buffer);
     }
   }
 };
