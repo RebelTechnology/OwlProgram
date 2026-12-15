@@ -65,5 +65,27 @@ public:
       vco.setMidiNote(81); // A5 -> one octave up
       CHECK_CLOSE(vco.getFrequency(0.0f), 880.0f, 0.2);
     }
+    {
+      TEST("getSample inverts getFrequency with tune");
+      VoltsPerOctave vco(0.1f, 2.0f);
+      const float tunes[] = {-1.5f, -0.25f, 0.0f, 1.0f, 2.0f};
+      for(float t : tunes){
+	vco.setTune(t);
+	for(float s=-0.5f; s<=0.5f; s+=0.125f)
+	  CHECK_CLOSE(vco.getSample(vco.getFrequency(s)), s, 0.0001);
+      }
+      vco.setTune(1);
+      CHECK_CLOSE(vco.getSample(880.0f), 0.1f, 0.0001); // tune +1 octave: 880Hz is 0V
+      FloatArray samples = FloatArray::create(9);
+      FloatArray freqs = FloatArray::create(9);
+      for(size_t i=0; i<samples.getSize(); ++i)
+	samples[i] = -0.4f + 0.1f*i;
+      vco.getFrequency(samples, freqs);
+      vco.getSample(freqs);
+      for(size_t i=0; i<samples.getSize(); ++i)
+	CHECK_CLOSE(freqs[i], samples[i], 0.0001);
+      FloatArray::destroy(samples);
+      FloatArray::destroy(freqs);
+    }
   }
 };
