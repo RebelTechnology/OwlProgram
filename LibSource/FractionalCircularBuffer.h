@@ -161,12 +161,17 @@ public:
 
   /**
    * Read at @param index, interpolating towards the next sample; exact at whole
-   * indices even when the next sample is not written yet
+   * indices even when the next sample is not written yet.
+   * @param index is wrapped once, so it may lie anywhere in [-size, 2*size):
+   * a ramped delay that changes by more than a block per block reads before 0
+   * or past the end
    */
   T readAt(float index){
+    if(index < 0)
+      index += size;
     size_t idx = (size_t)index;
     float fraction = index-idx;
-    if(idx >= size) // a ramped delay reads up to a block past the end
+    if(idx >= size)
       idx -= size;
     size_t next = idx+1;
     if(next == size)
@@ -292,7 +297,7 @@ public:
   void setAll(const T value){
     for(size_t i=0; i<size; ++i){
       data[i] = value;
-      delta[i] = value;
+      delta[i] = 0;
     }
   }
 

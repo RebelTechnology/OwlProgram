@@ -127,6 +127,34 @@ public:
       FloatArray::destroy(output);
     }
     {
+      TEST("ramped delay changing by more than a block");
+      // the read position runs back past index 0, then forward past the end
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(64);
+      float input[8], output[8];
+      float v = 0;
+      for(int k=0; k<8; ++k){
+	for(size_t i=0; i<8; ++i)
+	  input[i] = ++v;
+	buffer->delay(input, output, 8, 2, 2);
+      }
+      for(size_t i=0; i<4; ++i)
+	input[i] = ++v;
+      buffer->write(input, 4);
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 2, 26); // read position from 2 down to -12
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (2 + 3*i));
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 26, 2); // from 50 up to 70
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (26 - 3*i));
+      CHECK_EQUAL(buffer->readAt(-0.5f), buffer->readAt(63.5f));
+      CHECK_EQUAL(buffer->readAt(-64.0f), buffer->readAt(0.0f));
+      FractionalCircularFloatBuffer::destroy(buffer);
+    }
+    {
       TEST("zero delay returns the input");
       FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(16);
       FloatArray input = FloatArray::create(8);
@@ -281,6 +309,33 @@ public:
       for(size_t i=1; i<8; ++i)
 	CHECK_EQUAL(output[i], input[i] - 1); // input[i] - 0.75
       FractionalCircularIntBuffer::destroy(buffer);
+    }
+    {
+      TEST("setAll(nonzero) then fractional reads return the value");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(8);
+      buffer->setAll(0.5f);
+      for(float pos : {0.25f, 2.5f, 7.75f})
+	CHECK_EQUAL(buffer->readAt(pos), 0.5f);
+      float output[8];
+      buffer->setReadIndex(3.5f);
+      CHECK_EQUAL(buffer->read(), 0.5f);
+      buffer->read(output, 8);
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], 0.5f);
+      buffer->setAll(0.25f);
+      float input[4] = {0.25f, 0.25f, 0.25f, 0.25f};
+      buffer->delay(input, output, 4, 2.5f);
+      for(size_t i=0; i<4; ++i)
+	CHECK_EQUAL(output[i], 0.25f);
+      FractionalCircularFloatBuffer::destroy(buffer);
+      FractionalCircularShortBuffer* sbuf = FractionalCircularShortBuffer::create(8);
+      sbuf->setAll(-1000);
+      CHECK_EQUAL(sbuf->readAt(3.5f), -1000);
+      FractionalCircularShortBuffer::destroy(sbuf);
+      FractionalCircularIntBuffer* ibuf = FractionalCircularIntBuffer::create(8);
+      ibuf->setAll(1000000);
+      CHECK(ibuf->readAt(3.5f) == 1000000);
+      FractionalCircularIntBuffer::destroy(ibuf);
     }
   }
 };
