@@ -47,6 +47,14 @@
  *   decay        a 1 and a 4 kHz burst decay at the unmodulated T60
  *                within 2% (Hermite and Lagrange-3); crossfaded moves of
  *                that size cost RandomHall480 22% of its 1 kHz T60
+ *   made up      the loss the line filters make up is the measured reads'
+ *                mean (Hermite and Lagrange-3; less for a read shallower
+ *                than a sample), and each filter gives its band's T60 within
+ *                0.3% once it is taken off; a frozen band keeps 0 dB; a
+ *                deeper read keeps the design; a 7.2 kHz burst gets back
+ *                over half the T60 the loss took (within 2.5% of the FDN's);
+ *                compensation off, or depth 0 once the offsets are back,
+ *                gives the FDN's design and, from a reset, its render
  *   lossless     a 1 kHz burst's stored energy rises by at most 0.05 dB
  *                (0.2 dB at 1 ms and 8 Hz) and falls by at most 0.5 dB over
  *                2 s; 5-35 sample lines stay within 1 dB above; 40 fades
@@ -1084,6 +1092,134 @@ public:
     delete[] b;
   }
 
+  // |H| of a read at fraction f, measured: a complex sine at hz through fdnFractionalRead
+  static double readMagnitude(float hz, float f, bool lagrange){
+    const size_t size = 4096, w = 2048;
+    static float c[size], s[size];
+    for(size_t t = 0; t < size; ++t){
+      const double ph = 2 * M_PI * hz * (double)t / SR;
+      c[t] = (float)cos(ph);
+      s[t] = (float)sin(ph);
+    }
+    float rc, rs;
+    fdnFractionalRead(c, size - 1, w, &rc, 100, &f, 1, lagrange);
+    fdnFractionalRead(s, size - 1, w, &rs, 100, &f, 1, lagrange);
+    return sqrt((double)rc * rc + (double)rs * rs);
+  }
+
+  // line i's filter gain at band k, as the T60 it gives with the loss l taken off
+  template<size_t N>
+  static float lineT60(ModulatedFDN<N>* f, size_t i, size_t k, float l){
+    const float db = 20 * log10f(f->getFilter(i)->getMagnitude(T60Filter::getBandFrequency(k))) - l;
+    return T60Filter::t60(db, (float)f->getDelay(i), SR);
+  }
+
+  // the line filters make up the interpolation's mean loss while modulating,
+  // and only then: the loss is the measured reads' mean; each filter gives
+  // its band's T60 once the loss is taken off; a 7.2 kHz decay keeps over
+  // half the T60 the loss took; off, at depth 0, or compensation off, the
+  // FDN's design
+  template<size_t N>
+  void testModulationCompensation(){
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    for(int im = 0; im < 2; ++im){
+      ModulatedFDN<N>* f = ModulatedFDN<N>::create(SR, t60);
+      FDN<N>* p = FDN<N>::create(SR, t60);
+      f->setRampLength(0);
+      p->setRampLength(0);
+      f->setModulationInterpolation(im ? DELAY_LAGRANGE3 : DELAY_HERMITE);
+      for(size_t k = 0; k < BANDS; ++k)
+        CHECK(f->getModulationLoss(k) == 0);
+      f->setModulation(14.4f, 2.5f);
+      CHECK(f->isModulationCompensation());
+      for(size_t k = 0; k < BANDS; ++k){
+        const float hz = T60Filter::getBandFrequency(k) * FDN_LOSS_FREQUENCY;
+        double mean = 0;
+        const int K = 256;
+        for(int j = 0; j < K; ++j)
+          mean -= 20 * log10(readMagnitude(hz, (j + 0.5f) / K, im)) / K;
+        if(k >= 8)
+          debugMessage("compensated loss N, band, dB", (float)N, (float)k, f->getModulationLoss(k));
+        CHECK_CLOSE(f->getModulationLoss(k), (float)mean, 0.003f + 0.01f * (float)mean);
+        for(size_t i = 0; i < N; ++i)
+          CHECK_CLOSE(lineT60(f, i, k, f->getModulationLoss(k)) / t60[k], 1.0f, 0.003f);
+      }
+      // Hermite: 0.08 and 1.05 dB per pass at 7.2 and 14.4 kHz
+      if(!im){
+        CHECK_CLOSE(f->getModulationLoss(8), 0.079f, 0.002f);
+        CHECK_CLOSE(f->getModulationLoss(9), 1.05f, 0.01f);
+      }
+      // a deeper read keeps the design; a shallow one, near the samples, loses less
+      const float before = f->getFilter(0)->getMagnitude(16000);
+      const float deep = f->getModulationLoss(9);
+      f->setModulationDepth(20.3f);
+      CHECK(f->getFilter(0)->getMagnitude(16000) == before);
+      CHECK(f->getModulationLoss(9) == deep);
+      f->setModulationDepth(0.25f);
+      CHECK(f->getModulationLoss(9) < 0.7f * deep);
+      CHECK(f->getFilter(0)->getMagnitude(16000) < before);
+      // compensation off, then on again
+      f->setModulationCompensation(false);
+      for(size_t k = 0; k < BANDS; ++k){
+        CHECK(f->getModulationLoss(k) == 0);
+        CHECK(f->getFilter(N - 1)->getMagnitude(T60Filter::getBandFrequency(k)) ==
+              p->getFilter(N - 1)->getMagnitude(T60Filter::getBandFrequency(k)));
+      }
+      f->setModulationCompensation(true);
+      f->setModulationDepth(14.4f);
+      CHECK(f->getModulationLoss(9) == deep);
+      // depth 0: the loss stays made up while the offsets glide back, then the FDN's design
+      f->setModulationDepth(0);
+      CHECK(f->getModulationLoss(9) == deep);
+      impulse(f, 960);
+      CHECK(!f->isModulated());
+      for(size_t k = 0; k < BANDS; ++k)
+        CHECK(f->getModulationLoss(k) == 0);
+      // and so, from a reset, the FDN's render (once create()'s corrector ramp is over)
+      impulse(p, 1024);
+      p->reset();
+      f->reset();
+      const size_t n = 4800;
+      float* a = new float[n];
+      float* b = new float[n];
+      impulse(f, n, a);
+      impulse(p, n, b);
+      CHECK(memcmp(a, b, n * sizeof(float)) == 0);
+      delete[] a;
+      delete[] b;
+      ModulatedFDN<N>::destroy(f);
+      FDN<N>::destroy(p);
+    }
+    // a frozen band keeps 0 dB: nothing to make up with
+    ModulatedFDN<N>* z = ModulatedFDN<N>::create(SR);
+    z->setT60(INFINITY);
+    z->setModulation(14.4f, 2.5f);
+    for(size_t k = 0; k < BANDS; ++k)
+      CHECK(z->getFilter(0)->getMagnitude(T60Filter::getBandFrequency(k)) <= 1.0001f);
+    ModulatedFDN<N>::destroy(z);
+    // 7.2 kHz decays at the FDN's T60, made up; short by the loss, not
+    const float hz = 7200;
+    double t[3];
+    for(int c = 0; c < 3; ++c){
+      FDN<N>* f = FDN<N>::create(SR);
+      ModulatedFDN<N>* g = ModulatedFDN<N>::create(SR);
+      f->setRampLength(0);
+      g->setRampLength(0);
+      f->setT60(1.0f);
+      g->setT60(1.0f);
+      g->setModulationCompensation(c == 1);
+      g->setModulation(14.4f, 2.5f);
+      t[c] = c ? burstT60(g, hz) : burstT60(f, hz);
+      FDN<N>::destroy(f);
+      ModulatedFDN<N>::destroy(g);
+    }
+    debugMessage("7.2 kHz T60 ratio N, made up, not", (float)N, (float)(t[1] / t[0]), (float)(t[2] / t[0]));
+    // the filters make up the loss at the band centre (from 0.9 times it), less between
+    CHECK(t[2] / t[0] < 0.98);
+    CHECK(1 - t[1] / t[0] < 0.5 * (1 - t[2] / t[0]));
+    CHECK(fabs(t[1] / t[0] - 1) < 0.025);
+  }
+
   // setDelays(d, false) fades without a redesign; setDelays(d) redesigns
   void testKeepDesign(){
     const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
@@ -1132,6 +1268,12 @@ public:
       testModulationDecay<4>();
       testModulationDecay<8>();
       testModulationDecay<16>();
+    }
+    {
+      TEST("modulated reads: interpolation loss made up");
+      testModulationCompensation<4>();
+      testModulationCompensation<8>();
+      testModulationCompensation<16>();
     }
     {
       TEST("modulated reads: lossless bounded");

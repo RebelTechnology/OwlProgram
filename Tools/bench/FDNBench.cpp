@@ -8,7 +8,8 @@
  * (setDelays(d, false)); ModulatedFDN's reads (0.3 ms at 2.5 Hz, Hermite
  * and Lagrange-3, lossless, and the shelf), and at depth 0. Prints ns and timestamp counter cycles
  * (x86 only; the TSC runs at the nominal clock, not the boosted one) per
- * output sample, the cost of one setT60(), and of picking the default
+ * output sample, the cost of one setT60(), of a ModulatedFDN's depth move
+ * (with and without the redesign for the interpolation loss), and of picking the default
  * delays at other sample rates (getDefaultDelays(sr)); then GroupedFDN at
  * G = 2 and 4, its groups coupled (the coupling's cost is in the gap to the
  * FDN<N> rows; its lossless rows are mixing and coupling only). Relative
@@ -150,6 +151,21 @@ static Cost design(){
   return c;
 }
 
+// a ModulatedFDN's depth moves: past LOSS_TOLERANCE (a redesign of the
+// line filters for the interpolation loss), or not (the loss computed only)
+template<size_t N>
+static Cost depthMove(bool redesign){
+  ModulatedFDN<N>* f = ModulatedFDN<N>::create(SR, T60);
+  f->setModulation(14.4f, 2.5f);
+  const long moves = 200;
+  Cost c = best(moves, [&]{
+    for(long i = 0; i < moves; ++i)
+      f->setModulationDepth(i & 1 ? 14.4f : redesign ? 0.25f : 20.0f);
+  });
+  ModulatedFDN<N>::destroy(f);
+  return c;
+}
+
 template<size_t N>
 static Cost pick(float sr){
   int d[N];
@@ -199,6 +215,10 @@ int main(){
   print("two-stage", 8, design<8, TwoStageT60Filter>());
   print("two-stage", 16, design<16, TwoStageT60Filter>());
   print("shelf", 16, design<16, ShelfT60Filter>());
+  printf("%-28s %3s %10s %10s\n", "setModulationDepth", "N", "ns/move", "TSC cyc");
+  print("two-stage, redesign", 4, depthMove<4>(true));
+  print("two-stage, redesign", 16, depthMove<16>(true));
+  print("two-stage, loss only", 16, depthMove<16>(false));
   printf("%-28s %3s %10s %10s\n", "getDefaultDelays(sr)", "N", "ns/pick", "TSC cyc");
   const float rates[] = {32000, 44100, 96000};
   for(float sr : rates){
