@@ -296,11 +296,15 @@ public:
     return fadeLength;
   }
 
-  /** Crossfade length in samples, at least 1; a fade in progress keeps its position */
+  /**
+   * Crossfade length in samples, at least 1; a fade in progress keeps its
+   * gain and goes on at the new length's rate
+   */
   void setFadeLength(size_t samples){
-    fadeLength = max(samples, (size_t)1);
-    if(fadePosition > fadeLength)
-      fadePosition = fadeLength;
+    size_t steps = max(samples, (size_t)1);
+    if(fading)
+      fadePosition = (size_t)(((uint64_t)fadePosition*steps + fadeLength/2)/fadeLength);
+    fadeLength = steps;
   }
 
   float getGlideRate() const {

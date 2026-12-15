@@ -4,7 +4,8 @@
 /*
  * Unit test for TimeChange: the output stays continuous when the delay
  * steps, an equal-power fade keeps the power of uncorrelated heads, a fade's
- * length doesn't depend on the block size, changes during a fade queue, and
+ * length doesn't depend on the block size, a length changed during a fade
+ * keeps its gain, changes during a fade queue, and
  * QUANT snaps to the tempo with hysteresis, and a head read before the write
  * (a read offset) reads what one after it would, so a QUANT feedback head
  * lands on the division.
@@ -350,6 +351,52 @@ public:
       CHECK_EQUAL(c->getDelay().toFloat(), 400.0f);
       Change::destroy(c);
       Line::destroy(line);
+    }
+    {
+      TEST("fade length changed mid-fade keeps the gain");
+      // the old head reads 0 and the new one 1 throughout the fade, so the
+      // output is the linear law's incoming gain; a change of length half way
+      // through goes on from the same gain at the new rate
+      for(size_t length : {640, 160}){
+        Line* line = Line::create(4096);
+        Change* c = Change::create(32, TIMECHANGE_XFADE, 320);
+        c->setFadeLaw(XFADE_LINEAR);
+        c->reset(1500);
+        float in[32], out[32], last = 0, largest = 0;
+        for(size_t n=0; n<2496; n+=32){
+          if(n == 1600)
+            c->setDelay(10);
+          if(n == 1760){
+            CHECK_CLOSE(last, 0.5f, 1e-5f);
+            c->setFadeLength(length);
+            CHECK(c->isFading());
+          }
+          for(size_t i=0; i<32; ++i)
+            in[i] = n + i < 1000 ? 0.0f : 1.0f;
+          c->process(*line, in, out, 32);
+          for(size_t i=0; i<32; ++i){
+            if(n + i > 1600)
+              largest = max(largest, fabsf(out[i] - last));
+            if(n + i == 1760)
+              CHECK_CLOSE(out[i], 0.5f + 1.0f/length, 1e-5f);
+            last = out[i];
+          }
+          // half of the new length left after the change
+          size_t end = 1760 + length/2;
+          if(n < end && end <= n + 32){
+            CHECK(!c->isFading());
+          }
+          if(n >= 1600 && n + 32 < end){
+            CHECK(c->isFading());
+          }
+        }
+        // a step of one sample's gain at the shorter of the two lengths
+        CHECK(largest < 1.0f/min(length, (size_t)320) + 1e-5f);
+        CHECK_CLOSE(last, 1.0f, 1e-6f);
+        CHECK_EQUAL((int)c->getFadeLength(), (int)length);
+        Change::destroy(c);
+        Line::destroy(line);
+      }
     }
     {
       TEST("GLIDE waits for a fade to end");
