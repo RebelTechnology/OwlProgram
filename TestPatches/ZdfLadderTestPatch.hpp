@@ -12,13 +12,17 @@
  * HQ within 3 cents with its tracking, and flat by more than 10 without.
  * A cutoff per sample, held, matches the set cutoff; blocks match samples;
  * reset clears; loud noise at the most resonance and cutoff stays finite.
+ * Oversampled, each mode passes the same small-signal, DC, block, reset
+ * and loud-noise tests (the response against the bilinear map at twice the
+ * rate), STANDARD self-oscillates on the cutoff, and a driven sine's alias
+ * falls by more than 20 dB.
  */
 class ZdfLadderTestPatch : public TestPatch {
 public:
   static constexpr float SR = 48000;
 
-  static double analyticGain(double f, double fc, double k){
-    double w = tan(M_PI * f / SR) / tan(M_PI * fc / SR);
+  static double analyticGain(double f, double fc, double k, double rate = SR){
+    double w = tan(M_PI * f / rate) / tan(M_PI * fc / rate);
     // (1 + j w)^4 + k
     double re = 1, im = 0;
     for(int i = 0; i < 4; ++i){
@@ -84,6 +88,40 @@ public:
     return 1200 * log2(f / ref);
   }
 
+  // modes 0..3: STANDARD, HQ, then both oversampled
+  static void setUp(ZdfLadder& z, int m){
+    z.setMode((ZdfLadder::Mode)(m & 1));
+    z.setOversampling(m >= 2);
+  }
+
+  // what a sine at f leaves outside its harmonics, in dB of the whole: f
+  // completes 151 cycles in 1024 samples (7078 Hz), so the harmonics folded
+  // at fs / 2 fall between them
+  static double aliasRatio(ZdfLadder& z){
+    const double f = SR * 151 / 1024;
+    const int n = 8192;
+    static float y[n];
+    z.reset();
+    double step = 2 * M_PI * f / SR;
+    for(int i = 0; i < 2 * (int)SR + n; ++i){
+      float v = z.process(0.5f * (float)sin(step * i));
+      if(i >= 2 * (int)SR)
+        y[i - 2 * (int)SR] = v;
+    }
+    double total = 0, harmonics = 0;
+    for(int i = 0; i < n; ++i)
+      total += (double)y[i] * y[i];
+    for(int h = 1; h * f < SR / 2; ++h){
+      double re = 0, im = 0;
+      for(int i = 0; i < n; ++i){
+        re += y[i] * sin(h * step * (i + 2 * (int)SR));
+        im += y[i] * cos(h * step * (i + 2 * (int)SR));
+      }
+      harmonics += 2 * (re * re + im * im) / n;
+    }
+    return 10 * log10(max(total - harmonics, 1e-30) / total);
+  }
+
   ZdfLadderTestPatch(){
     {
       TEST("saturate");
@@ -120,8 +158,9 @@ public:
       const float rs[] = {0, 0.5f, 0.9f};
       const float fs[] = {50, 0.5f, 1, 1.5f, 3};
       double worst = 0;
-      for(int m = 0; m < 2; ++m){
-        z.setMode((ZdfLadder::Mode)m);
+      for(int m = 0; m < 4; ++m){
+        setUp(z, m);
+        double rate = m >= 2 ? 2 * SR : SR;
         for(float fc : fcs)
           for(float r : rs){
             z.setCutoff(fc);
@@ -130,7 +169,7 @@ public:
               double hz = f == 50 ? 50 : f * fc;
               if(hz > 0.4 * SR)
                 continue;
-              double got = sineGain(z, hz, 1e-4f), want = analyticGain(hz, fc, 4 * r);
+              double got = sineGain(z, hz, 1e-4f), want = analyticGain(hz, fc, 4 * r, rate);
               worst = std::max(worst, fabs(20 * log10(got / want)));
             }
           }
@@ -140,9 +179,9 @@ public:
     }
     {
       TEST("DC gain and compensation");
-      for(int m = 0; m < 2; ++m){
+      for(int m = 0; m < 4; ++m){
         ZdfLadder z(SR);
-        z.setMode((ZdfLadder::Mode)m);
+        setUp(z, m);
         z.setCutoff(1000);
         for(float r : {0.0f, 0.5f, 0.9f}){
           for(float c : {0.0f, 0.5f, 1.0f}){
@@ -160,9 +199,9 @@ public:
     }
     {
       TEST("no self-oscillation below r = 1");
-      for(int m = 0; m < 2; ++m){
+      for(int m = 0; m < 4; ++m){
         ZdfLadder z(SR);
-        z.setMode((ZdfLadder::Mode)m);
+        setUp(z, m);
         double f;
         float peak;
         selfOscillate(z, 1000, 0.95f, f, peak);
@@ -175,7 +214,9 @@ public:
       z.setDrive(2);
       double worst = 0;
       float most = 0;
-      for(float fc : {50.0f, 440.0f, 2000.0f, 6000.0f}){
+      for(int i = 0; i < 8; ++i){
+        float fc = (float[]){50.0f, 440.0f, 2000.0f, 6000.0f}[i & 3];
+        z.setOversampling(i >= 4);
         double f;
         float peak;
         selfOscillate(z, fc, 1.2f, f, peak);
@@ -203,10 +244,10 @@ public:
     }
     {
       TEST("cutoff per sample, held, matches the set cutoff");
-      for(int m = 0; m < 2; ++m){
+      for(int m = 0; m < 4; ++m){
         ZdfLadder a(SR), b(SR);
         for(ZdfLadder* z : {&a, &b}){
-          z->setMode((ZdfLadder::Mode)m);
+          setUp(*z, m);
           z->setCutoff(3000);
           z->setResonance(0.8f);
           z->setDrive(2);
@@ -230,10 +271,10 @@ public:
     }
     {
       TEST("blocks match samples");
-      for(int m = 0; m < 2; ++m){
+      for(int m = 0; m < 4; ++m){
         ZdfLadder a(SR), b(SR);
         for(ZdfLadder* z : {&a, &b}){
-          z->setMode((ZdfLadder::Mode)m);
+          setUp(*z, m);
           z->setCutoff(1500);
           z->setResonance(1.1f);
           z->setCompensation(0.5f);
@@ -255,10 +296,10 @@ public:
     }
     {
       TEST("reset");
-      for(int m = 0; m < 2; ++m){
+      for(int m = 0; m < 4; ++m){
         ZdfLadder a(SR), b(SR);
-        a.setMode((ZdfLadder::Mode)m);
-        b.setMode((ZdfLadder::Mode)m);
+        setUp(a, m);
+        setUp(b, m);
         for(int i = 0; i < 1000; ++i)
           a.process(0.7f);
         a.reset();
@@ -272,9 +313,9 @@ public:
     }
     {
       TEST("loud noise at the limits");
-      for(int m = 0; m < 2; ++m){
+      for(int m = 0; m < 4; ++m){
         ZdfLadder z(SR);
-        z.setMode((ZdfLadder::Mode)m);
+        setUp(z, m);
         z.setCutoff(SR);
         z.setResonance(10);
         z.setCompensation(1);
@@ -292,7 +333,22 @@ public:
         }
         debugMessage("loud noise peak", peak);
         CHECK(finite);
-        CHECK(peak < (m == 0 ? 0.5f : 10.0f));
+        CHECK(peak < ((m & 1) == 0 ? 0.5f : 10.0f));
+      }
+    }
+    {
+      TEST("oversampling lowers the alias");
+      for(int m = 0; m < 2; ++m){
+        ZdfLadder z(SR);
+        z.setMode((ZdfLadder::Mode)m);
+        z.setCutoff(10000);
+        z.setResonance(0.9f);
+        z.setDrive(4);
+        double base = aliasRatio(z);
+        z.setOversampling(true);
+        double over = aliasRatio(z);
+        debugMessage("alias dB, 1x and 2x", (float)base, (float)over);
+        CHECK(over < base - 20);
       }
     }
   }

@@ -1,12 +1,14 @@
 /*
  * Host micro-benchmark: ZdfLadder.h at block size 32, resonance 0.9, drive
- * 2, on a 1 kHz sine at full scale: STANDARD and HQ, with the cutoff set
- * once a block (ramped over it) and with a cutoff per sample, against
+ * 2, on a 1 kHz sine at full scale: STANDARD and HQ, at the sample rate
+ * and oversampled, with the cutoff set once a block (ramped over it) and
+ * with a cutoff per sample, against
  * StateVariableFilter's lowpass at fixed coefficients and with a per-sample
  * tanf, and an inline tanhf. Prints ns per sample and, on x86-64, TSC
  * cycles per sample (the TSC counts at its nominal rate, not the core
- * clock, so treat the cycles as a scaled ns figure). Relative figures for
- * one machine only: device CPU comes from HIL.
+ * clock, so treat the cycles as a scaled ns figure), and the share of
+ * the Genius 8 voices would take if TSC ticks were its cycles. Relative
+ * figures for one machine only: device CPU comes from HIL.
  *
  * Build and run from the OwlProgram directory, with native.mk's Release flags:
  *
@@ -71,10 +73,12 @@ static Cost perSample(F block){
 }
 
 int main(){
-  ZdfLadder* ladder[2];
-  for(int m = 0; m < 2; ++m){
+  // STANDARD, HQ, then both oversampled
+  ZdfLadder* ladder[4];
+  for(int m = 0; m < 4; ++m){
     ladder[m] = ZdfLadder::create(SR);
-    ladder[m]->setMode((ZdfLadder::Mode)m);
+    ladder[m]->setMode((ZdfLadder::Mode)(m & 1));
+    ladder[m]->setOversampling(m >= 2);
     ladder[m]->setResonance(0.9f);
     ladder[m]->setDrive(2.0f);
   }
@@ -117,12 +121,20 @@ int main(){
     {"ZdfLadder STANDARD, per sample", perSample(audioRate(ladder[0]))},
     {"ZdfLadder HQ, block", perSample(blockRate(ladder[1]))},
     {"ZdfLadder HQ, per sample", perSample(audioRate(ladder[1]))},
+    {"ZdfLadder STANDARD 2x, block", perSample(blockRate(ladder[2]))},
+    {"ZdfLadder STANDARD 2x, per sample", perSample(audioRate(ladder[2]))},
+    {"ZdfLadder HQ 2x, block", perSample(blockRate(ladder[3]))},
+    {"ZdfLadder HQ 2x, per sample", perSample(audioRate(ladder[3]))},
   };
-  printf("%-32s %10s %12s\n", "block 32, 1 kHz full scale", "ns/sample", "TSC/sample");
+  // taking TSC ticks as Genius cycles: 8 voices' share of its 10000 cycles
+  // a sample (its budget is 70% of them)
+  printf("%-34s %10s %12s %10s\n", "block 32, 1 kHz full scale", "ns/sample", "TSC/sample",
+         "8v Genius");
   for(auto& r : rows)
-    printf("%-32s %10.3f %12.2f\n", r.name, r.c.ns, r.c.cycles);
+    printf("%-34s %10.3f %12.2f %9.2f%%\n", r.name, r.c.ns, r.c.cycles,
+           100 * 8 * r.c.cycles / 10000);
 
-  for(int m = 0; m < 2; ++m)
+  for(int m = 0; m < 4; ++m)
     ZdfLadder::destroy(ladder[m]);
   StateVariableFilter::destroy(svf);
   return 0;
