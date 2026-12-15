@@ -1,8 +1,10 @@
 /*
  * Host micro-benchmark: HyperSaw (HyperSaw.h) at block size 32, at each
- * BlepOsc quality, plain, with drift, and with drift and the tracking
- * high-pass, at 440 Hz and 4 kHz, against one BlepOsc saw at the same
- * quality. Prints ns and timestamp counter cycles (x86 only; the TSC runs at
+ * BlepOsc quality, at 440 Hz and 4 kHz, against one BlepOsc saw at the same
+ * quality: the JP mode plain, with drift, and with drift and the tracking
+ * high-pass; the VIRUS mode at density 0 (one saw), 0.5 (five) and 1
+ * (nine), then at density 1 with the subs at 0.5, and with drift and the
+ * high-pass too. Prints ns and timestamp counter cycles (x86 only; the TSC runs at
  * the nominal clock, not the boosted one) per sample, and the cost in BlepOsc
  * saws (HyperSaw over one saw).
  *
@@ -75,7 +77,8 @@ int main(){
   const long samples = 96000 / BLOCK * BLOCK;
   float out[BLOCK];
   const char* qualities[] = {"naive", "2-point", "4-point"};
-  const char* modes[] = {"plain", "drift", "drift+HPF"};
+  const char* modes[] = {"plain", "drift", "drift+HPF", "V d0", "V d.5", "V d1", "V d1+sub", "V all"};
+  const int MODES = sizeof(modes) / sizeof(modes[0]);
   const float freqs[] = {440, 4000};
   printf("%-8s %-10s %-6s %10s %12s %8s %18s %18s\n", "quality", "mode", "Hz", "ns/smp",
          "cycles/smp", "saws", "Genius %/voice", "Alchemist %/voice");
@@ -91,15 +94,20 @@ int main(){
       });
       BlepOsc::destroy(one);
       printf("%-8s %-10s %-6.0f %10.3f %12.2f %8s\n", qualities[q], "BlepOsc", f, saw.ns, saw.cycles, "1");
-      for(int m = 0; m < 3; ++m){
+      for(int m = 0; m < MODES; ++m){
         HyperSaw* hs = HyperSaw::create(SR, BLOCK, 1);
         hs->setQuality((BlepOsc::Quality)q);
         hs->setFrequency(f);
         hs->setDetune(0.6f);
         hs->setMix(0.75f);
-        if(m >= 1)
+        if(m >= 3){
+          hs->setMode(HyperSaw::VIRUS);
+          hs->setDensity(m == 3 ? 0 : m == 4 ? 0.5f : 1);
+          hs->setSubLevel(m >= 6 ? 0.5f : 0);
+        }
+        if(m == 1 || m == 2 || m == 7)
           hs->setDrift(5, 1);
-        hs->setHighPass(m == 2);
+        hs->setHighPass(m == 2 || m == 7);
         Cost c = best(samples, [&]{
           for(long i = 0; i < samples; i += BLOCK){
             hs->generate(FloatArray(out, BLOCK));

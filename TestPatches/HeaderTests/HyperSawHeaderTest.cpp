@@ -10,5 +10,9 @@ void hyperSawHeaderTest(float* samples, size_t len){
   saw->setHighPass(true);
   saw->trigger();
   saw->generate(FloatArray(samples, len));
+  saw->setMode(HyperSaw::VIRUS);
+  saw->setDensity(0.5f);
+  saw->setSubLevel(0.5f);
+  saw->generate(FloatArray(samples, len));
   HyperSaw::destroy(saw);
 }
