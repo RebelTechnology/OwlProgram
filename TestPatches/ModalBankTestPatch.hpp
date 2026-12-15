@@ -7,7 +7,7 @@
  *
  * Each mode's frequency and T60, measured from the impulse response (zero
  * crossings; the energy drop between two windows), are within 1% of the set
- * values, and its amplitude is b g. Lossless modes hold their level within
+ * values, and its amplitude is b g; so are T60s of 30, 100 and 300 s. Lossless modes hold their level within
  * 0.05 dB over ten minutes. A whole-table change and a smaller mode count
  * leave no step in the output. setPlate() gives the thin-plate f_mn,
  * sorted, with the T60 law, the count a brute-force enumeration gives, and
@@ -124,6 +124,47 @@ public:
       CHECK(worstA < 0.01);
       debugMessage("worst f, t60, amplitude error", (float)worstF, (float)worstT, (float)worstA);
       ModalBank::destroy(bank);
+    }
+    {
+      TEST("ModalBank: long T60s (30, 100, 300 s) within 1%");
+      // r is within a few float steps of 1 here: a float r alone is up to
+      // 12% off at 229 s. Energy over a second at 1 s and after 0.6 T60
+      // (36 dB down): equal windows of an exponential decay, so the ratio
+      // is the decay's.
+      const float f[] = {130.8128f, 1000, 9000};
+      const float t60[] = {30, 100, 300};
+      const size_t len = 64, w = (size_t)SR;
+      float x[len], y[len], r[len];
+      double worst = 0;
+      for(float tk : t60){
+        for(float fk : f){
+          ModalBank* bank = ModalBank::create(SR, 1);
+          bank->setMode(0, fk, tk, 1, 1, 0);
+          bank->reset();
+          const size_t from = (size_t)SR, to = from + (size_t)(0.6f * tk * SR);
+          double e0 = 0, e1 = 0;
+          for(size_t pos = 0; pos < to + w; pos += len){
+            memset(x, 0, sizeof(x));
+            x[0] = pos == 0;
+            bank->process(x, y, r, len);
+            for(size_t i = 0; i < len; ++i){
+              size_t t = pos + i;
+              if(t >= from && t < from + w)
+                e0 += (double)y[i] * y[i];
+              else if(t >= to && t < to + w)
+                e1 += (double)y[i] * y[i];
+            }
+          }
+          double tm = 60.0 * (to - from) / SR / (10 * log10(e0 / e1));
+          double err = fabs(tm / tk - 1);
+          if(err > 0.01)
+            debugMessage("long T60: f, set, measured", fk, tk, (float)tm);
+          worst = max(worst, err);
+          ModalBank::destroy(bank);
+        }
+      }
+      CHECK(worst < 0.01);
+      debugMessage("long T60 (30-300 s): worst error", (float)worst);
     }
     {
       TEST("ModalBank: lossless modes hold their level for 10 minutes");
