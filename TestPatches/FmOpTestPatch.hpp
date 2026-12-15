@@ -17,7 +17,7 @@
  * algorithm chart; feedback bounded and steady at every level and pitch;
  * the index limit's Carson reach; the sysex parser against an independent
  * packer. The LFO: its rate per speed and its PMD/PMS pitch depth against
- * msfa's figures (eval/refs/msfa), the delay against msfa's two rates,
+ * figures rendered by msfa, the delay against msfa's two rates,
  * the waves and key sync, and the AMD/AMS depth in dB. The feedback
  * modes: the DX7 and oversampled modes' harmonics against msfa's, feedback
  * 6's aliasing in each mode, and the spectrum limit's index against the
@@ -770,7 +770,7 @@ public:
     }
     {
       TEST("FmLfo: rate per speed against msfa's figures");
-      // eval/refs/msfa figures (lfo.speed: nominal and measured agree)
+      // msfa's figures (lfo.speed: nominal and measured agree)
       const int speed[7] = {10, 20, 35, 50, 70, 85, 99};
       const float hz[7] = {1.613f, 3.29f, 5.806f, 8.258f, 12.67f, 17.98f, 23.93f};
       for(int i = 0; i < 7; ++i)
@@ -958,7 +958,7 @@ public:
     }
     {
       TEST("FmVoice: oversampled feedback keeps msfa's harmonics");
-      // eval/refs/msfa figures (feedback): op 6 alone in algorithm 32,
+      // msfa's figures (feedback): op 6 alone in algorithm 32,
       // note 57, velocity 100, harmonics 2-8 in dB from the fundamental
       static const float msfa[7][7] = {
         {-120, -120, -120, -120, -120, -120, -120},
