@@ -31,10 +31,17 @@
  *
  *     x_i = i Lx + xs (i even),  x_i = (i + 1) Lx - xs (i odd),
  *
- *   delay d / c and gain beta^n d0 / d, with d its distance to the
- *   receiver, d0 the source's distance to the listener (the direct path
- *   at gain 1 for a receiver at the listener) and beta the walls' pressure
- *   reflection coefficient. The direct path is a tap only if asked for.
+ *   delay d / c and gain
+ *
+ *     beta_x0^h_x0 beta_x1^h_x1 ... beta_z1^h_z1 d0 / d,
+ *
+ *   with d its distance to the receiver, d0 the source's distance to the
+ *   listener (the direct path at gain 1 for a receiver at the listener),
+ *   beta_w wall w's pressure reflection coefficient and h_w the image's
+ *   hits on it: along x, for i > 0, ceil(i / 2) on the x = Lx wall (x1) and
+ *   floor(i / 2) on x = 0 (x0), for i < 0 the other way round. With every
+ *   wall alike that is beta^n d0 / d. An image with a gain of 0 (it hits a
+ *   wall of 0) is no tap. The direct path is a tap only if asked for.
  *   The image count grows as 4 pi (c t)^3 / (3 V): the echo density's
  *   build-up, complete up to the time the order limit reaches.
  *
@@ -72,7 +79,8 @@
  * Cost: one multiply-add per tap per output per sample, plus three
  * multiplies per filtered group used by an output, twice that during a
  * fade. A setter costs a few operations per tap (setRoom(): per image, with
- * a sqrtf and a powf), plus sorting: not for per-block modulation, but fine
+ * a sqrtf and a powf per distinct coefficient of the walls it hits),
+ * plus sorting: not for per-block modulation, but fine
  * for a knob, since the fade hides the jump.
  *
  * Memory: one DelayLine of maxLength * sr + CHUNK + 1 samples rounded up to
@@ -104,6 +112,12 @@ public:
     float spacing = 0.2f;
     /** Pressure reflection coefficient of every wall, 0 to 1 */
     float reflection = 0.8f;
+    /**
+     * Each wall's own coefficient, 0 to 1, in place of `reflection`: the
+     * walls at x = 0, x = Lx, y = 0, y = Ly, z = 0, z = Lz. Negative (the
+     * default): `reflection`.
+     */
+    float walls[6] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
     /** Highest reflection order */
     int order = 3;
     /** Include the direct path as a tap */
@@ -423,6 +437,40 @@ private:
     return x < lo ? lo : x > hi ? hi : x;
   }
 
+  /**
+   * The product of beta[w]^hits[w] over the six walls. Walls of the same
+   * coefficient share one powf() of their summed hits, so with every wall
+   * alike it is powf(beta, n), the order-n gain, to the bit.
+   */
+  static float wallGain(const float* beta, const int* hits){
+    float base[6];
+    int power[6];
+    int m = 0;
+    for(int w = 0; w < 6; ++w){
+      if(hits[w] == 0)
+        continue;
+      int p = 0;
+      while(p < m && base[p] != beta[w])
+        ++p;
+      if(p == m){
+        base[m] = beta[w];
+        power[m++] = 0;
+      }
+      power[p] += hits[w];
+    }
+    float g = 1.0f;
+    for(int p = 0; p < m; ++p)
+      g *= powf(base[p], (float)power[p]);
+    return g;
+  }
+
+  /** Hits of image i on an axis's walls at 0 and at l */
+  static void wallHits(int i, int* low, int* high){
+    const int far = (abs(i) + 1) / 2, near = abs(i) / 2;
+    *high = i > 0 ? far : near;
+    *low = i > 0 ? near : far;
+  }
+
   /** Image coordinate i along an axis of length l, source at s */
   static float image(int i, float l, float s){
     return (i & 1) ? (float)(i + 1) * l - s : (float)i * l + s;
@@ -531,7 +579,10 @@ public:
       s[a] = clampf(room.source[a], 0.0f, l[a]);
       r[a] = clampf(room.listener[a], 0.0f, l[a]);
     }
-    const float beta = clampf(room.reflection, 0.0f, 1.0f);
+    float beta[6];
+    for(int w = 0; w < 6; ++w)
+      beta[w] = clampf(room.walls[w] < 0 ? room.reflection : room.walls[w], 0.0f, 1.0f);
+    int hits[6];
     const float c0 = max(room.c, 1.0f);
     const float d0 = max(sqrtf((s[0] - r[0]) * (s[0] - r[0]) + (s[1] - r[1]) * (s[1] - r[1]) +
                                (s[2] - r[2]) * (s[2] - r[2])), 0.01f);
@@ -544,9 +595,11 @@ public:
       for(int i = -order; i <= order; ++i){
         float dx = image(i, l[0], s[0]) - rx;
         int oi = abs(i);
+        wallHits(i, &hits[0], &hits[1]);
         for(int j = oi - order; j <= order - oi; ++j){
           float dy = image(j, l[1], s[1]) - r[1];
           int oj = oi + abs(j);
+          wallHits(j, &hits[2], &hits[3]);
           for(int k = oj - order; k <= order - oj; ++k){
             int n = oj + abs(k);
             if(n == 0 && !room.direct)
@@ -555,7 +608,11 @@ public:
             float d = sqrtf(dx * dx + dy * dy + dz * dz);
             if(d > reach)
               continue;
-            float g = (n == 0 ? 1.0f : powf(beta, (float)n)) * d0 / max(d, 0.01f);
+            wallHits(k, &hits[4], &hits[5]);
+            const float w = wallGain(beta, hits);
+            if(w == 0)
+              continue;
+            float g = w * d0 / max(d, 0.01f);
             insert(c, d / c0, g, (size_t)(min(max(n, 1), groups) - 1));
           }
         }

@@ -11,7 +11,10 @@
  * gives a direct sparse convolution. Room: the six first-order taps match
  * mirror images worked out by hand, the image count of order <= N is the
  * octahedral number, gains are beta^n d0 / d, and the count arriving by t
- * follows 4 pi (c t)^3 / (3 V). Scatter: one tap per cell, unit energy,
+ * follows 4 pi (c t)^3 / (3 V). Walls: one coefficient on every wall
+ * gives the single-coefficient taps to the bit, a wall at 0 removes the
+ * images that hit it, and distinct walls match a parity-form reference
+ * (Allen and Berkley) in double. Scatter: one tap per cell, unit energy,
  * DECAY / REVERSE / GATE envelopes, seeds. Fades: a change while running
  * is the sin^2 blend of the old and new tables, a change during a fade
  * follows it, and with no fade or before running a change is immediate.
@@ -155,6 +158,246 @@ public:
 
   static double dist(const double* a, const double* b){
     return sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+  }
+
+  /**
+   * setRoom()'s taps with one coefficient for every wall, worked out as the
+   * block did before it took a coefficient per wall: beta^n d0 / d.
+   */
+  static size_t uniformRoom(const EarlyReflections::Room& room, float beta, size_t c, size_t outputs,
+                            float maxLength, float* times, float* gains, size_t capacity){
+    const float* l = room.size;
+    const float* s = room.source;
+    const float* r = room.listener;
+    const float d0 = sqrtf((s[0] - r[0]) * (s[0] - r[0]) + (s[1] - r[1]) * (s[1] - r[1]) + (s[2] - r[2]) * (s[2] - r[2]));
+    float rx = outputs > 1 ? r[0] + ((float)c - 0.5f * (outputs - 1)) * room.spacing : r[0];
+    size_t count = 0;
+    const int order = room.order;
+    for(int i = -order; i <= order; ++i){
+      float dx = image(i, l[0], s[0]) - rx;
+      for(int j = abs(i) - order; j <= order - abs(i); ++j){
+        float dy = image(j, l[1], s[1]) - r[1];
+        for(int k = abs(i) + abs(j) - order; k <= order - abs(i) - abs(j); ++k){
+          int n = abs(i) + abs(j) + abs(k);
+          if(n == 0 && !room.direct)
+            continue;
+          float dz = image(k, l[2], s[2]) - r[2];
+          float d = sqrtf(dx * dx + dy * dy + dz * dz);
+          if(d > maxLength * room.c)
+            continue;
+          float g = (n == 0 ? 1.0f : powf(beta, (float)n)) * d0 / max(d, 0.01f);
+          // in time order, after equal times; the earliest `capacity` kept
+          float t = d / room.c;
+          size_t m = count;
+          if(m == capacity){
+            if(t >= times[m - 1])
+              continue;
+            --m;
+          }
+          size_t q = m;
+          while(q > 0 && times[q - 1] > t){
+            times[q] = times[q - 1];
+            gains[q] = gains[q - 1];
+            --q;
+          }
+          times[q] = t;
+          gains[q] = g;
+          count = m + 1;
+        }
+      }
+    }
+    return count;
+  }
+  static float image(int i, float l, float s){
+    return (i & 1) ? (float)(i + 1) * l - s : (float)i * l + s;
+  }
+
+  struct Image {
+    double t, g;
+  };
+  /**
+   * Images in Allen and Berkley's parity form, in double: along x, (1 - 2u)
+   * xs + 2 q Lx, |q - u| hits on the wall at 0 and |q| on the wall at Lx;
+   * gain the product of each wall's coefficient to its hits, times d0 / d.
+   * Images of gain 0 left out.
+   */
+  static size_t wallImages(const EarlyReflections::Room& room, const double* beta, Image* out){
+    const double s[3] = {room.source[0], room.source[1], room.source[2]};
+    const double r[3] = {room.listener[0], room.listener[1], room.listener[2]};
+    const double d0 = dist(s, r);
+    const int order = room.order;
+    size_t count = 0;
+    for(int qx = -order; qx <= order; ++qx) for(int ux = 0; ux < 2; ++ux)
+    for(int qy = -order; qy <= order; ++qy) for(int uy = 0; uy < 2; ++uy)
+    for(int qz = -order; qz <= order; ++qz) for(int uz = 0; uz < 2; ++uz){
+      const int q[3] = {qx, qy, qz}, u[3] = {ux, uy, uz};
+      double p[3], g = 1;
+      int n = 0;
+      for(int a = 0; a < 3; ++a){
+        p[a] = (1 - 2 * u[a]) * s[a] + 2 * q[a] * room.size[a];
+        const int low = abs(q[a] - u[a]), high = abs(q[a]);
+        n += low + high;
+        g *= pow(beta[2 * a], low) * pow(beta[2 * a + 1], high);
+      }
+      if(n > order || (n == 0 && !room.direct) || g == 0)
+        continue;
+      const double d = dist(p, r);
+      out[count].t = d / room.c;
+      out[count++].g = g * d0 / d;
+    }
+    return count;
+  }
+
+  /**
+   * Output 0's pattern is the n images of ref, each tap matched to one
+   * unused image within float rounding (images at the same time, mirrored
+   * about the listener, may come in either order)
+   */
+  static bool matches(EarlyReflections* er, const Image* ref, size_t n){
+    if(er->getPatternCount(0) != n)
+      return false;
+    bool* used = new bool[n];
+    memset(used, 0, n * sizeof(bool));
+    bool ok = true;
+    for(size_t m = 0; m < n && ok; ++m){
+      const double t = er->getPatternTime(0, m), g = er->getPatternGain(0, m);
+      size_t q = 0;
+      while(q < n && (used[q] || fabs(ref[q].t - t) > 1e-7 || fabs(ref[q].g - g) > 1e-6))
+        ++q;
+      ok = q < n;
+      if(ok)
+        used[q] = true;
+      else
+        debugMessage("unmatched tap: t, g", (float)t, (float)g);
+    }
+    delete[] used;
+    return ok;
+  }
+
+  void testWalls(){
+    TEST("EarlyReflections walls: every wall alike gives the taps of one coefficient exactly");
+    const size_t cap = 2048;
+    float* t = new float[cap];
+    float* g = new float[cap];
+    EarlyReflections* st = EarlyReflections::create(SR, 0.15f, cap, 2);
+    EarlyReflections* few = EarlyReflections::create(SR, 0.15f, 40, 2);
+    const float betas[] = {0.95f, 0.8f, 0.7f, 0.3f};
+    bool same = true;
+    size_t checked = 0;
+    for(float beta : betas){
+      for(int order = 0; order <= 6; order += 3){
+        for(int direct = 0; direct < 2; ++direct){
+          EarlyReflections::Room room;
+          room.order = order;
+          room.direct = direct;
+          room.reflection = beta;
+          for(int set = 0; set < 3; ++set){
+            // reflection alone; every wall set to it; walls set, reflection else
+            if(set > 0)
+              for(int w = 0; w < 6; ++w)
+                room.walls[w] = beta;
+            if(set == 2)
+              room.reflection = 0.5f;
+            for(EarlyReflections* e : {st, few}){
+              e->setRoom(room);
+              for(size_t c = 0; c < 2; ++c){
+                size_t n = uniformRoom(room, beta, c, 2, 0.15f, t, g, e->getMaxTaps());
+                same = same && e->getPatternCount(c) == n;
+                for(size_t m = 0; m < n && m < e->getPatternCount(c); ++m)
+                  same = same && e->getPatternTime(c, m) == t[m] && e->getPatternGain(c, m) == g[m];
+                checked += n;
+              }
+            }
+          }
+        }
+      }
+    }
+    CHECK(same);
+    CHECK(checked > 1000);
+    // the default room's table, as the designs use it
+    {
+      EarlyReflections::Room room;
+      st->setRoom(room);
+      size_t n = uniformRoom(room, 0.8f, 0, 2, 0.15f, t, g, cap);
+      CHECK_EQUAL((float)st->getPatternCount(0), (float)n);
+      bool exact = true;
+      for(size_t m = 0; m < n; ++m)
+        exact = exact && st->getPatternGain(0, m) == g[m];
+      CHECK(exact);
+    }
+
+    TEST("EarlyReflections walls: a wall at 0 removes every image that hits it");
+    EarlyReflections* er = EarlyReflections::create(SR, 0.2f, cap, 1);
+    Image* ref = new Image[cap];
+    EarlyReflections::Room room;
+    room.size[0] = 5; room.size[1] = 4; room.size[2] = 3;
+    room.source[0] = 1; room.source[1] = 1; room.source[2] = 1;
+    room.listener[0] = 3; room.listener[1] = 2; room.listener[2] = 1.4f;
+    room.order = 4;
+    room.direct = true;
+    // images of order <= 4 with the direct path: 129
+    const size_t all = 129;
+    for(int w = 0; w < 6; ++w){
+      double beta[6];
+      for(int v = 0; v < 6; ++v){
+        beta[v] = v == w ? 0.0 : 0.8;
+        room.walls[v] = (float)beta[v];
+      }
+      er->setRoom(room);
+      size_t n = wallImages(room, beta, ref);
+      // the order-n images hitting a given wall: all but the half-space's
+      // images that never reach it
+      CHECK(n < all);
+      CHECK_EQUAL((float)er->getPatternCount(0), (float)n);
+      bool none = true;
+      for(size_t m = 0; m < er->getPatternCount(0); ++m)
+        none = none && er->getPatternGain(0, m) != 0;
+      CHECK(none);
+      CHECK(matches(er, ref, n));
+    }
+    // one first-order image per wall: a wall at 0 removes exactly its own
+    room.order = 1;
+    room.direct = false;
+    for(int w = 0; w < 6; ++w){
+      for(int v = 0; v < 6; ++v)
+        room.walls[v] = v == w ? 0.0f : 0.8f;
+      CHECK_EQUAL((float)er->setRoom(room), 5.0f);
+    }
+
+    TEST("EarlyReflections walls: distinct coefficients give each image its walls' product");
+    const double mixed[6] = {0.9, 0.6, 0.75, 0.5, 0.95, 0.3};
+    room.order = 5;
+    room.direct = false;
+    for(int v = 0; v < 6; ++v)
+      room.walls[v] = (float)mixed[v];
+    er->setRoom(room);
+    size_t n = wallImages(room, mixed, ref);
+    CHECK_EQUAL((float)er->getPatternCount(0), (float)n);
+    CHECK(matches(er, ref, n));
+    // the first-order image off the x = Lx wall (9, 1, 1) carries 0.6
+    const double src[3] = {1, 1, 1}, lis[3] = {3, 2, 1.4}, far[3] = {9, 1, 1};
+    room.order = 1;
+    er->setRoom(room);
+    bool found = false;
+    for(size_t m = 0; m < er->getPatternCount(0); ++m)
+      if(fabs(er->getPatternTime(0, m) - dist(far, lis) / 343.0) < 1e-7)
+        found = fabs(er->getPatternGain(0, m) - 0.6 * dist(src, lis) / dist(far, lis)) < 1e-6;
+    CHECK(found);
+    // walls out of range are clamped to 0 and 1
+    for(int v = 0; v < 6; ++v)
+      room.walls[v] = 2.0f;
+    room.reflection = 0.1f;
+    er->setRoom(room);
+    bool unit = true;
+    for(size_t m = 0; m < er->getPatternCount(0); ++m)
+      unit = unit && er->getPatternGain(0, m) > 0.1f;
+    CHECK(unit);
+    delete[] ref;
+    delete[] t;
+    delete[] g;
+    EarlyReflections::destroy(er);
+    EarlyReflections::destroy(st);
+    EarlyReflections::destroy(few);
   }
 
   void testRoom(){
@@ -655,6 +898,7 @@ public:
     testTaps();
     testProcess();
     testRoom();
+    testWalls();
     testScatter();
     testFade();
     testGroups();
