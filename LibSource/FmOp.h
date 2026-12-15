@@ -9,14 +9,15 @@
 /**
  * Six-operator FM in the manner of the Yamaha DX7: a sine-table operator
  * (FmOp), the DX7 envelope and level curves (FmEnvelope, FmPitchEnvelope),
- * the 32 algorithms with averaged feedback (FmAlgo), a voice with
- * pitch-dependent index limiting (FmVoice) and a DX7 voice sysex parser
- * (FmSysex, FmPatch).
+ * the 32 algorithms with averaged feedback, optionally oversampled
+ * through a halfband decimator (FmAlgo, FmHalfband), the DX7 LFO (FmLfo),
+ * a voice with pitch-dependent index limiting (FmVoice) and a DX7 voice
+ * sysex parser (FmSysex, FmPatch).
  *
- * The envelope, level, velocity and keyboard-scaling laws and their tables
- * are those of msfa (Raph Levien's Music Synthesizer for Android,
- * Apache-2.0; the tables Copyright 2012 Google Inc., under the Apache
- * License 2.0), fitted there to DX7 hardware, here in float. Levels are in
+ * The envelope, level, velocity, keyboard-scaling and LFO laws and their
+ * tables are those of msfa (Raph Levien's Music Synthesizer for Android,
+ * Apache-2.0; the tables Copyright 2012 and 2013 Google Inc., under the
+ * Apache License 2.0), fitted there to DX7 hardware, here in float. Levels are in
  * msfa's units, 256 to the octave (0.0235 dB): output level 99 with the
  * envelope at 99 is FmEnvelope::FULL, gain 1, and each output level step
  * is an eighth of an octave (0.753 dB).
@@ -58,6 +59,51 @@ public:
     if(obj)
       delete[] obj->table;
     delete obj;
+  }
+};
+
+/**
+ * A 2:1 halfband FIR decimator, 31 taps (8 coefficient pairs and the
+ * centre): passband to 0.4 of the output's Nyquist within 0.02 dB,
+ * stopband from 0.6 of it, 57 dB down. Designed by Parks-McClellan
+ * (remez, bands 0-0.2 and 0.3-0.5 of the input rate).
+ */
+class FmHalfband {
+public:
+  static constexpr int PAIRS = 8;
+  static constexpr int TAPS = 4 * PAIRS - 1;
+  /** Group delay in output samples */
+  static constexpr float DELAY = (TAPS - 1) / 4.0f;
+private:
+  float hist[2 * TAPS];
+  int pos = 0;
+  void push(float v){
+    hist[pos] = v;
+    hist[pos + TAPS] = v;
+    if(++pos == TAPS)
+      pos = 0;
+  }
+public:
+  FmHalfband(){
+    reset();
+  }
+  void reset(){
+    memset(hist, 0, sizeof(hist));
+    pos = 0;
+  }
+  /** Two input samples, a then b; one output */
+  float process(float a, float b){
+    static const float c[PAIRS] = {0.315678757f, -0.0984163785f, 0.0515217948f, -0.0297784522f,
+                                   0.0172049323f, -0.00942193859f, 0.0046465782f, -0.00210427764f};
+    push(a);
+    push(b);
+    // oldest to newest; the centre tap at TAPS / 2
+    const float* x = hist + pos;
+    constexpr int M = TAPS / 2;
+    float y = 0.5f * x[M];
+    for(int j = 0; j < PAIRS; ++j)
+      y += c[j] * (x[M - 1 - 2 * j] + x[M + 1 + 2 * j]);
+    return y;
   }
 };
 
@@ -149,6 +195,47 @@ public:
     state[1] = y1;
     phase = p;
   }
+  /**
+   * renderFeedback() at twice the sample rate, through the halfband
+   * decimator hb: the loop runs at 2x on the mean of the last four
+   * half-sample outputs, state[0] (oldest) to state[3], the same two
+   * sample periods msfa's two-output mean spans, and the output is
+   * band-limited to below half the sample rate (delayed by
+   * FmHalfband::DELAY samples). The modulation input is held across each
+   * pair of half-samples. The four-output mean's zeros at a half and a
+   * quarter of the 2x rate damp the loop where a two-output mean at 2x
+   * would let it turn noisy (feedback 6 at 2 kHz: 15 dB more alias).
+   */
+  void renderFeedback2x(const FmSineTable* t, float* out, const float* mod, float m0, float m1,
+                        float g0, float g1, float f0, float f1, float* state, FmHalfband& hb,
+                        size_t n){
+    float dg = (g1 - g0) / n;
+    float df = (f1 - f0) / n * 0.25f;
+    float dm = (m1 - m0) / n;
+    float g = g0, f = f0 * 0.25f, m = m0;
+    float y0 = state[0], y1 = state[1], y2 = state[2], y3 = state[3];
+    uint32_t p = phase;
+    uint32_t half = inc >> 1;
+    for(size_t i = 0; i < n; ++i){
+      g += dg;
+      f += df;
+      m += dm;
+      float pmIn = mod ? m * mod[i] : 0;
+      float a = g * t->lookup((p >> 8) + cycles(pmIn + f * (y0 + y1 + y2 + y3)));
+      float b = g * t->lookup(((p + half) >> 8) + cycles(pmIn + f * (y1 + y2 + y3 + a)));
+      y0 = y2;
+      y1 = y3;
+      y2 = a;
+      y3 = b;
+      out[i] = hb.process(a, b);
+      p += inc;
+    }
+    state[0] = y0;
+    state[1] = y1;
+    state[2] = y2;
+    state[3] = y3;
+    phase = p;
+  }
 };
 
 /**
@@ -223,8 +310,12 @@ private:
   float* buf[OPS];
   float* sum;
   size_t blockSize;
-  float fb[2];
+  // the feedback operator's last outputs: two at the sample rate, or
+  // four half-samples oversampled
+  float fb[4];
+  FmHalfband hb;
   int alg = 0;
+  bool oversample = false;
 
   FmAlgo(size_t bs): blockSize(bs){
     for(int k = 0; k < OPS; ++k)
@@ -254,9 +345,23 @@ public:
   int getAlgorithm() const {
     return alg;
   }
+  /**
+   * With on, a self-feedback operator runs at twice the sample rate
+   * (FmOp::renderFeedback2x()); the feedback loops of algorithms 4 and 6
+   * stay at the sample rate.
+   */
+  void setFeedbackOversampling(bool on){
+    if(on != oversample)
+      reset();
+    oversample = on;
+  }
+  bool getFeedbackOversampling() const {
+    return oversample;
+  }
   /** Clears the feedback state */
   void reset(){
-    fb[0] = fb[1] = 0;
+    fb[0] = fb[1] = fb[2] = fb[3] = 0;
+    hb.reset();
   }
   /** The last block's output of operator k + 1 (zeros if it was silent) */
   const float* getOperatorOutput(int k) const {
@@ -283,7 +388,7 @@ public:
         memset(buf[k], 0, n * sizeof(float));
         ops[k].phase += ops[k].inc * (uint32_t)n;
         if(k + 1 == r.fbTo)
-          fb[0] = fb[1] = 0;
+          reset();
         continue;
       }
       live |= 1 << k;
@@ -303,13 +408,24 @@ public:
         }
         mod = sum;
       }
-      if(k + 1 == r.fbTo && (f0 > 0 || f1 > 0))
-        ops[k].renderFeedback(t, buf[k], mod, a0[k], a1[k], g0[k], g1[k], f0, f1, fb, n);
-      else{
+      if(k + 1 == r.fbTo && (f0 > 0 || f1 > 0)){
+        if(oversample)
+          ops[k].renderFeedback2x(t, buf[k], mod, a0[k], a1[k], g0[k], g1[k], f0, f1, fb, hb, n);
+        else
+          ops[k].renderFeedback(t, buf[k], mod, a0[k], a1[k], g0[k], g1[k], f0, f1, fb, n);
+      }else{
         ops[k].render(t, buf[k], mod, a0[k], a1[k], g0[k], g1[k], n);
         if(k + 1 == r.fbTo){
-          fb[0] = n > 1 ? buf[k][n - 2] : fb[1];
-          fb[1] = buf[k][n - 1];
+          float prev = n > 1 ? buf[k][n - 2] : fb[oversample ? 3 : 1];
+          if(oversample){
+            // the 2x loop's four half-samples, each output held for two
+            fb[0] = fb[1] = prev;
+            fb[2] = fb[3] = buf[k][n - 1];
+            hb.reset();
+          }else{
+            fb[0] = prev;
+            fb[1] = buf[k][n - 1];
+          }
         }
       }
     }
@@ -665,6 +781,156 @@ struct FmPatch {
 };
 
 /**
+ * The DX7 LFO, after msfa (lfo.cc, dx7note.cc): speed, delay, six waves
+ * and key sync, its value x (0 to 1) and delay gain d (0 to 1) taken once
+ * a block. Speed s (0-99) runs at 25190424 q / 2^32 Hz, q = (165 s) >> 6
+ * (1 at speed 0) times 11, or 11 + (q - 160) / 16 from q 160: 1.61 Hz at
+ * speed 10, 5.81 at 35, 23.9 at 99. Delay is silent for half a span,
+ * then ramps over the other half (msfa's two rates); 0 is none. Pitch
+ * modulation is pmd d pms (x - 1/2) / 2^15 octaves, pmd = (PMD 165) >> 6
+ * and pms from PMS 0-7 by msfa's table, up to 1190 cents at PMD 99 and
+ * PMS 7 (triangle peak to centre). Amplitude modulation, which msfa
+ * leaves out, attenuates each operator by amd d (1 - x) times its AMS
+ * depth, amd = (AMD 165) >> 6 over 255, so the trough is at the LFO's
+ * low point and key sync starts at no attenuation: AMS 0-3 reach 0, 12,
+ * 24 and 48 dB at AMD 99. The DX7 documentation gives AMS no figures;
+ * those depths (a halving per AMS step below 3, 3 near silence) are an
+ * assumption, pending a hardware measurement.
+ */
+class FmLfo {
+public:
+  enum Wave { TRIANGLE, SAW_DOWN, SAW_UP, SQUARE, SINE, SAMPLE_HOLD };
+  /** The AMS 3 depth at AMD 99, in FmEnvelope units (8 octaves, 48 dB) */
+  static constexpr float AM_FULL = 2048;
+private:
+  float perSample = 0;   // phase, fractions of 2^32, a sample
+  float delayRate[2] = {0, 0};
+  float delayPos = 1;
+  uint32_t phase = 0;
+  uint8_t wave = TRIANGLE;
+  uint8_t rnd = 0;
+  bool sync = true;
+  float value = 0.5f;
+  float delayGain = 1;
+  float sr;
+
+public:
+  FmLfo(float sr = 48000): sr(sr){
+    setup(35, 0, TRIANGLE, true);
+  }
+  void setSampleRate(float s){
+    sr = s;
+  }
+  /** Speed s (0-99) in Hz */
+  static float rateHz(int s){
+    s = s < 0 ? 0 : s > 99 ? 99 : s;
+    int q = s == 0 ? 1 : (165 * s) >> 6;
+    q *= q < 160 ? 11 : 11 + ((q - 160) >> 4);
+    return (float)q * (25190424.0f / 4294967296.0f);
+  }
+  /** Delay d (0-99): the silent half's and the ramp's rates, in spans a second */
+  static void delayRates(int d, float rates[2]){
+    int a = 99 - (d < 0 ? 0 : d > 99 ? 99 : d);
+    if(a == 99){
+      rates[0] = rates[1] = 0;
+      return;
+    }
+    a = (16 + (a & 15)) << (1 + (a >> 4));
+    int a2 = a & 0xff80;
+    a2 = a2 < 0x80 ? 0x80 : a2;
+    rates[0] = (float)a * (25190424.0f / 4294967296.0f);
+    rates[1] = (float)a2 * (25190424.0f / 4294967296.0f);
+  }
+  /** The time from key-on to the end of the delay ramp, in seconds */
+  static float delaySeconds(int d){
+    float r[2];
+    delayRates(d, r);
+    return r[0] > 0 ? 0.5f / r[0] + 0.5f / r[1] : 0;
+  }
+  /** PMS 0-7 as msfa's sensitivity, 0-255 */
+  static int pitchSens(int pms){
+    static const uint8_t table[8] = {0, 10, 20, 33, 55, 92, 153, 255};
+    return table[pms & 7];
+  }
+  /** The peak pitch offset in octaves (x 0 or 1, delay done) of PMD 0-99 and PMS 0-7 */
+  static float pitchDepth(int pmd, int pms){
+    pmd = pmd < 0 ? 0 : pmd > 99 ? 99 : pmd;
+    return (float)((pmd * 165) >> 6) * (float)pitchSens(pms) * (0.5f / 32768);
+  }
+  /** The peak attenuation in FmEnvelope units of AMD 0-99 on an operator at AMS 0-3 */
+  static float ampDepth(int amd, int ams){
+    static const float scale[4] = {0, 0.25f, 0.5f, 1};
+    amd = amd < 0 ? 0 : amd > 99 ? 99 : amd;
+    return (float)((amd * 165) >> 6) * (1.0f / 255) * AM_FULL * scale[ams & 3];
+  }
+
+  void setup(int speed, int delay, int w, bool keySync){
+    perSample = rateHz(speed) / sr;
+    delayRates(delay, delayRate);
+    wave = (uint8_t)(w < 0 ? 0 : w > 5 ? 5 : w);
+    sync = keySync;
+  }
+  /** Restarts the delay and, with key sync, the wave at its top */
+  void keyOn(){
+    if(sync)
+      phase = (1u << 31) - 1;
+    delayPos = delayRate[0] > 0 ? 0 : 1;
+  }
+  /** Runs n samples, then takes the value and the delay gain */
+  void process(size_t n){
+    uint32_t step = (uint32_t)(perSample * (float)n * 4294967296.0f);
+    phase += step;
+    float u = (float)phase * (1.0f / 4294967296.0f);
+    uint32_t q = phase ^ (1u << 31);
+    switch(wave){
+    case TRIANGLE:
+      value = phase < (1u << 31) ? 2 * u : 2 - 2 * u;
+      break;
+    case SAW_DOWN:
+      value = 1 - (float)q * (1.0f / 4294967296.0f);
+      break;
+    case SAW_UP:
+      value = (float)q * (1.0f / 4294967296.0f);
+      break;
+    case SQUARE:
+      value = phase < (1u << 31) ? 1 : 0;
+      break;
+    case SINE:
+      value = 0.5f + 0.5f * sinf(2 * (float)M_PI * u);
+      break;
+    default:
+      if(phase < step)
+        rnd = (uint8_t)(rnd * 179 + 17);
+      value = (float)((rnd ^ 0x80) + 1) * (1.0f / 256);
+      break;
+    }
+    if(delayPos < 1){
+      float t = (float)n / sr;
+      delayPos += (delayPos < 0.5f ? delayRate[0] : delayRate[1]) * t;
+      delayGain = delayPos < 0.5f ? 0 : delayPos < 1 ? 2 * delayPos - 1 : 1;
+    }else{
+      delayGain = 1;
+    }
+  }
+  /** The wave, 0 to 1, at the last block's end */
+  float getValue() const {
+    return value;
+  }
+  /** The delay's gain, 0 to 1 */
+  float getDelayGain() const {
+    return delayGain;
+  }
+  /** The pitch offset in octaves of a patch's PMD and PMS */
+  float pitchOctaves(float depth) const {
+    return depth * delayGain * (2 * value - 1);
+  }
+  /** The attenuation in FmEnvelope units of a peak depth from ampDepth() */
+  float attenuation(float depth) const {
+    return depth * delayGain * (1 - value);
+  }
+};
+
+/**
  * DX7 voice sysex: a single voice (VCED, 163 bytes: F0 43 0n 00 01 1B,
  * 155 data bytes, checksum, F7) or a 32-voice bulk dump (VMEM, 4104 bytes:
  * F0 43 0n 09 20 00, 32 packed voices of 128 bytes, checksum, F7). Values
@@ -798,11 +1064,12 @@ private:
 /**
  * A six-operator voice playing an FmPatch: the operators' frequencies,
  * levels, velocity and keyboard scaling, envelopes and the pitch envelope
- * as on the DX7 (msfa's laws), through FmAlgo. The LFO is not modelled:
- * setPitchBend() takes pitch modulation from outside.
+ * as on the DX7 (msfa's laws), and the patch's LFO (FmLfo, one per voice,
+ * keyed by noteOn(): msfa has one for all voices, keyed by every note-on),
+ * through FmAlgo. setPitchBend() adds pitch modulation from outside.
  *
- * Envelopes and the index limit are evaluated once a block of at most
- * getBlockSize() samples, gains and indices ramped across it.
+ * Envelopes, the LFO and the index limit are evaluated once a block of at
+ * most getBlockSize() samples, gains and indices ramped across it.
  *
  * Index limiting: each operator's spectrum is taken to reach, by Carson's
  * rule, e = f + sum over its modulators m of (I_m + 1) e_m (I_m = 4 pi
@@ -818,11 +1085,40 @@ private:
  * periodic at every pitch. Feedback 7 (beta 2 pi) is noise-like at every
  * pitch, as in msfa.
  *
+ * Self-feedback past beta 1 (feedback 5 and up) is saw-like, its spectrum
+ * not band-limited by the index limit. setFeedbackMode() picks how it is
+ * treated: FEEDBACK_OVERSAMPLED (the default) runs a self-feedback
+ * operator at twice the sample rate through FmHalfband
+ * (FmOp::renderFeedback2x()), which keeps msfa's harmonics within 0.6 dB
+ * to feedback 5 (2.3 dB at 6) and takes feedback 6's alias at 2 kHz
+ * from -11.7 to -42 dB, A-weighted; feedback 6 and 7 are less noisy than
+ * msfa's at low notes, 7 still noise-like. FEEDBACK_SPECTRUM_LIMIT
+ * caps beta below 1, so that its harmonic at the limit stays small
+ * (feedbackIndexLimit()): within owl-fx-kb 12's alias target at every
+ * pitch, but feedback 5 to 7 then sound alike, smoother than the DX7's.
+ * FEEDBACK_DX7 is msfa's, the index limit alone. The feedback loops of
+ * algorithms 4 and 6 run at the sample rate in every mode.
+ *
  * The output is the sum of the carriers, each at most 1.
  */
 class FmVoice {
 public:
   static constexpr int OPS = FmAlgo::OPS;
+  enum FeedbackMode {
+    /** msfa's: the index limit alone */
+    FEEDBACK_DX7,
+    /** a self-feedback operator at twice the sample rate */
+    FEEDBACK_OVERSAMPLED,
+    /** self-feedback's index capped by its spectrum at the limit */
+    FEEDBACK_SPECTRUM_LIMIT
+  };
+  /**
+   * FEEDBACK_SPECTRUM_LIMIT's bound on exp(-k eta) at the harmonic k at
+   * the limit, in dB (feedbackIndexLimit()). The factors it leaves out put
+   * the harmonic itself a further 20 dB or more down; -30 holds feedback
+   * 6's alias to -53 dB, A-weighted, at the worst grid point.
+   */
+  static constexpr float FEEDBACK_HARMONIC_DB = -30;
 private:
   float sr;
   size_t blockSize;
@@ -836,21 +1132,27 @@ private:
   float baseHz[OPS];
   float gain[OPS];
   float alpha[OPS];
+  FmLfo lfo;
+  float pmDepth = 0;
+  float amDepth[OPS];
   float fbScale = 0;
   float fbNow = 0;
   float bend = 0;
   float limit;
   float outGain = 1;
   int note = 60;
+  int fbMode = FEEDBACK_OVERSAMPLED;
 
-  FmVoice(float sr, size_t bs, FmSineTable* shared): sr(sr), blockSize(bs){
+  FmVoice(float sr, size_t bs, FmSineTable* shared): sr(sr), blockSize(bs), lfo(sr){
     ownTable = shared == NULL;
     table = ownTable ? FmSineTable::create() : shared;
     algo = FmAlgo::create(bs);
+    algo->setFeedbackOversampling(true);
     limit = sr / 2;
     for(int k = 0; k < OPS; ++k){
       env[k].setSampleRate(sr);
       baseHz[k] = 0;
+      amDepth[k] = 0;
     }
     penv.setSampleRate(sr);
     patch.init();
@@ -953,6 +1255,36 @@ public:
   float getIndexLimit() const {
     return limit;
   }
+  void setFeedbackMode(int mode){
+    fbMode = mode;
+    algo->setFeedbackOversampling(mode == FEEDBACK_OVERSAMPLED);
+  }
+  int getFeedbackMode() const {
+    return fbMode;
+  }
+  /**
+   * The largest self-feedback index beta (below 1) for harmonic k at the
+   * limit: self-PM's harmonics are 2 J_k(k beta) / (k beta), and by
+   * Debye's asymptotic form J_k(k beta) falls as exp(-k eta), eta =
+   * atanh(u) - u, u = sqrt(1 - beta^2); beta is where that exponential
+   * alone meets FEEDBACK_HARMONIC_DB (Newton's method on u). 0 for k <= 1.
+   */
+  static float feedbackIndexLimit(float k){
+    if(k <= 1)
+      return 0;
+    float target = -FEEDBACK_HARMONIC_DB * (float)M_LN10 / 20 / k;
+    float u = target < 1 ? min(0.95f, cbrtf(3 * target)) : 1 - 2 * expf(-2 * (target + 1));
+    for(int i = 0; i < 6; ++i){
+      float eta = 0.5f * logf((1 + u) / (1 - u)) - u;
+      u -= (eta - target) * (1 - u * u) / (u * u);
+      u = u < 1e-4f ? 1e-4f : u > 1 - 1e-7f ? 1 - 1e-7f : u;
+    }
+    return sqrtf((1 - u) * (1 + u));
+  }
+  /** The LFO's state, which noteOn() keys */
+  const FmLfo& getLfo() const {
+    return lfo;
+  }
   /** Pitch offset in semitones (bend, LFO) for every operator */
   void setPitchBend(float semitones){
     bend = semitones;
@@ -984,6 +1316,11 @@ public:
     }
     penv.setup(patch.pitchRate, patch.pitchLevel);
     penv.keyOn();
+    lfo.setup(patch.lfoSpeed, patch.lfoDelay, patch.lfoWave, patch.lfoSync);
+    lfo.keyOn();
+    pmDepth = FmLfo::pitchDepth(patch.lfoPitchDepth, patch.pitchModSens);
+    for(int k = 0; k < OPS; ++k)
+      amDepth[k] = FmLfo::ampDepth(patch.lfoAmpDepth, patch.op[k].ampModSens);
   }
   void noteOff(){
     for(int k = 0; k < OPS; ++k)
@@ -1010,6 +1347,10 @@ public:
   float getModulationScale(int k) const {
     return alpha[k];
   }
+  /** The feedback scale (phase cycles a unit) after the index and spectrum limits */
+  float getFeedbackScale() const {
+    return fbNow;
+  }
   float getOperatorFrequency(int k) const {
     return ops[k].getFrequency(sr);
   }
@@ -1030,16 +1371,24 @@ public:
 
 private:
   void block(float* out, size_t n){
-    float shift = exp2f(penv.process(n) + bend * (1.0f / 12));
+    lfo.process(n);
+    float shift = exp2f(penv.process(n) + bend * (1.0f / 12) + lfo.pitchOctaves(pmDepth));
     float hz[OPS], g1[OPS], a1[OPS];
     for(int k = 0; k < OPS; ++k){
       hz[k] = baseHz[k] * shift;
       ops[k].setFrequency(hz[k], sr);
-      float l = env[k].process(n);
+      float l = env[k].process(n) - lfo.attenuation(amDepth[k]);
       g1[k] = l > FmEnvelope::FLOOR ? FmEnvelope::levelToGain(l) : 0;
     }
     const FmAlgo::Routing& r = FmAlgo::routing(patch.algorithm);
-    float fb1 = fbScale;
+    float fbCap = fbScale;
+    if(fbMode == FEEDBACK_SPECTRUM_LIMIT && fbScale > 0 && limit > 0 && r.fbTo == r.fbFrom){
+      float beta = 2 * (float)M_PI * fbScale * g1[r.fbTo - 1];
+      float bmax = feedbackIndexLimit(limit / hz[r.fbTo - 1]);
+      if(beta > bmax)
+        fbCap = fbScale * bmax / beta;
+    }
+    float fb1 = fbCap;
     float reach[OPS];
     for(int k = OPS - 1; k >= 0; --k){
       float e = 0, ie = 0;
@@ -1049,8 +1398,8 @@ private:
           ie += 2 * (float)M_PI * FmAlgo::MOD_CYCLES * g1[j] * reach[j];
         }
       float ife = 0;
-      if(k + 1 == r.fbTo && fbScale > 0)
-        ife = 2 * (float)M_PI * fbScale * g1[r.fbFrom - 1] * hz[k];
+      if(k + 1 == r.fbTo && fbCap > 0)
+        ife = 2 * (float)M_PI * fbCap * g1[r.fbFrom - 1] * hz[k];
       float s = 1;
       if(ife > 0)
         e += hz[k];
@@ -1058,7 +1407,7 @@ private:
         s = ie + ife > 0 ? max(0.0f, min(1.0f, (limit - hz[k] - e) / (ie + ife))) : 1;
       a1[k] = FmAlgo::MOD_CYCLES * s;
       if(k + 1 == r.fbTo)
-        fb1 = fbScale * s;
+        fb1 = fbCap * s;
       reach[k] = hz[k] + e + s * (ie + ife);
     }
     algo->process(ops, table, gain, g1, alpha, a1, fbNow, fb1, out, n);

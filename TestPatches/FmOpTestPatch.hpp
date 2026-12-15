@@ -16,7 +16,12 @@
  * subsets, against a double-precision network built from the DX7's
  * algorithm chart; feedback bounded and steady at every level and pitch;
  * the index limit's Carson reach; the sysex parser against an independent
- * packer.
+ * packer. The LFO: its rate per speed and its PMD/PMS pitch depth against
+ * msfa's figures (eval/refs/msfa), the delay against msfa's two rates,
+ * the waves and key sync, and the AMD/AMS depth in dB. The feedback
+ * modes: the DX7 and oversampled modes' harmonics against msfa's, feedback
+ * 6's aliasing in each mode, and the spectrum limit's index against the
+ * Bessel harmonics of self-PM.
  */
 class FmOpTestPatch : public TestPatch {
 public:
@@ -762,6 +767,326 @@ public:
       FmVoice::destroy(v);
       FmAlgo::destroy(algo);
       delete[] y;
+    }
+    {
+      TEST("FmLfo: rate per speed against msfa's figures");
+      // eval/refs/msfa figures (lfo.speed: nominal and measured agree)
+      const int speed[7] = {10, 20, 35, 50, 70, 85, 99};
+      const float hz[7] = {1.613f, 3.29f, 5.806f, 8.258f, 12.67f, 17.98f, 23.93f};
+      for(int i = 0; i < 7; ++i)
+        CHECK_CLOSE(FmLfo::rateHz(speed[i]), hz[i], hz[i] * 0.001f);
+      // run in 32-sample blocks: the triangle's rising crossings of 1/2
+      FmLfo lfo(SR);
+      for(int i = 0; i < 7; ++i){
+        lfo.setup(speed[i], 0, FmLfo::TRIANGLE, true);
+        lfo.keyOn();
+        const int blocks = (int)(10 * SR / 32);
+        float prev = 1;
+        int first = -1, last = -1, count = 0;
+        for(int b = 0; b < blocks; ++b){
+          lfo.process(32);
+          float x = lfo.getValue();
+          if(prev < 0.5f && x >= 0.5f){
+            if(first < 0)
+              first = b;
+            else
+              ++count;
+            last = b;
+          }
+          prev = x;
+        }
+        float measured = count * SR / (32.0f * (last - first));
+        CHECK_CLOSE(measured, hz[i], hz[i] * 0.01f);
+      }
+    }
+    {
+      TEST("FmLfo: waves, key sync and sample and hold");
+      FmLfo lfo(SR);
+      // key sync starts every wave at the triangle's top
+      // (the saws and the square just past their edges)
+      const float start[5] = {1, 1, 0, 0, 0.5f};
+      for(int w = 0; w < 5; ++w){
+        lfo.setup(99, 0, w, true);
+        lfo.keyOn();
+        lfo.process(1);
+        CHECK_CLOSE(lfo.getValue(), start[w], 0.01f);
+      }
+      // each wave's mean over whole periods, and its range
+      const float mean[6] = {0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f};
+      for(int w = 0; w < 6; ++w){
+        lfo.setup(50, 0, w, true);
+        lfo.keyOn();
+        double sum = 0, lo = 1, hi = 0;
+        const int n = 480000;
+        int levels = 0;
+        float prev = -1;
+        for(int i = 0; i < n; ++i){
+          lfo.process(1);
+          float x = lfo.getValue();
+          sum += x;
+          lo = min(lo, (double)x);
+          hi = max(hi, (double)x);
+          if(x != prev)
+            ++levels;
+          prev = x;
+        }
+        CHECK_CLOSE(sum / n, mean[w], w == 5 ? 0.1 : 0.02);
+        CHECK(lo >= 0 && hi <= 1);
+        if(w == 5){
+          // a new value once a period: 8.258 Hz for 10 s
+          CHECK(levels >= 80 && levels <= 84);
+        }
+      }
+      // without key sync, a key-on leaves the phase
+      lfo.setup(35, 0, FmLfo::SAW_UP, false);
+      lfo.process(1000);
+      float x = lfo.getValue();
+      lfo.keyOn();
+      lfo.process(1);
+      CHECK_CLOSE(lfo.getValue(), x, 0.001f);
+    }
+    {
+      TEST("FmLfo: delay, silent for half its span, then a ramp");
+      // msfa's rates: delay 99, a = 32 and 128; delay 50, a = 272 and 256
+      // (25190424 a / 2^32 spans a second)
+      const float unit = 25190424.0f / 4294967296.0f;
+      const int d[2] = {99, 50};
+      const float a1[2] = {32, 272}, a2[2] = {128, 256};
+      FmLfo lfo(SR);
+      for(int i = 0; i < 2; ++i){
+        float silent = 0.5f / (a1[i] * unit), ramp = 0.5f / (a2[i] * unit);
+        CHECK_CLOSE(FmLfo::delaySeconds(d[i]), silent + ramp, 0.001f);
+        lfo.setup(35, d[i], FmLfo::TRIANGLE, true);
+        lfo.keyOn();
+        const int blocks = (int)((silent + ramp + 0.2f) * SR / 32);
+        bool ok = true;
+        for(int b = 1; b <= blocks; ++b){
+          lfo.process(32);
+          float t = b * 32 / SR;
+          float want = t < silent ? 0 : t < silent + ramp ? (t - silent) / ramp : 1;
+          if(fabsf(lfo.getDelayGain() - want) > 32 / SR / ramp + 1e-3f)
+            ok = false;
+        }
+        CHECK(ok);
+      }
+      // delay 0 is none
+      lfo.setup(35, 0, FmLfo::TRIANGLE, true);
+      lfo.keyOn();
+      lfo.process(32);
+      CHECK_EQUAL(lfo.getDelayGain(), 1.0f);
+    }
+    {
+      TEST("FmVoice: LFO pitch depth, PMD and PMS, in cents");
+      // msfa figures' nominal depths at PMD 99, PMS 1-7 (lfo.depth)
+      const float cents[7] = {46.7f, 93.4f, 154, 257, 430, 714, 1190};
+      for(int s = 1; s <= 7; ++s)
+        CHECK_CLOSE(FmLfo::pitchDepth(99, s) * 1200, cents[s - 1], cents[s - 1] * 0.003f);
+      CHECK_EQUAL(FmLfo::pitchDepth(99, 0), 0.0f);
+      // PMD scales it: (50 165) >> 6 = 128 of 255
+      CHECK_CLOSE(FmLfo::pitchDepth(50, 7), FmLfo::pitchDepth(99, 7) * 128 / 255, 1e-6f);
+      // through the voice: the square wave at PMD 99, PMS 7 moves every
+      // operator by +-1190 cents; the delay holds it at the note
+      uint8_t ol[6] = {99, 0, 0, 0, 0, 0};
+      FmPatch p = flatPatch(1, ol);
+      p.lfoPitchDepth = 99;
+      p.pitchModSens = 7;
+      p.lfoWave = FmLfo::SQUARE;
+      p.lfoSpeed = 20;
+      FmVoice* v = FmVoice::create(SR, 32, table);
+      v->setPatch(p);
+      v->noteOn(69, 127);
+      float lo = 1e9f, hi = 0;
+      float y[32];
+      for(int b = 0; b < (int)(SR / 32); ++b){
+        v->generate(FloatArray(y, 32));
+        float f = v->getOperatorFrequency(0);
+        lo = min(lo, f);
+        hi = max(hi, f);
+      }
+      CHECK_CLOSE(1200 * log2f(hi / 440), 1190, 2);
+      CHECK_CLOSE(1200 * log2f(lo / 440), -1190, 2);
+      p.lfoDelay = 60;
+      v->setPatch(p);
+      v->noteOn(69, 127);
+      bool still = true;
+      for(int b = 0; b < (int)(0.1f * SR / 32); ++b){
+        v->generate(FloatArray(y, 32));
+        if(fabsf(v->getOperatorFrequency(0) - 440) > 0.01f)
+          still = false;
+      }
+      CHECK(still);
+      FmVoice::destroy(v);
+    }
+    {
+      TEST("FmVoice: LFO amplitude depth, AMD and AMS, in dB");
+      // AMS 0-3 at AMD 99: 0, 12, 24 and 48 dB (AM_FULL, 8 octaves, at AMS 3)
+      const float db[4] = {0, 12.041f, 24.082f, 48.165f};
+      for(int s = 0; s < 4; ++s)
+        CHECK_CLOSE(FmLfo::ampDepth(99, s) * 6.0206f / FmEnvelope::UNITS_PER_OCTAVE, db[s], 0.01f);
+      CHECK_CLOSE(FmLfo::ampDepth(50, 3), FmLfo::ampDepth(99, 3) * 128 / 255, 1e-3f);
+      // through the voice: the square wave swings each operator's gain by
+      // its AMS depth; the LFO's top (key sync) is no attenuation
+      uint8_t ol[6] = {99, 99, 99, 99, 0, 0};
+      FmPatch p = flatPatch(32, ol);
+      p.lfoAmpDepth = 99;
+      p.lfoWave = FmLfo::SQUARE;
+      p.lfoSpeed = 20;
+      for(int k = 0; k < 4; ++k)
+        p.op[k].ampModSens = (uint8_t)k;
+      FmVoice* v = FmVoice::create(SR, 32, table);
+      v->setPatch(p);
+      v->noteOn(69, 127);
+      float y[32];
+      // past the attack
+      for(int b = 0; b < (int)(0.05f * SR / 32); ++b)
+        v->generate(FloatArray(y, 32));
+      float top[4], bottom[4];
+      for(int k = 0; k < 4; ++k)
+        top[k] = bottom[k] = v->getOperatorGain(k);
+      for(int b = 0; b < (int)(SR / 32); ++b){
+        v->generate(FloatArray(y, 32));
+        for(int k = 0; k < 4; ++k){
+          top[k] = max(top[k], v->getOperatorGain(k));
+          bottom[k] = min(bottom[k], v->getOperatorGain(k));
+        }
+      }
+      for(int k = 0; k < 4; ++k){
+        CHECK_CLOSE(top[k], 1.0f, 1e-4f);
+        CHECK_CLOSE(20 * log10f(top[k] / bottom[k]), db[k], 0.05f);
+      }
+      FmVoice::destroy(v);
+    }
+    {
+      TEST("FmVoice: oversampled feedback keeps msfa's harmonics");
+      // eval/refs/msfa figures (feedback): op 6 alone in algorithm 32,
+      // note 57, velocity 100, harmonics 2-8 in dB from the fundamental
+      static const float msfa[7][7] = {
+        {-120, -120, -120, -120, -120, -120, -120},
+        {-26.2f, -48.9f, -70.1f, -90.5f, -110, -120, -120},
+        {-20.2f, -37.0f, -52.2f, -66.7f, -80.6f, -94.2f, -108},
+        {-14.4f, -25.4f, -34.9f, -43.6f, -51.8f, -59.7f, -67.4f},
+        {-9.37f, -15.4f, -20.1f, -24.1f, -27.6f, -30.8f, -33.8f},
+        {-6.99f, -11.1f, -14.1f, -16.5f, -18.4f, -20.1f, -21.7f},
+        {-4.11f, -9.82f, -12.8f, -14.9f, -16.4f, -17.7f, -19.4f}};
+      uint8_t ol6[6] = {0, 0, 0, 0, 0, 99};
+      FmVoice* v = FmVoice::create(SR, 32, table);
+      const size_t n = 24000;
+      float* y = new float[n];
+      // worst |dB| from msfa: DX7 mode, oversampled to feedback 5, and 6
+      double worst[3] = {0, 0, 0};
+      for(int mode = 0; mode < 2; ++mode){
+        for(int fb = 0; fb <= 6; ++fb){
+          FmPatch p = flatPatch(32, ol6);
+          p.feedback = (uint8_t)fb;
+          v->reset();
+          v->setPatch(p);
+          v->setFeedbackMode(mode ? FmVoice::FEEDBACK_OVERSAMPLED : FmVoice::FEEDBACK_DX7);
+          v->noteOn(57, 100);
+          v->generate(FloatArray(y, n));
+          v->generate(FloatArray(y, n));
+          // 220 Hz: 110 whole periods in 24000 samples
+          double a1 = toneAmp(y, n, 220, SR);
+          for(int k = 2; k <= 8; ++k){
+            double h = max(db(toneAmp(y, n, 220 * k, SR) / a1), -120.0);
+            double want = msfa[fb][k - 2];
+            // below -60 dB, the sine table's error and float rounding
+            int w = mode == 0 ? 0 : fb <= 5 ? 1 : 2;
+            if(want > -60)
+              worst[w] = max(worst[w], fabs(h - want));
+          }
+        }
+      }
+      // measured 0.05, 0.4 and 2.3 dB (feedback 6's second harmonic, -6.4
+      // against msfa's -4.1)
+      bool ok = worst[0] < 0.3 && worst[1] < 1 && worst[2] < 3;
+      CHECK(ok);
+      if(!ok)
+        debugMessage("worst dB from msfa: DX7, oversampled to 5, at 6", (float)worst[0], (float)worst[1],
+                     (float)worst[2]);
+      FmVoice::destroy(v);
+      delete[] y;
+    }
+    {
+      TEST("FmVoice: feedback 6's aliasing at 2 kHz in each feedback mode");
+      // f0 = 48000 7 / 170 Hz: 7 periods in 170 samples, and fs / f0 not
+      // whole, so the aliases fall between the harmonics; the power off
+      // them against the total, after 0.1 s
+      const float f0 = SR * 7 / 170;
+      const size_t n = 170 * 60, warm = 4800;
+      float* y = new float[n + warm];
+      uint8_t ol6[6] = {0, 0, 0, 0, 0, 99};
+      FmPatch p = flatPatch(32, ol6);
+      p.feedback = 6;
+      FmVoice* v = FmVoice::create(SR, 32, table);
+      double off[3];
+      for(int mode = 0; mode < 3; ++mode){
+        v->reset();
+        v->setPatch(p);
+        v->setFeedbackMode(mode);
+        v->setPitchBend(12 * log2f(f0 / 440));
+        v->noteOn(69, 127);
+        v->generate(FloatArray(y, n + warm));
+        const float* x = y + warm;
+        double total = 0, on = 0;
+        for(size_t i = 0; i < n; ++i)
+          total += (double)x[i] * x[i];
+        total /= n;
+        for(int k = 0; k * f0 <= SR / 2; ++k){
+          double a = toneAmp(x, n, f0 * k, SR);
+          on += k == 0 ? a * a / 4 : a * a / 2;
+        }
+        off[mode] = 10 * log10(max(total - on, 1e-30) / total);
+      }
+      // oversampling takes 20 dB or more off msfa's, the spectrum limit
+      // puts it below -70
+      bool ok = off[FmVoice::FEEDBACK_OVERSAMPLED] < off[FmVoice::FEEDBACK_DX7] - 20 &&
+        off[FmVoice::FEEDBACK_SPECTRUM_LIMIT] < -70;
+      CHECK(ok);
+      if(!ok)
+        debugMessage("off-harmonic dB: DX7, oversampled, limited", (float)off[0], (float)off[1], (float)off[2]);
+      FmVoice::destroy(v);
+      delete[] y;
+    }
+    {
+      TEST("FmVoice: the spectrum limit's index against self-PM's harmonics");
+      // harmonic k of 2 J_k(k beta) / (k beta) at the limit's beta: below
+      // FEEDBACK_HARMONIC_DB, the Debye exponential's bound, by the
+      // factors it leaves out; and Debye's exponent matches the bound
+      const int ks[5] = {6, 8, 12, 24, 48};
+      for(int k : ks){
+        float b = FmVoice::feedbackIndexLimit((float)k);
+        CHECK(b > 0 && b < 1);
+        double u = sqrt(1 - (double)b * b);
+        double eta = atanh(u) - u;
+        CHECK_CLOSE(-20 * k * eta / log(10), FmVoice::FEEDBACK_HARMONIC_DB, 0.05);
+        if(k * b <= 10){
+          double h = db(2 * fabs(besselJ(k, k * b)) / (k * b));
+          CHECK(h < FmVoice::FEEDBACK_HARMONIC_DB - 10);
+        }
+      }
+      CHECK_EQUAL(FmVoice::feedbackIndexLimit(1), 0.0f);
+      CHECK(FmVoice::feedbackIndexLimit(480) > 0.9f);
+      // a low note keeps feedback 4 (beta pi / 4) as it is, and caps 6 at
+      // the limit's beta; the other modes leave 6 alone
+      uint8_t ol6[6] = {0, 0, 0, 0, 0, 99};
+      FmPatch p = flatPatch(32, ol6);
+      p.feedback = 4;
+      FmVoice* v = FmVoice::create(SR, 32, table);
+      v->setFeedbackMode(FmVoice::FEEDBACK_SPECTRUM_LIMIT);
+      v->setPatch(p);
+      v->noteOn(45, 127);
+      heldGain(v, 960);
+      CHECK_EQUAL(v->getFeedbackScale(), FmVoice::feedbackScale(4));
+      p.feedback = 6;
+      v->setPatch(p);
+      v->noteOn(45, 127);
+      heldGain(v, 960);
+      float beta = 2 * (float)M_PI * v->getFeedbackScale() * v->getOperatorGain(5);
+      CHECK_CLOSE(beta, FmVoice::feedbackIndexLimit(SR / 2 / v->getOperatorFrequency(5)), 1e-4f);
+      v->setFeedbackMode(FmVoice::FEEDBACK_OVERSAMPLED);
+      heldGain(v, 960);
+      CHECK_EQUAL(v->getFeedbackScale(), FmVoice::feedbackScale(6));
+      FmVoice::destroy(v);
     }
     {
       TEST("FmVoice: release, isActive and chunked generate");
