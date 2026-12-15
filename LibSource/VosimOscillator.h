@@ -2,6 +2,7 @@
 #define __VosimOscillator_h
 
 #include "Oscillator.h"
+#include "SineOscillator.h"
 #include "PolyBlepOscillator.h"
 #include "SineOscillator.h"
 
@@ -37,7 +38,7 @@ public:
     return formant1->getFrequency();
   }
   float getFormant2(){
-    return formant1->getFrequency();
+    return formant2->getFrequency();
   }
   void setFormant1(float frequency){
     formant1->setFrequency(frequency);
@@ -75,10 +76,10 @@ public:
     const float waveshape = this->waveshape;
     float phase = this->phase;
     while(len--){
-      sample = getSample(phase, waveshape) * (1 - 0.4f*waveshape);
+      sample = getSample(phase, waveshape);
       s1 = formant1->generate();
       s2 = formant2->generate();
-      *out++ = (s1*s1 + s2*s2)*sample;
+      *out++ = (s1*s1 + s2*s2)*sample - 1;
       phase += incr;
       if(phase >= end_phase){
 	phase -= (end_phase - begin_phase);
@@ -97,10 +98,10 @@ public:
     const float waveshape = this->waveshape;
     float phase = this->phase;
     while(len--){
-      sample = getSample(phase, waveshape) * (1 - 0.4f*waveshape);
+      sample = getSample(phase, waveshape);
       s1 = formant1->generate();
       s2 = formant2->generate();
-      *out++ = (s1*s1 + s2*s2)*sample;
+      *out++ = (s1*s1 + s2*s2)*sample - 1;
       phase += incr * (1 + *fm++);
       if(phase >= end_phase){
 	phase -= (end_phase - begin_phase);
