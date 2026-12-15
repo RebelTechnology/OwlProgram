@@ -83,9 +83,15 @@
  * just under r = 1; r above 1 self-oscillates (the Devil Fish range), the
  * tanh setting its level. setFeedbackHighpass(0) leaves the highpass out
  * (r = 1 the onset at every cutoff, but the passband then falls as
- * 1 / (1 + k)). The oscillation is on the cutoff within 1 cent up to
- * r = 1.25 and 2 cents at 1.5; harder saturation pulls it further (about
- * 15 cents at r = 2 and 7.7 kHz).
+ * 1 / (1 + k)). setResonanceCompensation(true) keeps the highpass and
+ * scales k instead, to k_c(q) r with k_c the critical feedback (the gain
+ * at which the loop's gain at its -180 degree point is unity), tabulated
+ * as k_c / 17 / (1 + q) over q / (1 + q) beside the tuning (within
+ * 0.25%): r = 1 is then the onset at every cutoff. k_c rises fast below
+ * fh (59 at 30 Hz with fh at 150 Hz), and so does the resonant peak's gain
+ * over the passband's. The oscillation is on the cutoff within 1 cent up
+ * to r = 1.25 and 2 cents at 1.5; harder saturation pulls it further
+ * (about 15 cents at r = 2 and 7.7 kHz).
  *
  * Aliasing: the tanh runs at the sample rate, so its harmonics fold when
  * the ladder lets them through. Sines of 0.5 at drive 4 and resonance 0.95
@@ -107,7 +113,8 @@
  *
  * Cost: about 35 floating-point operations a sample, one of them a divide,
  * on a serial chain through the loop; a coefficient update (a tangent, a
- * table lookup, six divides; a second tangent when fh changes) per block
+ * table lookup, six divides, a seventh and a second lookup with the
+ * resonance compensation; a second tangent when fh changes) per block
  * after a change, or per SUBBLOCK samples in the modulated form. The
  * high-quality mode runs the ladder twice a sample and twelve allpass
  * sections, about 110 operations: on the host bench 2.3 times the 1x cost
@@ -135,6 +142,14 @@ private:
     0.367832341f, 0.352154115f, 0.337394431f, 0.323566692f, 0.310665596f, 0.298670102f,
     0.287546775f, 0.277253123f, 0.267740686f, 0.258957682f, 0.250851169f, 0.243368689f,
     0.236459476f, 0.230075260f, 0.224170765f};
+  // k_c(q) / 17 / (1 + q), k_c the critical feedback, at q / (1 + q) = i / 32
+  static constexpr float ONSET[TABLE_SIZE] = {
+    1.000000000f, 1.014662243f, 1.033134705f, 1.056061076f, 1.084214023f, 1.118522902f,
+    1.160107047f, 1.210315358f, 1.270772728f, 1.343433506f, 1.430641648f, 1.535196336f,
+    1.660420752f, 1.810230339f, 1.989195460f, 2.202592167f, 2.456434061f, 2.757478460f,
+    3.113201299f, 3.531737650f, 4.021787935f, 4.592493426f, 5.253287842f, 6.013734083f,
+    6.883356153f, 7.871476033f, 8.987063868f, 10.238607756f, 11.634007077f, 13.180491075f,
+    14.884562447f, 16.751964300f, 18.787667853f};
 
   // the halfband's allpass coefficients, its even and odd branches (an
   // elliptic polyphase IIR halfband: 6 coefficients, transition 0.04 of the
@@ -177,6 +192,7 @@ private:
   State st = {};
   Oversampler ov = {};
   bool hq = false;
+  bool compensated = false;
   bool dirty = true;
 
   static float saturate(float x){
@@ -214,7 +230,13 @@ private:
     c.w3 = d3 + c.e3 * c.w4;
     c.w2 = d2 + c.e2 * c.w3;
     c.w1 = d1 + c.e1 * c.w2;
-    c.kh = K_CRITICAL * resonance * c.hpGain;
+    if(compensated){
+      // k_c / 17 = ONSET (1 + q), 1 + q = (gh + wc) / wc
+      float onset = ONSET[i] + frac * (ONSET[i + 1] - ONSET[i]);
+      c.kh = K_CRITICAL * resonance * onset * (gh + wc) / wc * c.hpGain;
+    }else{
+      c.kh = K_CRITICAL * resonance * c.hpGain;
+    }
     c.loopInv = 1.0f / (1.0f + c.kh * c.w4);
     c.drive = drive;
   }
@@ -301,7 +323,8 @@ public:
     return cutoff;
   }
 
-  /** Resonance r in [0, MAX_RESONANCE]: k = 17 r */
+  /** Resonance r in [0, MAX_RESONANCE]: k = 17 r, or k = k_c r with the
+   * resonance compensation */
   void setResonance(float r){
     resonance = r < 0 ? 0 : (r > MAX_RESONANCE ? MAX_RESONANCE : r);
     dirty = true;
@@ -344,6 +367,18 @@ public:
 
   bool isHighQuality() const {
     return hq;
+  }
+
+  /** The resonance compensation: k = k_c r, so that r = 1 is the onset of
+   * oscillation at every cutoff, with the feedback highpass in; off by
+   * default (k = 17 r, Open303's) */
+  void setResonanceCompensation(bool on){
+    compensated = on;
+    dirty = true;
+  }
+
+  bool isResonanceCompensated() const {
+    return compensated;
   }
 
   void reset(){

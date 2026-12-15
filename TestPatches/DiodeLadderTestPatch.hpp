@@ -15,7 +15,8 @@
  * 1.115), and r = 0.98 rings down. Huge, noisy input with full drive and
  * resonance and a random cutoff per sample stays finite and bounded. Output
  * does not depend on the block length (per-block and modulated forms), and
- * reset() gives a fresh filter.
+ * reset() gives a fresh filter. With the resonance compensation and the
+ * highpass in, r = 0.97 rings down and 1.03 oscillates from 60 Hz to 8 kHz.
  *
  * The high-quality mode: the response is the prototype's at twice the rate
  * within 0.02 dB up to 15 kHz (the halfbands flat there), the oscillation on
@@ -189,6 +190,34 @@ public:
         for(size_t i = 0; i < N; ++i)
           peak = max(peak, fabsf(buf[i]));
         CHECK(rms(buf + N - 4800, 4800) < 1e-4f * peak);
+      }
+      delete[] buf;
+    }
+    {
+      TEST("compensated onset");
+      // r = 1 the onset at every cutoff, with the highpass in: 0.97 rings
+      // down, 1.03 oscillates (at a low level, so near the onset); at 1x
+      // and 2x
+      DiodeLadder d(SR);
+      d.setResonanceCompensation(true);
+      CHECK(d.isResonanceCompensated());
+      float* buf = new float[4 * N];
+      for(int hq = 0; hq < 2; ++hq){
+        d.setHighQuality(hq);
+        for(float fc : {60.0f, 150.0f, 400.0f, 1000.0f, 2000.0f, 8000.0f}){
+          d.setCutoff(fc);
+          d.setResonance(0.97f);
+          kick(d, buf, 4 * N, 0.5f);
+          float a = rms(buf, N / 4), b = rms(buf + 3 * N, N);
+          debugMessage("0.97: cutoff, early, late", fc, a, b);
+          CHECK(a > 0 && b < 0.01f * a);
+          d.setResonance(1.03f);
+          kick(d, buf, 4 * N, 0.5f);
+          a = rms(buf + N, N);
+          b = rms(buf + 3 * N, N);
+          debugMessage("1.03: cutoff, early, late", fc, a, b);
+          CHECK(b > 1e-3f && b > 0.9f * a);
+        }
       }
       delete[] buf;
     }
