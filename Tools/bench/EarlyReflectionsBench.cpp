@@ -4,7 +4,9 @@
  * shoebox room to order 3 (62 images per output, fewer taps where two share a sample), and the same room during
  * a size crossfade (both tables rendered); then the same tables with their
  * taps in filtered groups (scatter: tap m in group m % 4; room: one group
- * per reflection order, three groups), to show the groups' cost. Prints taps per output, ns and
+ * per reflection order, three groups), to show the groups' cost; and the
+ * scattered tables with the blocked render (setBlockedRender()), settled and
+ * fading. Prints taps per output, ns and
  * timestamp counter cycles (x86 only; the TSC runs at the nominal clock, not
  * the boosted one) per sample, cycles per tap, and the cost of one setter
  * (scatter() or setRoom()). Relative figures for one machine only: device
@@ -61,18 +63,19 @@ static Cost best(long count, F f){
   return c;
 }
 
-enum Kind { SCATTER, ROOM, FADING };
+enum Kind { SCATTER, ROOM, FADING, SCATTER_FADING };
 
 // filtered groups: 0 for none
 
-static void run(const char* name, Kind kind, size_t taps, size_t outputs, size_t groups = 0){
+static void run(const char* name, Kind kind, size_t taps, size_t outputs, size_t groups = 0, bool blocked = false){
   EarlyReflections* er = EarlyReflections::create(SR, 0.15f, 256, outputs);
+  er->setBlockedRender(blocked);
   EarlyReflections::Room room;
   room.groups = groups ? (int)groups : 1;
   for(size_t j = 0; j < groups; ++j)
     er->setGroupFilter(j, 0.9f - 0.1f * j, 0.5f - 0.1f * j, 2000.0f + 1000.0f * j);
   auto setup = [&](int r){
-    if(kind == SCATTER){
+    if(kind == SCATTER || kind == SCATTER_FADING){
       er->scatter(taps, 0.08f, EarlyReflections::DECAY, 0.3f, r);
       if(groups){
         // the scattered pattern again, tap m in group m % groups
@@ -98,8 +101,9 @@ static void run(const char* name, Kind kind, size_t taps, size_t outputs, size_t
     in[i] = (float)((i * 7919) % 113) / 113.0f - 0.5f;
   er->process(in, left, BLOCK);
   // FADING: a fade longer than the run, so every block renders two tables
-  er->setFadeLength(kind == FADING ? 1u << 30 : 0);
-  if(kind == FADING)
+  const bool fading = kind == FADING || kind == SCATTER_FADING;
+  er->setFadeLength(fading ? 1u << 30 : 0);
+  if(fading)
     er->setSize(1.1f);
   Cost c = best(SAMPLES, [&]{
     for(long i = 0; i < SAMPLES; i += BLOCK){
@@ -139,5 +143,14 @@ int main(){
   run("scatter 64 taps, 4 groups", SCATTER, 64, 2, 4);
   run("room order 3, 3 groups", ROOM, 0, 2, 3);
   run("room order 3, 3 groups, fading", FADING, 0, 2, 3);
+  for(size_t n : counts){
+    char name[40];
+    snprintf(name, sizeof(name), "scatter %zu taps 80ms, blocked", n);
+    run(name, SCATTER, n, 1, 0, true);
+  }
+  run("scatter 256 taps 80ms", SCATTER, 256, 2);
+  run("scatter 256 taps 80ms, blocked", SCATTER, 256, 2, 0, true);
+  run("scatter 256 taps, fading", SCATTER_FADING, 256, 2);
+  run("scatter 256 taps, fading, blocked", SCATTER_FADING, 256, 2, 0, true);
   return 0;
 }

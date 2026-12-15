@@ -15,6 +15,8 @@
  * DECAY / REVERSE / GATE envelopes, seeds. Fades: a change while running
  * is the sin^2 blend of the old and new tables, a change during a fade
  * follows it, and with no fade or before running a change is immediate.
+ * Blocked render: the same output to float rounding at every block length,
+ * across the line's wrap and through a fade; filtered tables unchanged.
  */
 class EarlyReflectionsTestPatch : public TestPatch {
 public:
@@ -549,6 +551,106 @@ public:
     EarlyReflections::destroy(room);
   }
 
+  /** Noise through a and b, n samples in blocks of len: the largest difference of both outputs */
+  static float compare(EarlyReflections* a, EarlyReflections* b, size_t n, size_t len, float* peak){
+    float* x = new float[n];
+    float* y[4];
+    for(size_t c = 0; c < 4; ++c)
+      y[c] = new float[n];
+    RandomSource rng(11);
+    for(size_t i = 0; i < n; ++i)
+      x[i] = rng.nextBipolar();
+    for(size_t i = 0; i < n; i += len){
+      size_t m = min(len, n - i);
+      a->process(x + i, y[0] + i, y[1] + i, m);
+      b->process(x + i, y[2] + i, y[3] + i, m);
+    }
+    float worst = 0;
+    *peak = 0;
+    for(size_t i = 0; i < n; ++i){
+      worst = max(worst, max(fabsf(y[0][i] - y[2][i]), fabsf(y[1][i] - y[3][i])));
+      *peak = max(*peak, fabsf(y[0][i]));
+    }
+    delete[] x;
+    for(size_t c = 0; c < 4; ++c)
+      delete[] y[c];
+    return worst;
+  }
+
+  void testBlocked(){
+    TEST("EarlyReflections blocked render: the default's output to float rounding");
+    // 0.15 s: an 8192-sample line, so 40000 samples wrap it four times
+    EarlyReflections* plain = EarlyReflections::create(SR, 0.15f, 256, 2);
+    EarlyReflections* fast = EarlyReflections::create(SR, 0.15f, 256, 2);
+    CHECK(!fast->isBlockedRender());
+    fast->setBlockedRender(true);
+    CHECK(fast->isBlockedRender());
+    const size_t counts[] = {1, 3, 4, 5, 203, 256};
+    const size_t lens[] = {1, 7, 32, 64, 65, 100, 128};
+    for(size_t count : counts){
+      for(size_t len : lens){
+        EarlyReflections* both[] = {plain, fast};
+        for(EarlyReflections* e : both){
+          e->clear();
+          e->setFadeLength(0);
+          e->scatter(count, 0.14f, EarlyReflections::GATE, 0, 7);
+        }
+        float peak;
+        float worst = compare(plain, fast, 40000, len, &peak);
+        CHECK(worst < 1e-6f * max(peak, 1.0f));
+        if(!(worst < 1e-6f * max(peak, 1.0f)))
+          debugMessage("taps, block, worst", (float)count, (float)len, worst);
+      }
+    }
+    // the impulse response is still the table, tap for tap
+    fast->setFadeLength(0);
+    fast->scatter(203, 0.08f, EarlyReflections::DECAY, 0.3f, 5);
+    float* h = new float[6000];
+    float* ref = new float[6000];
+    memset(ref, 0, 6000 * sizeof(float));
+    for(size_t m = 0; m < fast->getTapCount(1); ++m)
+      ref[fast->getTapOffset(1, m)] += fast->getTapGain(1, m);
+    impulse(fast, h, 6000, 64, 1);
+    float worst = 0;
+    for(size_t i = 0; i < 6000; ++i)
+      worst = max(worst, fabsf(h[i] - ref[i]));
+    CHECK(worst < 1e-7f);
+
+    TEST("EarlyReflections blocked render: through a table fade");
+    EarlyReflections* both[] = {plain, fast};
+    for(EarlyReflections* e : both){
+      e->clear();
+      e->setFadeLength(0);
+      e->scatter(256, 0.14f, EarlyReflections::REVERSE, 0.2f, 3);
+      e->setFadeLength(2048);
+      float in[128], l[128], r[128];
+      memset(in, 0, sizeof(in));
+      e->process(in, l, r, 128);
+      e->setSize(0.7f);
+      CHECK(e->isFading());
+    }
+    float peak;
+    worst = compare(plain, fast, 6000, 128, &peak);
+    CHECK(worst < 1e-6f * max(peak, 1.0f));
+    CHECK(!fast->isFading());
+
+    TEST("EarlyReflections blocked render: a filtered table renders as without it");
+    for(EarlyReflections* e : both){
+      e->clear();
+      e->setFadeLength(0);
+      EarlyReflections::Room room;
+      room.groups = 3;
+      e->setRoom(room);
+      e->setGroupFilter(1, 0.8f, 0.3f, 3000);
+    }
+    worst = compare(plain, fast, 20000, 64, &peak);
+    CHECK(worst == 0);
+    delete[] h;
+    delete[] ref;
+    EarlyReflections::destroy(plain);
+    EarlyReflections::destroy(fast);
+  }
+
   EarlyReflectionsTestPatch(){
     testTaps();
     testProcess();
@@ -556,5 +658,6 @@ public:
     testScatter();
     testFade();
     testGroups();
+    testBlocked();
   }
 };
