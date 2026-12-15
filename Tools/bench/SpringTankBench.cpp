@@ -4,7 +4,9 @@
  * low-chirp branch alone (an OWL2 candidate) and a 50-section lite tank, at
  * a fractional stretch (fc 4300 Hz, Thiran) and an integer one (fc 4000 Hz,
  * k = 6), and the same with the downsampled low branch (createDownsampled():
- * k = 2 at fi = 4 fc; the k column is fi / fs). Prints ns and timestamp counter cycles (x86 only; the TSC runs at
+ * k = 2 at fi = 4 fc; the k column is fi / fs), the wide-band branch in its
+ * crossover form (create()'s crossover argument: 100 sections of stretch 2)
+ * and the downsampled loop's read loss (setReadLoss()). Prints ns and timestamp counter cycles (x86 only; the TSC runs at
  * the nominal clock, not the boosted one) per sample and per section.
  * Relative figures for one machine only: device CPU comes from HIL.
  *
@@ -59,9 +61,12 @@ static Cost best(long count, F f){
   return c;
 }
 
-static void run(const char* name, size_t low, size_t high, float fc, bool downsampled = false){
-  SpringTank* t = downsampled ? SpringTank::createDownsampled(SR, low, high) : SpringTank::create(SR, low, high);
+static void run(const char* name, size_t low, size_t high, float fc, bool downsampled = false,
+                bool crossover = false, bool loss = false){
+  SpringTank* t = downsampled ? SpringTank::createDownsampled(SR, low, high, 2000, 0.1f, crossover)
+    : SpringTank::create(SR, low, high, 2000, 0.1f, crossover);
   t->setFc(fc);
+  t->setReadLoss(loss);
   t->setDecay(3);
   t->setDrip(0.5f);
   static float buf[BLOCK];
@@ -91,5 +96,9 @@ int main(){
   run("downsampled low chirps only, fc 4300", 100, 0, 4300, true);
   run("downsampled low chirps only, fc 3000", 100, 0, 3000, true);
   run("downsampled lite, fc 4300", 50, 0, 4300, true);
+  run("crossover full, fc 4300", 100, 200, 4300, false, true);
+  run("downsampled crossover full, fc 4300", 100, 200, 4300, true, true);
+  run("downsampled crossover + loss, fc 4300", 100, 200, 4300, true, true, true);
+  run("downsampled low only + loss, fc 4300", 100, 0, 4300, true, false, true);
   return 0;
 }

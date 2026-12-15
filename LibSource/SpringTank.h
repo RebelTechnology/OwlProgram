@@ -445,6 +445,188 @@ public:
 };
 
 /**
+ * SpringTank's cheaper wide-band cascade (Parker 2011's C_hf): a
+ * Linkwitz-Riley crossover at fs / 4 (two 2nd-order Butterworth sections per
+ * band; at fs / 4 their a1 is 0), the band below through M / 2 sections of
+ * stretch 2 and coefficient a, the band above through N samples of delay
+ * and a stretch-2 allpass B(z) = (e + z^-2) / (1 + e z^-2), the two summed.
+ *
+ * Below fs / 4 the group delay is the M-section stretch-1 cascade's
+ * compressed twice in frequency, tau(2 w), from its DC value (the same) at
+ * DC to its Nyquist one, M (1 + a) / (1 - a), at fs / 4; above, about that
+ * value. Against the stretch-1 cascade's own tau(w) this is a different
+ * chirp: an allpass of order 2 (M / 2) has only M / 2 pi of phase to spend
+ * below fs / 4, where M sections at a -0.6 spend about 0.84 M pi.
+ *
+ * The bands' crossover filters share their phase, and N and e give the band
+ * above the band below's phase (mod 2 pi) at fs / 4: the cascade's phase
+ * there is -M / 2 pi and z^-N B's -N pi / 2 - pi, so N = M - 2 (mod 4); e
+ * sets B's group delay there, 2 (1 + e) / (1 - e), 1 to 5 samples (e from
+ * -1/3 to 3/7). The cascade's group delay has its minimum T at fs / 4 and
+ * rises as T + kappa d^2 either side, kappa = -4 a T / (1 - a)^2, so the
+ * bands drift out of phase across the crossover and the sum dips either
+ * side of it (Parker's crossover notch); the band above's group delay,
+ * T + 0.74 sqrt(kappa) (fitted for M / 2 from 19 to 100, a from -0.3 to
+ * -0.7), halves the dip: 0.9 dB per pass at M 200, a -0.6 (1.9 with T),
+ * 0.6 dB at M 120. The bands' magnitudes sum to 1, so the loop is stable.
+ *
+ * Cost per sample: M / 2 multiplies of cascade, 8 of crossover, 1 of B.
+ * Memory: the cascade (stretch 2: 20 (M / 2 + 1) bytes) and a delay of the
+ * power of two above M + 8 floats.
+ */
+class SpringTankCrossover {
+public:
+  /** The 2nd-order Butterworth at fs / 4: g (1 +- z^-1)^2 / (1 + A2 z^-2) */
+  static constexpr float G = 0.29289322f;  // 1 / (2 + sqrt(2))
+  static constexpr float A2 = 0.17157288f; // (2 - sqrt(2)) / (2 + sqrt(2))
+  /** The crossover's group delay at DC, samples: sqrt(2) */
+  static constexpr float CROSSOVER_DC_DELAY = 1.41421356f;
+  /** The band above's group delay at fs / 4 exceeds the cascade's by SPREAD sqrt(kappa) */
+  static constexpr float SPREAD = 0.74f;
+
+private:
+  StretchedAllpassCascade* cascade;
+  float* ring;   // the band above, before the delay
+  size_t mask;
+  size_t pos;
+  size_t delay;  // N
+  float e;
+  float yb1, yb2; // B's last outputs
+  float lp[8], hp[8]; // per stage: x1, x2, y1, y2
+
+  // one 2nd-order Butterworth at fs / 4, sign +1 lowpass, -1 highpass
+  static void stage(float* io, size_t n, float* s, float sign){
+    float x1 = s[0], x2 = s[1], y1 = s[2], y2 = s[3];
+    for(size_t i = 0; i < n; ++i){
+      float x = io[i];
+      float y = G * (x + sign * 2 * x1 + x2) - A2 * y2;
+      x2 = x1;
+      x1 = x;
+      y2 = y1;
+      y1 = y;
+      io[i] = y;
+    }
+    s[0] = x1;
+    s[1] = x2;
+    s[2] = y1;
+    s[3] = y2;
+  }
+
+  void align(){
+    // the cascade's group delay at fs / 4: M (1 + a) / (1 - a)
+    float t = cascade->getGroupDelay((float)M_PI / 2);
+    // its curvature there: tau(pi / 2 + d) = t + kappa d^2
+    float c = cascade->getCoefficient();
+    float kappa = -4 * c * t / ((1 - c) * (1 - c));
+    if(kappa > 0)
+      t += SPREAD * sqrtf(kappa);
+    size_t base = (cascade->getSections() & 1) ? 0 : 2;
+    size_t n = base;
+    if(t - 1 > base)
+      n = base + 4 * (size_t)((t - 1 - base) / 4);
+    n = min(n, mask - 2);
+    n -= (n - base) & 3;
+    delay = n;
+    float r = max((t - n) / 2, 0.05f);
+    e = (r - 1) / (r + 1);
+  }
+
+  SpringTankCrossover(StretchedAllpassCascade* cascade, float* ring, size_t size):
+    cascade(cascade), ring(ring), mask(size - 1), pos(0), delay(0), e(0) {
+    cascade->setStretch(2);
+    clear();
+    align();
+  }
+
+public:
+  StretchedAllpassCascade* getCascade(){
+    return cascade;
+  }
+
+  void setCoefficient(float a){
+    cascade->setCoefficient(a);
+    align();
+  }
+
+  float getCoefficient() const {
+    return cascade->getCoefficient();
+  }
+
+  /** N, samples */
+  size_t getHighDelay() const {
+    return delay;
+  }
+
+  /** B's coefficient e */
+  float getHighCoefficient() const {
+    return e;
+  }
+
+  /** Group delay at DC, samples: the cascade's and the crossover's */
+  float getDcDelay() const {
+    return cascade->getDcDelay() + CROSSOVER_DC_DELAY;
+  }
+
+  void clear(){
+    cascade->clear();
+    memset(ring, 0, (mask + 1) * sizeof(float));
+    memset(lp, 0, sizeof(lp));
+    memset(hp, 0, sizeof(hp));
+    yb1 = yb2 = 0;
+  }
+
+  /** Process n samples in place */
+  void process(float* io, size_t n){
+    float lo[32], hi[32];
+    while(n){
+      size_t len = min(n, (size_t)32);
+      memcpy(lo, io, len * sizeof(float));
+      memcpy(hi, io, len * sizeof(float));
+      stage(lo, len, lp, 1);
+      stage(lo, len, lp + 4, 1);
+      stage(hi, len, hp, -1);
+      stage(hi, len, hp + 4, -1);
+      cascade->process(lo, len);
+      const float c = e;
+      float b1 = yb1, b2 = yb2;
+      for(size_t i = 0; i < len; ++i){
+        pos = (pos + 1) & mask;
+        ring[pos] = hi[i];
+        // y = e (x - y[-2]) + x[-2], x the band delayed by N
+        float y = c * (ring[(pos - delay) & mask] - b2) + ring[(pos - delay - 2) & mask];
+        b2 = b1;
+        b1 = y;
+        io[i] = lo[i] + y;
+      }
+      yb1 = b1;
+      yb2 = b2;
+      io += len;
+      n -= len;
+    }
+  }
+
+  float process(float x){
+    process(&x, 1);
+    return x;
+  }
+
+  /** sections: M, the stretch-1 cascade's; the crossover's cascade has M / 2 (at least 1) */
+  static SpringTankCrossover* create(size_t sections){
+    StretchedAllpassCascade* c = StretchedAllpassCascade::create(max(sections / 2, (size_t)1), 2);
+    size_t size = 8;
+    while(size < sections + 8)
+      size <<= 1;
+    return new SpringTankCrossover(c, new float[size], size);
+  }
+
+  static void destroy(SpringTankCrossover* obj){
+    StretchedAllpassCascade::destroy(obj->cascade);
+    delete[] obj->ring;
+    delete obj;
+  }
+};
+
+/**
  * Spring reverb tank after Välimäki, Parker & Abel 2010 (parametric spring
  * reverberation): two feedback loops, each a stretched allpass cascade and a
  * modulated delay line, summed at the output. Mono in, wet mono out.
@@ -505,12 +687,22 @@ public:
  * error. The loop's delay line is read through a SpringTankSincRead, flat
  * up to fc while the delay moves, so the loop stays allpass: no crossover
  * notch, and no loss per pass (the full-rate linear read loses up to
- * 0.2 dB near fc). The output reads a second tap of the line, nearer by the
- * resampler's latency, so the first arrival still comes one period after
- * the input. Per fs sample the 100-section cascade costs 100 fi / fs
+ * 0.35 dB at fc, 0.2 dB at a 56 ms period, so the octave at fc rings
+ * shorter); setReadLoss() puts that loss back. The output reads a second
+ * tap of the line, nearer by the resampler's latency, so the first arrival
+ * still comes one period after the input. Per fs sample the 100-section cascade costs 100 fi / fs
  * multiplies (36 at 4300 Hz) instead of 200, the resampler about 24
  * multiply-adds and the two sinc reads about 12. Its line holds
  * maxPeriod fs / 2 samples: fc runs from minFc to fs / 8.
+ *
+ * Wide-band crossover form (create()'s or createDownsampled()'s crossover
+ * argument): the wide-band cascade becomes a SpringTankCrossover, Parker
+ * 2011's C_hf: M_hf / 2 sections of stretch 2 below fs / 4, a delay and an
+ * allpass above, about M_hf / 2 + 9 multiplies instead of M_hf. Its chirp
+ * is the full model's compressed twice in frequency (up to 31% less group
+ * delay at 2 to 4 kHz with the defaults, so those octaves of the wide-band
+ * series decay up to 30% faster), and the crossover dips up to 0.9 dB per
+ * pass either side of fs / 4.
  *
  * Parker 2011's cheaper low branch (chirp straightening above a crossover
  * at fc / 2, run at fs / 4) is not used: its upper-band chirp is the
@@ -524,7 +716,9 @@ public:
  * two. Downsampled: 20 (M_lf + 1) bytes of low cascade, the resampler's
  * kernel (192 fs / minFc + 4 bytes, 4.6 KB at 2000 Hz) and the sinc
  * reader's table (2 KB), and a low line of 2 maxPeriod fs bytes (rounded
- * up to a power of two).
+ * up to a power of two). The crossover form: 20 (M_hf / 2 + 1) bytes of
+ * cascade and 4 bytes per sample of its delay (the power of two above
+ * M_hf + 8), for the 12 (M_hf + 1) of the stretch-1 cascade.
  */
 class SpringTank {
 public:
@@ -571,9 +765,38 @@ private:
   SpringTankSincRead* sinc;
   float ratio;   // fi / fs
   float minFc;
+  // the downsampled loop's per-pass loss (setReadLoss()): [b, 1 - 2 b, b]
+  bool readLoss;
+  float lossB;
+  float loss1, loss2;
+  // the wide-band branch's crossover form, or NULL
+  SpringTankCrossover* crossover;
 
   float shortestDelay() const {
     return CHUNK + depth + Line::min_delay + 1;
+  }
+
+  /**
+   * The mean of f (1 - f), f the fraction of the full-rate line's delay,
+   * as the modulation moves it evenly over +-depth
+   */
+  float fullRateFraction() const {
+    float k = sr / (2 * fc), a = low.cascade->getCoefficient();
+    float d = period * sr - low.cascade->getSections() * k * (1 - a) / (1 + a);
+    if(depth < 1e-3f){
+      float f = d - floorf(d);
+      return f * (1 - f);
+    }
+    // from a whole number of samples below, for float precision
+    float lo = d - depth;
+    float base = floorf(lo);
+    return (fractionIntegral(d + depth - base) - fractionIntegral(lo - base)) / (2 * depth);
+  }
+
+  /** The integral of f (1 - f) from 0 to x, f = x - floor(x) */
+  static float fractionIntegral(float x){
+    float i = floorf(x), f = x - i;
+    return i / 6 + f * f * (0.5f - f / 3);
   }
 
   void configureDownsampled(){
@@ -581,12 +804,21 @@ private:
     float shortest = shortestDelay() + resampler->getLatency();
     float maximum = fine->getMaxDelay(CHUNK) - depth - 1;
     float d = period * sr * ratio - low.cascade->getDcDelay();
+    if(readLoss){
+      // the loss filter's one sample
+      d -= 1;
+      // a linear read's |H|^2 at fc: 1 - 2 f (1 - f) (1 - cos w)
+      float w = 2 * (float)M_PI * fc / sr;
+      float h = sqrtf(1 - 2 * fullRateFraction() * (1 - cosf(w)));
+      // the filter's |H| at fc (fi / 4): 1 - 2 b
+      lossB = (1 - h) / 2;
+    }
     low.target = min(max(d, shortest), maximum);
   }
 
-  void configureBranch(Branch& b, float seconds){
+  void configureBranch(Branch& b, float seconds, float dcDelay){
     float maximum = b.line->getMaxDelay(CHUNK) - depth - 1;
-    float d = seconds * sr - b.cascade->getDcDelay();
+    float d = seconds * sr - dcDelay;
     b.target = min(max(d, shortestDelay()), maximum);
   }
 
@@ -594,16 +826,17 @@ private:
     if(resampler)
       configureDownsampled();
     else
-      configureBranch(low, period);
+      configureBranch(low, period, low.cascade->getDcDelay());
     float g = powf(10.0f, -3 * period / decay);
     low.gain = -g;
     if(high.cascade){
-      configureBranch(high, period / HIGH_PERIOD_RATIO);
+      configureBranch(high, period / HIGH_PERIOD_RATIO,
+                      crossover ? crossover->getDcDelay() : high.cascade->getDcDelay());
       high.gain = -powf(10.0f, -3 * HIGH_DECAY * period / HIGH_PERIOD_RATIO / decay);
     }
   }
 
-  void processBranch(Branch& b, const float* x, float* y, size_t n){
+  void processBranch(Branch& b, const float* x, float* y, size_t n, SpringTankCrossover* xo = NULL){
     // the read ends where the delay is at the end of this chunk
     b.base += glide * (b.target - b.base);
     DelayTime end(b.base + depth * b.lfo->generate());
@@ -615,7 +848,10 @@ private:
     const float g = b.gain;
     for(size_t i = 0; i < n; ++i)
       u[i] = x[i] + g * y[i];
-    b.cascade->process(u, n);
+    if(xo)
+      xo->process(u, n);
+    else
+      b.cascade->process(u, n);
     b.line->write(u, n);
   }
 
@@ -636,6 +872,18 @@ private:
       for(size_t i = 0; i < m; ++i)
         v[i] = x[i] + g * v[i];
       b.cascade->process(v, m);
+      if(readLoss){
+        const float c = lossB, c1 = 1 - 2 * lossB;
+        float s1 = loss1, s2 = loss2;
+        for(size_t i = 0; i < m; ++i){
+          float s = v[i];
+          v[i] = c * (s + s2) + c1 * s1;
+          s2 = s1;
+          s1 = s;
+        }
+        loss1 = s1;
+        loss2 = s2;
+      }
       fine->write(v, m);
     }
     b.delay = end;
@@ -649,10 +897,14 @@ public:
   SpringTank(float sr, StretchedAllpassCascade* lowCascade, Line* lowLine,
              StretchedAllpassCascade* highCascade, Line* highLine, BiquadFilter* lowpass,
              SpringTankResampler* resampler = NULL, FineLine* fine = NULL,
-             SpringTankSincRead* sinc = NULL, float minFc = 2000):
+             SpringTankSincRead* sinc = NULL, float minFc = 2000,
+             SpringTankCrossover* crossover = NULL):
     sr(sr), lowpass(lowpass), fc(4300), period(0.056f), decay(2), drip(0),
     highLevel(0.0316f), depth(8 * sr / 48000), rate(100), dripLp(0), lfoChunk(0),
-    resampler(resampler), fine(fine), sinc(sinc), ratio(1), minFc(minFc) {
+    resampler(resampler), fine(fine), sinc(sinc), ratio(1), minFc(minFc),
+    readLoss(false), lossB(0), loss1(0), loss2(0), crossover(crossover) {
+    if(crossover)
+      highCascade = crossover->getCascade();
     if(resampler)
       lowCascade->setStretch(2);
     low.cascade = lowCascade;
@@ -662,7 +914,9 @@ public:
     high.line = highLine;
     high.lfo = highCascade ? RandomLFO::create(sr / CHUNK, 2) : NULL;
     low.cascade->setCoefficient(0.75f);
-    if(high.cascade){
+    if(crossover){
+      crossover->setCoefficient(-0.6f);
+    }else if(high.cascade){
       high.cascade->setCoefficient(-0.6f);
       high.cascade->setStretch(1);
     }
@@ -735,7 +989,10 @@ public:
 
   /** Wide-band branch dispersion: its coefficient a_hf, in (-1, 0) */
   void setHighDispersion(float a){
-    if(high.cascade){
+    if(crossover){
+      crossover->setCoefficient(a);
+      configure();
+    }else if(high.cascade){
       high.cascade->setCoefficient(a);
       configure();
     }
@@ -806,8 +1063,43 @@ public:
     return low.cascade;
   }
 
+  /** The wide-band cascade (the crossover's, if any) */
   StretchedAllpassCascade* getHighCascade(){
     return high.cascade;
+  }
+
+  /** The wide-band branch's crossover form, or NULL */
+  SpringTankCrossover* getHighCrossover(){
+    return crossover;
+  }
+
+  /**
+   * The downsampled loop's per-pass loss (off by default; no effect at full
+   * rate): a linear-phase filter [b, 1 - 2 b, b] at fi in the loop, b set
+   * so that its loss at fc is the full-rate linear read's, 1 - 2 f (1 - f)
+   * (1 - cos w) in power, f (1 - f) averaged over the fractions the
+   * modulation sweeps, as if evenly (f the full-rate line's at depth 0).
+   * Below fc it follows the read's loss within 5.5% of the loss at fc (at
+   * 4300 Hz and f (1 - f) = 1/6, 0.229 dB at fc, within 0.012 dB). The
+   * modulated read's actual loss also depends on how the LFO dwells; the
+   * blk_springtank rows measure the match. Costs 2 multiplies per fi
+   * sample; the line is one sample shorter for the filter's delay.
+   */
+  void setReadLoss(bool on){
+    if(on != readLoss){
+      readLoss = on;
+      loss1 = loss2 = 0;
+      configure();
+    }
+  }
+
+  bool getReadLoss() const {
+    return readLoss;
+  }
+
+  /** The loss filter's b (0 with the loss off) */
+  float getReadLossCoefficient() const {
+    return readLoss ? lossB : 0;
   }
 
   /** Clears the state and jumps the delays to their targets */
@@ -821,8 +1113,12 @@ public:
     }
     low.base = low.target;
     low.delay = DelayTime(low.base);
+    loss1 = loss2 = 0;
     if(high.cascade){
-      high.cascade->clear();
+      if(crossover)
+        crossover->clear();
+      else
+        high.cascade->clear();
       high.line->clear();
       high.base = high.target;
       high.delay = DelayTime(high.base);
@@ -864,7 +1160,7 @@ public:
       }
       lowpass->process(yl, yl, n);
       if(high.cascade){
-        processBranch(high, x, yh, n);
+        processBranch(high, x, yh, n, crossover);
         const float h = highLevel;
         for(size_t i = 0; i < n; ++i)
           out[i] = yl[i] + h * yh[i];
@@ -884,17 +1180,20 @@ public:
   /**
    * lowSections and highSections: M_lf and M_hf (0 leaves the wide-band
    * branch out); minFc, the lowest transition frequency setFc() reaches;
-   * maxPeriod, the longest period, seconds.
+   * maxPeriod, the longest period, seconds; crossover, the wide-band
+   * branch in its crossover form (see above).
    */
   static SpringTank* create(float sr, size_t lowSections = 100, size_t highSections = 200,
-                            float minFc = 2000, float maxPeriod = 0.1f){
+                            float minFc = 2000, float maxPeriod = 0.1f, bool crossover = false){
     StretchedAllpassCascade* lc = StretchedAllpassCascade::create(lowSections, sr / (2 * minFc));
-    StretchedAllpassCascade* hc = highSections ? StretchedAllpassCascade::create(highSections, 1) : NULL;
+    StretchedAllpassCascade* hc = NULL;
+    SpringTankCrossover* xo = NULL;
+    createHigh(highSections, crossover, hc, xo);
     BiquadFilter* lp = BiquadFilter::create(sr, LOWPASS_STAGES);
     size_t extra = 2 * CHUNK + 8;
     Line* ll = Line::create((size_t)(maxPeriod * sr) + extra);
     Line* hl = highSections ? Line::create((size_t)(maxPeriod * sr / HIGH_PERIOD_RATIO) + extra) : NULL;
-    return new SpringTank(sr, lc, ll, hc, hl, lp);
+    return new SpringTank(sr, lc, ll, hc, hl, lp, NULL, NULL, NULL, 2000, xo);
   }
 
   /**
@@ -902,16 +1201,27 @@ public:
    * create()'s, minFc at least fs / 64
    */
   static SpringTank* createDownsampled(float sr, size_t lowSections = 100, size_t highSections = 200,
-                                       float minFc = 2000, float maxPeriod = 0.1f){
+                                       float minFc = 2000, float maxPeriod = 0.1f,
+                                       bool crossover = false){
     minFc = min(max(minFc, sr / 64), sr * MAX_RATIO / 4);
     StretchedAllpassCascade* lc = StretchedAllpassCascade::create(lowSections, 2);
-    StretchedAllpassCascade* hc = highSections ? StretchedAllpassCascade::create(highSections, 1) : NULL;
+    StretchedAllpassCascade* hc = NULL;
+    SpringTankCrossover* xo = NULL;
+    createHigh(highSections, crossover, hc, xo);
     SpringTankResampler* rs = SpringTankResampler::create(sr / (4 * minFc));
     BiquadFilter* lp = BiquadFilter::create(sr, LOWPASS_STAGES);
     size_t extra = 2 * CHUNK + 8;
     FineLine* fl = FineLine::create((size_t)(maxPeriod * sr * MAX_RATIO) + extra + SpringTankResampler::HALF * 2);
     Line* hl = highSections ? Line::create((size_t)(maxPeriod * sr / HIGH_PERIOD_RATIO) + extra) : NULL;
-    return new SpringTank(sr, lc, NULL, hc, hl, lp, rs, fl, SpringTankSincRead::create(), minFc);
+    return new SpringTank(sr, lc, NULL, hc, hl, lp, rs, fl, SpringTankSincRead::create(), minFc, xo);
+  }
+
+  static void createHigh(size_t sections, bool crossover, StretchedAllpassCascade*& hc,
+                         SpringTankCrossover*& xo){
+    if(sections && crossover)
+      xo = SpringTankCrossover::create(sections);
+    else if(sections)
+      hc = StretchedAllpassCascade::create(sections, 1);
   }
 
   static void destroy(SpringTank* obj){
@@ -925,7 +1235,10 @@ public:
     }
     RandomLFO::destroy(obj->low.lfo);
     if(obj->high.cascade){
-      StretchedAllpassCascade::destroy(obj->high.cascade);
+      if(obj->crossover)
+        SpringTankCrossover::destroy(obj->crossover);
+      else
+        StretchedAllpassCascade::destroy(obj->high.cascade);
       Line::destroy(obj->high.line);
       RandomLFO::destroy(obj->high.lfo);
     }

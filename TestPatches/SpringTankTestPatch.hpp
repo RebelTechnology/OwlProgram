@@ -18,6 +18,17 @@
  * (papers/spring_valimaki2010_parker2011.md), the full-rate tank's within
  * 1% where both are exact, with the first arrival one period after the
  * input; echoes alternate, block lengths agree, and it stays bounded.
+ *
+ * The wide-band crossover form (SpringTankCrossover): Parker 2011's chirp
+ * below fs / 4 (the M-section cascade's compressed twice in frequency),
+ * the DC delay exact, no gain anywhere and the crossover dip bounded; in a
+ * tank its DC period holds and its chirp is up to 31% off the full model's
+ * (outside owl-fx-kb's 5%, as SpringTank.h explains). The downsampled
+ * loop's read loss: its coefficient from the full-rate line's fraction (or
+ * the modulated mean), and one pass within 7% of the full-rate linear
+ * read's loss of the full-rate tank's magnitude, the delay unchanged. Both
+ * options together: block lengths agree, the first arrival one period
+ * after the input, bounded.
  */
 class SpringTankTestPatch : public TestPatch {
 public:
@@ -190,7 +201,206 @@ public:
     delete[] full;
   }
 
+  /**
+   * The crossover form's response against Parker's chirp (the M-section
+   * cascade's, compressed twice in frequency below fs / 4) and its dip
+   */
+  void checkCrossover(size_t sections, float a, double dipDb, double gdTol){
+    SpringTankCrossover* x = SpringTankCrossover::create(sections);
+    x->setCoefficient(a);
+    const size_t n = 1 << 14;
+    float* h = new float[n];
+    float* lr = new float[n];
+    impulse(x, h, n, 32);
+    // the crossover's own phase: the lowpass half, two Butterworth sections
+    memset(lr, 0, n * sizeof(float));
+    lr[0] = 1;
+    for(int s = 0; s < 2; ++s){
+      float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+      for(size_t i = 0; i < n; ++i){
+        float y = SpringTankCrossover::G * (lr[i] + 2 * x1 + x2) - SpringTankCrossover::A2 * y2;
+        x2 = x1;
+        x1 = lr[i];
+        y2 = y1;
+        y1 = y;
+        lr[i] = y;
+      }
+    }
+    double worstDb = 0, peakDb = -1, worstGd = 0;
+    for(int j = 0; j <= 100; ++j){
+      double w = M_PI * j / 100;
+      double m = magnitudeDb(h, n, w);
+      worstDb = min(worstDb, m);
+      peakDb = max(peakDb, m);
+      if(j <= 30){
+        double c = x->getCascade()->getGroupDelay((float)w) + groupDelay(lr, n, w);
+        worstGd = max(worstGd, fabs(groupDelay(h, n, w) / c - 1));
+      }
+    }
+    CHECK(worstDb > -dipDb);
+    CHECK(peakDb < 0.001);
+    CHECK(worstGd < gdTol);
+    CHECK_CLOSE(groupDelay(h, n, 0), x->getDcDelay(), 0.001 * x->getDcDelay());
+    // Parker's cascade: the stretch-1 cascade's DC delay, M (1 - a) / (1 + a)
+    CHECK_CLOSE(x->getCascade()->getDcDelay(), (sections & ~1) * (1 - a) / (1 + a), 0.01f);
+    if(worstDb <= -dipDb || peakDb >= 0.001 || worstGd >= gdTol)
+      debugMessage("dip dB, peak dB, group delay error", (float)worstDb, (float)peakDb, (float)worstGd);
+    SpringTankCrossover::destroy(x);
+    delete[] h;
+    delete[] lr;
+  }
+
   SpringTankTestPatch(){
+    {
+      TEST("SpringTankCrossover: Parker's chirp below fs / 4, the crossover dip bounded");
+      // to 0.3 fs / 2: the band above leaks in through the crossover, up to 1.7% off
+      checkCrossover(200, -0.6f, 0.95, 0.02);
+      checkCrossover(120, -0.6f, 0.65, 0.02);
+      checkCrossover(76, -0.6f, 0.45, 0.02);
+      checkCrossover(96, -0.4f, 0.75, 0.02);
+      checkCrossover(41, -0.6f, 0.5, 0.02); // M / 2 = 20 sections, odd M
+    }
+    {
+      TEST("SpringTank crossover: the wide-band period, and its chirp against the full model's");
+      const size_t n = 1 << 13;
+      float* h = new float[n];
+      float* full = new float[n];
+      SpringTank* t = SpringTank::create(SR, 100, 200, 2000, 0.1f, true);
+      SpringTank* f = SpringTank::create(SR, 100, 200);
+      CHECK(t->getHighCrossover() != NULL);
+      CHECK(f->getHighCrossover() == NULL);
+      CHECK_EQUAL(t->getHighCascade()->getSections(), (size_t)100);
+      SpringTank* tanks[2] = {t, f};
+      float* out[2] = {h, full};
+      for(int i = 0; i < 2; ++i){
+        // the wide-band branch alone: one pass, the low chirps 60 dB down
+        tanks[i]->setModulation(0, 0);
+        tanks[i]->setPeriod(0.056f);
+        tanks[i]->setDecay(0.01f);
+        tanks[i]->setHighLevel(1000);
+        tanks[i]->reset();
+        tankImpulse(tanks[i], out[i], n, 32, 0.001f);
+      }
+      CHECK_CLOSE(t->getHighDelay() + t->getHighCrossover()->getDcDelay(),
+                  0.056f * SR / SpringTank::HIGH_PERIOD_RATIO, 0.01f);
+      double period = 0.056 * SR / SpringTank::HIGH_PERIOD_RATIO;
+      CHECK_CLOSE(groupDelay(h, n, 0), period, 0.002 * period);
+      // the full model's chirp, compressed: up to 31% shorter (owl-fx-kb's 5% does not hold)
+      double worst = 0;
+      for(int j = 1; j <= 90; ++j){
+        double w = M_PI * j / 100;
+        worst = max(worst, fabs(groupDelay(h, n, w) / groupDelay(full, n, w) - 1));
+      }
+      CHECK(worst > 0.2 && worst < 0.32);
+      if(worst <= 0.2 || worst >= 0.32)
+        debugMessage("crossover against the full wide-band chirp, worst", (float)worst);
+      SpringTank::destroy(t);
+      SpringTank::destroy(f);
+      delete[] h;
+      delete[] full;
+    }
+    {
+      TEST("SpringTank downsampled: the read loss matches the full-rate linear read's");
+      const size_t n = 1 << 15;
+      float* h = new float[n];
+      float* full = new float[n];
+      float* lossless = new float[n];
+      SpringTank* t = SpringTank::createDownsampled(SR, 100, 0);
+      onePass(t, 4300, lossless, n);
+      CHECK_EQUAL(t->getReadLossCoefficient(), 0.0f);
+      t->setReadLoss(true);
+      CHECK(t->getReadLoss());
+      onePass(t, 4300, h, n);
+      float fc = t->getFc();
+      SpringTank* f = SpringTank::create(SR, 100, 0);
+      onePass(f, fc, full, n);
+      // depth 0: the full-rate line's own fraction
+      double k = SR / (2 * fc), a = 0.75;
+      double d = 0.05 * SR - 100 * k * (1 - a) / (1 + a);
+      double fr = d - floor(d);
+      double wc = 2 * M_PI * fc / SR;
+      double b = (1 - sqrt(1 - 2 * fr * (1 - fr) * (1 - cos(wc)))) / 2;
+      CHECK_CLOSE(t->getReadLossCoefficient(), (float)b, 1e-4f);
+      double worst = 0, worstDelay = 0, lossAtFc = 0;
+      for(int j = 1; j <= 18; ++j){
+        double w = 2 * M_PI * fc * j / 20 / SR;
+        worst = max(worst, fabs(magnitudeDb(h, n, w) - magnitudeDb(full, n, w)));
+        worstDelay = max(worstDelay, fabs(groupDelay(h, n, w) - groupDelay(lossless, n, w)));
+        lossAtFc = magnitudeDb(lossless, n, w) - magnitudeDb(h, n, w);
+      }
+      // within 7% of the read's loss at 0.9 fc (0.28 dB here); the delay unchanged
+      CHECK(lossAtFc > 0.05);
+      CHECK(worst < 0.07 * lossAtFc);
+      CHECK(worstDelay < 0.01);
+      if(worst >= 0.07 * lossAtFc || worstDelay >= 0.01 || lossAtFc <= 0.05)
+        debugMessage("loss at 0.9 fc, against the full rate dB, delay", (float)lossAtFc, (float)worst, (float)worstDelay);
+      // modulated: f (1 - f) averaged, 1/6 over whole samples
+      t->setModulation(1, 100);
+      b = (1 - sqrt(1 - 2 * (1.0 / 6) * (1 - cos(wc)))) / 2;
+      CHECK_CLOSE(t->getReadLossCoefficient(), (float)b, 1e-4f);
+      t->setReadLoss(false);
+      CHECK_EQUAL(t->getReadLossCoefficient(), 0.0f);
+      SpringTank::destroy(t);
+      SpringTank::destroy(f);
+      delete[] h;
+      delete[] full;
+      delete[] lossless;
+    }
+    {
+      TEST("SpringTank both options: block lengths agree, bounded, first arrival one period after the input");
+      const size_t n = 6000;
+      float* ref = new float[n];
+      float* y = new float[n];
+      SpringTank* t = SpringTank::createDownsampled(SR, 40, 60, 2000, 0.1f, true);
+      t->setReadLoss(true);
+      t->setModulation(0, 0);
+      t->setPeriod(0.03f);
+      t->setDrip(0.5f);
+      t->reset();
+      tankImpulse(t, ref, n, 32, 0.9f);
+      const size_t lens[] = {1, 7, 16, 33, 64, 128};
+      for(size_t len : lens){
+        t->reset();
+        tankImpulse(t, y, n, len, 0.9f);
+        float diff = 0;
+        for(size_t i = 0; i < n; ++i)
+          diff = max(diff, fabsf(y[i] - ref[i]));
+        CHECK(diff < 1e-5f);
+        if(diff >= 1e-5f)
+          debugMessage("block length, max difference", (float)len, diff);
+      }
+      SpringTank::destroy(t);
+      t = SpringTank::createDownsampled(SR, 100, 0, 2000, 0.1f, true);
+      t->setReadLoss(true);
+      const size_t m = 1 << 14;
+      float* h = new float[m];
+      onePass(t, 4300, h, m);
+      CHECK_CLOSE(groupDelay(h, m, 0) / SR, 0.0502, 0.0003);
+      SpringTank::destroy(t);
+      t = SpringTank::createDownsampled(SR, 100, 200, 2000, 0.1f, true);
+      t->setReadLoss(true);
+      t->setDecay(30);
+      t->setDrip(1);
+      float x[32];
+      RandomSource rng(7);
+      float peak = 0;
+      bool finite = true;
+      for(int b = 0; b < (int)(4 * SR / 32); ++b){
+        for(size_t i = 0; i < 32; ++i)
+          x[i] = b < (int)(SR / 32) ? rng.nextBipolar() : 0;
+        t->process(x, x, 32);
+        for(size_t i = 0; i < 32; ++i){
+          finite = finite && x[i] == x[i] && fabsf(x[i]) < 1e6f;
+          peak = max(peak, fabsf(x[i]));
+        }
+      }
+      CHECK(finite);
+      CHECK(peak < 20);
+      SpringTank::destroy(t);
+      delete[] ref;
+      delete[] y;
+      delete[] h;
+    }
     {
       TEST("StretchedAllpassCascade: allpass, DC and chirp group delay");
       checkCascade(20, 6, 0.75f, 1 << 13, 1e-3);     // integer stretch
