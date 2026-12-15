@@ -3,7 +3,10 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include "FloatArray.h"
+#include "Resource.h"
+#include "OpenWareMidiControl.h"
 #include "AbstractSynth.h"
 #include "VelocityCurve.h"
 #include "MidiPolyphonicExpressionProcessor.h"
@@ -30,7 +33,8 @@
  *   so the new note is late by the fade, rounded up to whole blocks;
  * - velocity curves (VelocityMap);
  * - an omni mode (setMpe(false)) that takes every channel as the Master
- *   Channel, for a keyboard that isn't MPE.
+ *   Channel, for a keyboard that isn't MPE;
+ * - settings saved in a patch's .cfg resource (applySetting(), loadVoiceCfg()).
  *
  * A Member Channel's pressure and slide go back to 0 and setSlideDefault()
  * (64/127, the MPE recommended initial timbre) at its note-off, so a note
@@ -104,6 +108,150 @@ public:
     }
   }
 };
+
+/**
+ * A patch's saved settings: a resource, by the Witch's convention named
+ * `<patch name>.cfg`, of 4-byte records in the framing of the Witch's
+ * BusMessages (owl-fx-kb 16), applied in file order. Byte 0 says what a
+ * record is:
+ *
+ * - VOICE_CFG_PARAMETER (0xb0, OWL_COMMAND_PARAMETER): byte 1 a
+ *   PatchParameterId, bytes 2-3 the value x 8192 as an int16, high byte
+ *   first (the Witch's parameter record);
+ * - a USB-MIDI packet header, cable 0 (0x0b for a CC: the Witch's CC
+ *   record): bytes 1-3 a MIDI message;
+ * - VOICE_CFG_SETTING: byte 1 a VoiceSetting, bytes 2-3 a uint16, high byte
+ *   first, in that setting's unit;
+ * - VOICE_CFG_DEPTH, VOICE_CFG_SNAPSHOT, VOICE_CFG_MACRO: VoiceMacros'
+ *   macro depths, snapshots, and macro and morph positions, the value x 8192
+ *   as an int16 like a parameter's.
+ *
+ * The VoiceFramework tags have a zero low nibble, a USB-MIDI code index that
+ * is reserved, and a high nibble the OWL protocol doesn't use (0xa0-0xf0),
+ * so no record of one kind reads as another. Unknown records are skipped,
+ * and a trailing part record is ignored.
+ */
+enum VoiceCfgTag {
+  VOICE_CFG_PARAMETER = 0xb0,
+  VOICE_CFG_SETTING = 0x50,
+  VOICE_CFG_DEPTH = 0x60,    // byte 1: macro << 5 | parameter index
+  VOICE_CFG_SNAPSHOT = 0x70, // byte 1: snapshot << 7 | parameter index
+  VOICE_CFG_MACRO = 0x80     // byte 1: macro, or VOICE_CFG_MORPH
+};
+static const uint8_t VOICE_CFG_MORPH = 0xff;
+
+/** VoiceFramework settings, as VOICE_CFG_SETTING records; the values are file format */
+enum VoiceSetting {
+  VOICE_SET_MODE = 1,            // VoiceMode
+  VOICE_SET_GLIDE = 2,           // GlideMode
+  VOICE_SET_GLIDE_TIME = 3,      // ms
+  VOICE_SET_PORTAMENTO = 4,      // 0 off, 1 on (as CC65)
+  VOICE_SET_VELOCITY_CURVE = 5,  // VelocityCurveType
+  VOICE_SET_VELOCITY_RANGE = 6,  // dynamic range, 0.01 dB
+  VOICE_SET_ZONE_BEND_RANGE = 7, // Master Channel bend range, cents
+  VOICE_SET_NOTE_BEND_RANGE = 8, // Member Channel bend range, cents
+  VOICE_SET_MPE = 9,             // 1 MPE, 0 omni
+  VOICE_SET_FADE_TIME = 10,      // steal fade, 10 us
+  VOICE_SET_RING_TIME = 11,      // ms
+  VOICE_SET_SMOOTHING_TIME = 12, // bend, pressure and slide, 10 us
+  VOICE_SET_SLIDE_DEFAULT = 13   // 0..127
+};
+
+struct VoiceCfgRecord {
+  uint8_t data[4];
+  static VoiceCfgRecord make(uint8_t tag, uint8_t id, uint16_t word){
+    VoiceCfgRecord r;
+    r.data[0] = tag;
+    r.data[1] = id;
+    r.data[2] = word >> 8;
+    r.data[3] = word & 0xff;
+    return r;
+  }
+  static uint16_t fixed(float x){
+    float v = roundf(x*8192);
+    return (uint16_t)(int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v));
+  }
+  static VoiceCfgRecord setting(VoiceSetting id, uint16_t value){
+    return make(VOICE_CFG_SETTING, id, value);
+  }
+  static VoiceCfgRecord parameter(uint8_t pid, float value){
+    return make(VOICE_CFG_PARAMETER, pid, fixed(value));
+  }
+  static VoiceCfgRecord midi(MidiMessage msg){
+    VoiceCfgRecord r;
+    for(int i=0; i<4; ++i)
+      r.data[i] = msg.data[i];
+    r.data[0] &= 0x0f; // cable 0
+    return r;
+  }
+  static VoiceCfgRecord depth(int macro, int index, float d){
+    return make(VOICE_CFG_DEPTH, (macro << 5) | (index & 0x1f), fixed(d));
+  }
+  static VoiceCfgRecord snapshot(int slot, int index, float x){
+    return make(VOICE_CFG_SNAPSHOT, ((slot & 1) << 7) | (index & 0x7f), fixed(x));
+  }
+  static VoiceCfgRecord macro(int m, float x){
+    return make(VOICE_CFG_MACRO, m, fixed(x));
+  }
+  static VoiceCfgRecord morph(float x){
+    return make(VOICE_CFG_MACRO, VOICE_CFG_MORPH, fixed(x));
+  }
+  uint8_t getTag() const {
+    return data[0];
+  }
+  uint8_t getId() const {
+    return data[1];
+  }
+  uint16_t getWord() const {
+    return (data[2] << 8) | data[3];
+  }
+  float getFixed() const {
+    return (int16_t)getWord()/8192.0f;
+  }
+  bool isParameter() const {
+    return data[0] == VOICE_CFG_PARAMETER;
+  }
+  bool isMidi() const {
+    return (data[0] & 0xf0) == 0 && (data[0] & 0x0f) >= USB_COMMAND_2BYTE_SYSTEM_COMMON;
+  }
+  MidiMessage getMidiMessage() const {
+    return MidiMessage(data[0], data[1], data[2], data[3]);
+  }
+};
+
+/**
+ * Apply a .cfg image's records in order with target.applyRecord(record):
+ * typically a patch's own, which offers each record to its VoiceFramework
+ * and VoiceMacros (applyRecord(), true when taken), sets a parameter
+ * record's parameter, and processes a MIDI record as received MIDI.
+ * Returns the number of records.
+ */
+template<class Target>
+size_t applyVoiceCfg(Target& target, const void* data, size_t bytes){
+  const uint8_t* p = (const uint8_t*)data;
+  size_t n = bytes/sizeof(VoiceCfgRecord);
+  for(size_t i=0; i<n; ++i){
+    VoiceCfgRecord r;
+    memcpy(r.data, p + 4*i, 4); // a resource need not be word aligned
+    target.applyRecord(r);
+  }
+  return n;
+}
+
+/**
+ * Load the resource name (e.g. "MyPatch.cfg") and apply it, as
+ * applyVoiceCfg(): from a patch's constructor, as the Witch's restore().
+ * A missing resource applies nothing. Returns the number of records.
+ */
+template<class Target>
+size_t loadVoiceCfg(Target& target, const char* name){
+  Resource* resource = Resource::load(name);
+  if(resource == NULL)
+    return 0;
+  size_t n = resource->hasData() ? applyVoiceCfg(target, resource->getData(), resource->getSize()) : 0;
+  Resource::destroy(resource);
+  return n;
+}
 
 /**
  * One voice's MIDI-side state: what MidiPolyphonicExpressionProcessor sets
@@ -439,6 +587,89 @@ public:
   bool isMpe() const {
     return mpe;
   }
+  bool isPortamento() const {
+    return portamento;
+  }
+  float getSmoothingTime() const {
+    return smoothTime;
+  }
+  uint32_t getRingSamples() const {
+    return ringSamples;
+  }
+  float getSlideDefault() const {
+    return slideDefault;
+  }
+  /** Master Channel bend range, semitones (an MPE Configuration Message sets 2) */
+  void setZoneBendRange(float semitones){
+    Allocator::setPitchBendRange(semitones);
+  }
+  float getZoneBendRange(){
+    return Allocator::getPitchBendRange()*8192;
+  }
+  /** Member Channel bend range, semitones (an MPE Configuration Message sets 48) */
+  void setNoteBendRange(float semitones){
+    this->note_pitchbend_range = semitones;
+  }
+  float getNoteBendRange() const {
+    return this->note_pitchbend_range;
+  }
+  /** A VOICE_CFG_SETTING record's setting, in its unit; false if unknown or out of range */
+  bool applySetting(uint8_t id, uint16_t v){
+    switch(id){
+    case VOICE_SET_MODE:
+      if(v > VOICE_LEGATO)
+	return false;
+      setMode((VoiceMode)v);
+      return true;
+    case VOICE_SET_GLIDE:
+      if(v > GLIDE_LEGATO)
+	return false;
+      setGlide((GlideMode)v);
+      return true;
+    case VOICE_SET_GLIDE_TIME:
+      setGlideTime(v*0.001f);
+      return true;
+    case VOICE_SET_PORTAMENTO:
+      setPortamento(v != 0);
+      return true;
+    case VOICE_SET_VELOCITY_CURVE:
+      if(v > VELOCITY_FIXED)
+	return false;
+      setVelocityCurve((VelocityCurveType)v);
+      return true;
+    case VOICE_SET_VELOCITY_RANGE:
+      setDynamicRange(v*0.01f);
+      return true;
+    case VOICE_SET_ZONE_BEND_RANGE:
+      setZoneBendRange(v*0.01f);
+      return true;
+    case VOICE_SET_NOTE_BEND_RANGE:
+      setNoteBendRange(v*0.01f);
+      return true;
+    case VOICE_SET_MPE:
+      setMpe(v != 0);
+      return true;
+    case VOICE_SET_FADE_TIME:
+      setFadeTime(v*0.00001f);
+      return true;
+    case VOICE_SET_RING_TIME:
+      setRingTime(v*0.001f);
+      return true;
+    case VOICE_SET_SMOOTHING_TIME:
+      setSmoothingTime(v*0.00001f);
+      return true;
+    case VOICE_SET_SLIDE_DEFAULT:
+      if(v > 127)
+	return false;
+      setSlideDefault(v/127.0f);
+      return true;
+    }
+    return false;
+  }
+  /** A .cfg record (applyVoiceCfg()): true if it was a setting this took */
+  bool applyRecord(const VoiceCfgRecord& r){
+    return r.getTag() == VOICE_CFG_SETTING && applySetting(r.getId(), r.getWord());
+  }
 
   void process(MidiMessage msg){
     if(!mpe && msg.getStatus() >= NOTE_OFF && msg.getStatus() < SYSEX)
@@ -630,6 +861,32 @@ public:
   float getMorph() const {
     return morph;
   }
+  /** A .cfg record (applyVoiceCfg()): true if it was a depth, snapshot, macro or morph this took */
+  bool applyRecord(const VoiceCfgRecord& r){
+    uint8_t id = r.getId();
+    switch(r.getTag()){
+    case VOICE_CFG_DEPTH:
+      if((id >> 5) >= MACROS || (id & 0x1f) >= N)
+	return false;
+      setDepth(id >> 5, id & 0x1f, r.getFixed());
+      return true;
+    case VOICE_CFG_SNAPSHOT:
+      if((id & 0x7f) >= N)
+	return false;
+      setSnapshot(id >> 7, id & 0x7f, r.getFixed());
+      return true;
+    case VOICE_CFG_MACRO:
+      if(id == VOICE_CFG_MORPH){
+	setMorph(r.getFixed());
+	return true;
+      }
+      if(id >= MACROS)
+	return false;
+      setMacro(id, r.getFixed());
+      return true;
+    }
+    return false;
+  }
   /** Parameter i's setting from the morph and the macros */
   float getSetting(int i) const {
     float x = (1 - morph)*snapshot[0][i] + morph*snapshot[1][i];
@@ -654,6 +911,112 @@ public:
   }
   static void destroy(VoiceMacros<MACROS, N>* obj){
     delete obj;
+  }
+};
+
+/**
+ * CC echo for editor sync, in the Witch's style: up to N patch parameters,
+ * each mapped to a CC, are sent out as that CC when their value changes
+ * other than by the CC itself (a knob, a .cfg, the patch), and set from it
+ * when it is received, without sending the received value back.
+ *
+ * A value goes out when it is more than 0.5 + hysteresis (default 0.25) CC
+ * steps from the last sent or received, so a knob resting on a step edge
+ * doesn't flood the port; the first process() sends every value once (as the
+ * Witch's restore()). After a CC is received, the parameter's reading is not
+ * echoed until it comes within that distance of the CC's value, or for
+ * setHoldBlocks() blocks (default 4) if it never does, since the device
+ * may report it a block or more later.
+ *
+ * P is the patch, or anything with float getParameterValue(PatchParameterId),
+ * setParameterValue(PatchParameterId, float) and sendMidi(MidiMessage).
+ * Nothing is allocated.
+ */
+template<int N>
+class VoiceCcEcho {
+protected:
+  uint8_t pid[N];
+  uint8_t cc[N];
+  uint8_t channel[N];
+  float last[N];   // CC value last sent or received, -1 for none yet
+  uint16_t hold[N]; // blocks left to wait for a received value
+  int count = 0;
+  float hysteresis = 0.25f;
+  uint16_t holdBlocks = 4;
+public:
+  VoiceCcEcho(){}
+  /** Map parameter p to CC number controller on channel ch (0-based); its index, or N if full */
+  int map(uint8_t p, uint8_t controller, uint8_t ch = 0){
+    if(count >= N)
+      return N;
+    pid[count] = p;
+    cc[count] = controller & 0x7f;
+    channel[count] = ch & 0x0f;
+    last[count] = -1;
+    hold[count] = 0;
+    return count++;
+  }
+  int getSize() const {
+    return count;
+  }
+  void setHysteresis(float steps){
+    hysteresis = steps;
+  }
+  void setHoldBlocks(uint16_t blocks){
+    holdBlocks = blocks;
+  }
+  /** The index mapped to this CC message, or -1 */
+  int find(MidiMessage msg) const {
+    if(!msg.isControlChange())
+      return -1;
+    for(int i=0; i<count; ++i)
+      if(cc[i] == msg.getControllerNumber() && channel[i] == msg.getChannel())
+	return i;
+    return -1;
+  }
+  /**
+   * Parameter i's value (0..1) now, once a block: true, with msg the CC to
+   * send, if it should be echoed
+   */
+  bool update(int i, float value, MidiMessage& msg){
+    float x = (value < 0 ? 0 : (value > 1 ? 1 : value))*127;
+    bool far = last[i] < 0 || fabsf(x - last[i]) > 0.5f + hysteresis;
+    if(hold[i]){
+      if(far){
+	hold[i]--;
+	return false;
+      }
+      hold[i] = 0;
+    }
+    if(!far)
+      return false;
+    uint8_t q = (uint8_t)(x + 0.5f);
+    last[i] = q;
+    msg = MidiMessage::cc(channel[i], cc[i], q);
+    return true;
+  }
+  /** A CC received for parameter i: it is not echoed */
+  void received(int i, uint8_t value){
+    last[i] = value;
+    hold[i] = holdBlocks;
+  }
+  /** At a block start: send the mapped parameters that changed */
+  template<class P>
+  void process(P* patch){
+    MidiMessage msg;
+    for(int i=0; i<count; ++i)
+      if(update(i, patch->getParameterValue((PatchParameterId)pid[i]), msg))
+	patch->sendMidi(msg);
+  }
+  /** A received MIDI message: a mapped CC sets its parameter (true), anything else is left (false) */
+  template<class P>
+  bool processMidi(P* patch, MidiMessage msg){
+    int i = find(msg);
+    if(i < 0)
+      return false;
+    received(i, msg.getControllerValue());
+    patch->setParameterValue((PatchParameterId)pid[i], msg.getControllerValue()/127.0f);
+    return true;
   }
 };
 
