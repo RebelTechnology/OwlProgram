@@ -221,6 +221,55 @@ public:
       FractionalCircularFloatBuffer::destroy(fbuf);
     }
     {
+      TEST("int16_t interpolates across a full-scale step");
+      FractionalCircularShortBuffer* buffer = FractionalCircularShortBuffer::create(8);
+      int16_t input[] = {-32768, 32767, -32768, -20000, 20000};
+      buffer->write(input, 5);
+      CHECK_EQUAL(buffer->readAt(0.25f), -16384); // -16384.25
+      CHECK_EQUAL(buffer->readAt(0.5f), -1); // -0.5
+      CHECK_EQUAL(buffer->readAt(0.75f), 16383); // 16383.25
+      CHECK_EQUAL(buffer->readAt(1.25f), 16383); // 16383.25
+      CHECK_EQUAL(buffer->readAt(1.75f), -16384); // -16384.25
+      CHECK_EQUAL(buffer->readAt(3.5f), 0);
+      CHECK_EQUAL(buffer->readAt(3.75f), 10000);
+      buffer->setReadIndex(0.25f);
+      CHECK_EQUAL(buffer->read(), -16384);
+      int16_t output[4];
+      buffer->setReadIndex(0.75f);
+      buffer->read(output, 4);
+      CHECK_EQUAL(output[0], 16383);
+      CHECK_EQUAL(output[1], -16384);
+      CHECK_EQUAL(output[2], -23192);
+      CHECK_EQUAL(output[3], 10000);
+      FractionalCircularShortBuffer::destroy(buffer);
+    }
+    {
+      TEST("int16_t fractional delay across a full-scale step");
+      FractionalCircularShortBuffer* buffer = FractionalCircularShortBuffer::create(16);
+      int16_t input[8] = {0, 32767, -32768, 32767, -32768, 0, 0, 0};
+      int16_t output[8];
+      buffer->delay(input, output, 8, 0.5f);
+      CHECK_EQUAL(output[1], 16384); // 16383.5
+      CHECK_EQUAL(output[2], -1); // -0.5
+      CHECK_EQUAL(output[3], -1);
+      CHECK_EQUAL(output[4], -1);
+      CHECK_EQUAL(output[5], -16384);
+      FractionalCircularShortBuffer::destroy(buffer);
+    }
+    {
+      TEST("int32_t interpolates across a full-scale step");
+      FractionalCircularIntBuffer* buffer = FractionalCircularIntBuffer::create(8);
+      int32_t input[] = {INT32_MIN, INT32_MAX, INT32_MIN};
+      buffer->write(input, 3);
+      // float holds 24 bits, so the result is within an ulp at 2^31
+      CHECK_CLOSE((float)buffer->readAt(0.25f), -1073741824.0f, 256);
+      CHECK_CLOSE((float)buffer->readAt(0.75f), 1073741824.0f, 256);
+      CHECK_CLOSE((float)buffer->readAt(1.5f), 0.0f, 256);
+      CHECK_EQUAL(buffer->readAt(0), INT32_MIN);
+      CHECK_EQUAL(buffer->readAt(1), INT32_MAX); // saturates, rather than casting 2^31
+      FractionalCircularIntBuffer::destroy(buffer);
+    }
+    {
       TEST("int32_t fractional delay rounds");
       FractionalCircularIntBuffer* buffer = FractionalCircularIntBuffer::create(16);
       int32_t input[8] = {1, 2, 3, 4, 5, 6, 7, 8};
