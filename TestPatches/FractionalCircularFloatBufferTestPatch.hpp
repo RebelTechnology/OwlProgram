@@ -127,6 +127,34 @@ public:
       FloatArray::destroy(output);
     }
     {
+      TEST("ramped delay changing by more than a block");
+      // the read position runs back past index 0, then forward past the end
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(64);
+      float input[8], output[8];
+      float v = 0;
+      for(int k=0; k<8; ++k){
+	for(size_t i=0; i<8; ++i)
+	  input[i] = ++v;
+	buffer->delay(input, output, 8, 2, 2);
+      }
+      for(size_t i=0; i<4; ++i)
+	input[i] = ++v;
+      buffer->write(input, 4);
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 2, 26); // read position from 2 down to -12
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (2 + 3*i));
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 26, 2); // from 50 up to 70
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (26 - 3*i));
+      CHECK_EQUAL(buffer->readAt(-0.5f), buffer->readAt(63.5f));
+      CHECK_EQUAL(buffer->readAt(-64.0f), buffer->readAt(0.0f));
+      FractionalCircularFloatBuffer::destroy(buffer);
+    }
+    {
       TEST("zero delay returns the input");
       FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(16);
       FloatArray input = FloatArray::create(8);
