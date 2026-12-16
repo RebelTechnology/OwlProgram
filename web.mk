@@ -91,8 +91,8 @@ OBJS += $(addprefix $(BUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
 # OBJS += $(addprefix $(BUILD)/,$(notdir $(S_SRC:.S=.o)))
 
 # Set up search path
-vpath %.c $(sort $(dir $(C_SRC)))
-vpath %.cpp $(sort $(dir $(CPP_SRC)))
+vpath %.c $(sort $(dir $(C_SRC) $(PATCH_C_SRC)))
+vpath %.cpp $(sort $(dir $(CPP_SRC) $(PATCH_CPP_SRC)))
 vpath %.s $(sort $(dir $(S_SRC)))
 vpath %.S $(sort $(dir $(S_SRC)))
 
