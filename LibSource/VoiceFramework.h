@@ -51,11 +51,14 @@
  *   void trigger();                  // a mono note retriggers the envelope
  *   void reset();                    // silence at once, before a new note
  *   void generate(FloatArray out);   // write (not add) a block
+ * or, for the stereo generate(left, right),
+ *   void generate(FloatArray left, FloatArray right);
  * A voice released more than setRingTime() ago (default 1 s, set it to at
  * least the voice's release) is not rendered.
  *
- * Memory: create() allocates the object and one block buffer; nothing is
- * allocated while processing. The voices are the caller's (setVoice()).
+ * Memory: create() allocates the object and one block buffer per channel;
+ * nothing is allocated while processing. The voices are the caller's
+ * (setVoice()).
  */
 
 enum VoiceMode { VOICE_POLY, VOICE_MONO, VOICE_LEGATO };
@@ -323,6 +326,7 @@ protected:
   static const int STACK = 16;
   Slot slots[VOICES];
   FloatArray buffer;
+  FloatArray bufferRight;
   float sr;
   VelocityMap velocityMap;
   VoiceMode mode = VOICE_POLY;
@@ -501,8 +505,61 @@ protected:
     if(fabsf(y - x) < eps)
       y = x;
   }
+  // render()'s output: a voice's block in buf (and bufR), summed into out
+  struct MonoMix {
+    FloatArray out, buf;
+    void clear(){ out.clear(); }
+    void generate(Voice* v){ v->generate(buf); }
+    void scale(size_t k, float g){ buf[k] *= g; }
+    void add(){ out.add(buf); }
+  };
+  struct StereoMix {
+    FloatArray left, right, bufL, bufR;
+    void clear(){ left.clear(); right.clear(); }
+    void generate(Voice* v){ v->generate(bufL, bufR); }
+    void scale(size_t k, float g){ bufL[k] *= g; bufR[k] *= g; }
+    void add(){ left.add(bufL); right.add(bufR); }
+  };
+  /** The one per-voice loop, for both generate()s: controls, steal fade, ring time */
+  template<class Mix>
+  void render(Mix& mix, size_t len){
+    updateCoefficients(len);
+    mix.clear();
+    for(int i=0; i<VOICES; ++i){
+      Slot& s = slots[i];
+      if(s.state == Slot::IDLE)
+	continue;
+      if(s.state == Slot::FADING){
+	// the old note's controls stay as they were
+	mix.generate(s.voice);
+	for(size_t k=0; k<len; ++k){
+	  size_t p = s.fadePos + k;
+	  mix.scale(k, p < fadeLength ? 0.5f + 0.5f*cosf((float)M_PI*p/fadeLength) : 0);
+	}
+	mix.add();
+	s.fadePos += len;
+	if(s.fadePos >= fadeLength)
+	  begin(s);
+	continue;
+      }
+      approach(s.key, s.getNote(), glideCoeff, 1e-4f);
+      approach(s.bendNow, s.getPitchBend(), smoothCoeff, 1e-5f);
+      approach(s.pressureNow, s.pressure, smoothCoeff, 1e-6f);
+      approach(s.slideNow, s.slide, smoothCoeff, 1e-6f);
+      applyControls(s);
+      mix.generate(s.voice);
+      mix.add();
+      if(!s.held){
+	s.age += len;
+	if(s.age >= ringSamples)
+	  s.state = Slot::IDLE;
+      }
+    }
+  }
 public:
-  VoiceFramework(float sr, FloatArray buffer) : buffer(buffer), sr(sr) {
+  /** bufferRight, for the stereo generate(), may be empty if it is not used */
+  VoiceFramework(float sr, FloatArray buffer, FloatArray bufferRight = FloatArray())
+    : buffer(buffer), bufferRight(bufferRight), sr(sr) {
     for(int i=0; i<VOICES; ++i)
       Allocator::voice[i] = &slots[i];
     Allocator::mod_range = 1/127.0f; // slide 0..1
@@ -726,48 +783,28 @@ public:
 
   /** Render every sounding voice, summed, into output */
   void generate(FloatArray output){
-    size_t len = output.getSize();
-    updateCoefficients(len);
-    output.clear();
-    FloatArray buf = buffer.subArray(0, len);
-    for(int i=0; i<VOICES; ++i){
-      Slot& s = slots[i];
-      if(s.state == Slot::IDLE)
-	continue;
-      if(s.state == Slot::FADING){
-	// the old note's controls stay as they were
-	s.voice->generate(buf);
-	float* b = buf.getData();
-	for(size_t k=0; k<len; ++k){
-	  size_t p = s.fadePos + k;
-	  b[k] *= p < fadeLength ? 0.5f + 0.5f*cosf((float)M_PI*p/fadeLength) : 0;
-	}
-	output.add(buf);
-	s.fadePos += len;
-	if(s.fadePos >= fadeLength)
-	  begin(s);
-	continue;
-      }
-      approach(s.key, s.getNote(), glideCoeff, 1e-4f);
-      approach(s.bendNow, s.getPitchBend(), smoothCoeff, 1e-5f);
-      approach(s.pressureNow, s.pressure, smoothCoeff, 1e-6f);
-      approach(s.slideNow, s.slide, smoothCoeff, 1e-6f);
-      applyControls(s);
-      s.voice->generate(buf);
-      output.add(buf);
-      if(!s.held){
-	s.age += len;
-	if(s.age >= ringSamples)
-	  s.state = Slot::IDLE;
-      }
-    }
+    MonoMix mix = { output, buffer.subArray(0, output.getSize()) };
+    render(mix, output.getSize());
+  }
+  /**
+   * Render every sounding voice, summed, into left and right, from voices
+   * with generate(FloatArray left, FloatArray right). Needs the second
+   * buffer: create(sr, blocksize, 2).
+   */
+  void generate(FloatArray left, FloatArray right){
+    size_t len = left.getSize();
+    StereoMix mix = { left, right, buffer.subArray(0, len), bufferRight.subArray(0, len) };
+    render(mix, len);
   }
 
-  static VoiceFramework<Voice, VOICES>* create(float sr, size_t blocksize){
-    return new VoiceFramework<Voice, VOICES>(sr, FloatArray::create(blocksize));
+  /** channels 2 adds the buffer the stereo generate() needs */
+  static VoiceFramework<Voice, VOICES>* create(float sr, size_t blocksize, int channels = 1){
+    return new VoiceFramework<Voice, VOICES>(sr, FloatArray::create(blocksize),
+      channels > 1 ? FloatArray::create(blocksize) : FloatArray());
   }
   static void destroy(VoiceFramework<Voice, VOICES>* obj){
     FloatArray::destroy(obj->buffer);
+    FloatArray::destroy(obj->bufferRight);
     delete obj;
   }
 };

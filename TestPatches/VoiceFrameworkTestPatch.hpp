@@ -4,9 +4,9 @@
 /*
  * Unit tests for VoiceFramework (VoiceFramework.h): MPE routing of per-note
  * bend, pressure and slide with their smoothing, initial values, release
- * freeze, more member channels than voices, stealing with a fade, glide,
- * mono and legato play, velocity curves, omni mode, and VoiceMacros' macros,
- * morph and takeover. Channels in comments are 1-based; the MidiMessage
+ * freeze, more member channels than voices, stealing with a fade (mono and
+ * stereo), glide, mono and legato play, velocity curves, omni mode, and
+ * VoiceMacros' macros, morph and takeover. Channels in comments are 1-based; the MidiMessage
  * constructors take 0-based channels.
  */
 class FrameworkMockVoice {
@@ -29,6 +29,16 @@ public:
   void reset(){ resets++; }
   void generate(FloatArray out){
     out.setAll(level);
+  }
+};
+
+// right at half the left: a gain scales both exactly, so a fade applied the
+// same to both channels keeps right exactly half of left
+class FrameworkStereoMockVoice : public FrameworkMockVoice {
+public:
+  void generate(FloatArray left, FloatArray right){
+    left.setAll(level);
+    right.setAll(0.5f*level);
   }
 };
 
@@ -301,6 +311,46 @@ public:
       CHECK(r.voice[v].gated);
       r.run();
       CHECK_CLOSE(r.out[0], 2.0f, 1e-6);
+    }
+    {
+      TEST("stereo: a steal fades both channels the same, as the mono generate() does");
+      typedef VoiceFramework<FrameworkStereoMockVoice, 2> Stereo;
+      const int BLOCK = Rig<2>::BLOCK;
+      Rig<2> mono;
+      Stereo* vf = Stereo::create(48000, BLOCK, 2);
+      FrameworkStereoMockVoice voice[2];
+      for(int i=0; i<2; ++i)
+	vf->setVoice(i, &voice[i]);
+      FloatArray left = FloatArray::create(BLOCK);
+      FloatArray right = FloatArray::create(BLOCK);
+      mono.vf->setFadeTime(128/48000.0f);
+      vf->setFadeTime(128/48000.0f);
+      MidiMessage notes[3] = { MidiMessage::note(0, 60, 100), MidiMessage::note(0, 64, 100),
+			       MidiMessage::note(0, 67, 100) };
+      bool same = true;
+      bool half = true;
+      bool faded = false;
+      for(int b=0; b<6; ++b){
+	if(b < 3){
+	  mono.send(notes[b]);
+	  vf->process(notes[b]);
+	}
+	for(int i=0; i<2; ++i)
+	  faded |= vf->getSlot(i).state == Stereo::Slot::FADING;
+	mono.run();
+	vf->generate(left, right);
+	for(int k=0; k<BLOCK; ++k){
+	  same &= left[k] == mono.out[k];
+	  half &= right[k] == 0.5f*left[k];
+	}
+      }
+      CHECK(faded);
+      CHECK(same);
+      CHECK(half);
+      CHECK_CLOSE(right[0], 1.0f, 1e-6); // both voices sound after the fade
+      Stereo::destroy(vf);
+      FloatArray::destroy(left);
+      FloatArray::destroy(right);
     }
     {
       TEST("a voice released past its ring time starts at once and stops rendering");
