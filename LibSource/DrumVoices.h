@@ -5,7 +5,10 @@
 #include <string.h>
 #include "basicmaths.h"
 #include "FloatArray.h"
-#include "ModalBank.h"
+
+// -Os (the firmware's and the native Release build's) leaves the voices'
+// per-sample helpers as calls, which cost more than their arithmetic
+#define DRUM_INLINE inline __attribute__((always_inline))
 
 /**
  * Synthetic drum voices, a melodic 808-style bass voice and a roll
@@ -19,7 +22,7 @@
  *   HiHat        six PolyBLEP squares at the TR-808's metal ratios into two
  *                band-pass branches and a high-pass; open, closed and choke
  *   Clap         band-passed noise under a train of bursts and a tail
- *   Tom          a ModalBank of circular-membrane modes with a pitch drop
+ *   Tom          circular-membrane modes with a pitch drop
  *   TunedDrum    a sine bass with glide, punch, decay, release and drive
  *   Ratchet      sample-accurate rolls of hits at a set interval
  *
@@ -27,7 +30,7 @@
  * out; a trigger takes effect at the next process() call's first sample
  * (Ratchet::render() splits a block at its hits). Times are in seconds;
  * decays are T60s, the time to fall 60 dB. Allocation happens only in
- * create(); setters that compute coefficients (a sine, a tangent or an
+ * create(); setters that compute coefficients (a sine, a cosine or an
  * exponential) are meant for parameter changes, not every sample.
  *
  * Each voice carries its own seeded noise generator (xorshift32), so two
@@ -42,7 +45,7 @@ public:
   void seed(uint32_t s){
     state = s ? s : 1;
   }
-  float next(){
+  DRUM_INLINE float next(){
     state ^= state << 13;
     state ^= state >> 17;
     state ^= state << 5;
@@ -68,7 +71,7 @@ public:
   void trigger(float v){
     level = v;
   }
-  float next(){
+  DRUM_INLINE float next(){
     float y = level;
     level *= k;
     return y;
@@ -111,10 +114,10 @@ struct DrumResonator {
   void strike(float a){
     x += a;
   }
-  float energy() const {
+  DRUM_INLINE float energy() const {
     return x * x - e * x * y + y * y;
   }
-  float tick(float u){
+  DRUM_INLINE float tick(float u){
     x = r * (x - e * y) + u;
     y = r * y + e * x;
     return c * y;
@@ -128,40 +131,57 @@ struct DrumResonator {
   }
 };
 
-/** Topology-preserving state-variable filter (Zavalishin), coefficients on set */
-struct DrumSvf {
-  float a1 = 0, a2 = 0, a3 = 0, k = 1;
-  float ic1 = 0, ic2 = 0;
-  float lp = 0, bp = 0, hp = 0;
+/**
+ * A fixed band-pass (unit gain at the centre) or high-pass biquad: the
+ * bilinear transform of the analog prototype prewarped at fc (Bristow-
+ * Johnson's cookbook forms, the same responses as a topology-preserving
+ * SVF's), in direct form I with each response's own numerator, g (1, 0, -1)
+ * or g (1, -2, 1): bandpass() is 3 multiplies and 3 adds a sample,
+ * highpass() one add more, where an SVF takes 10 operations in a chain twice
+ * as deep. Set one response and tick that one. The voices' filters sit at
+ * 1 kHz and above, where the direct form's rounding is no concern.
+ */
+struct DrumBiquad {
+  float g = 0, a1 = 0, a2 = 0;
+  float x1 = 0, x2 = 0, y1 = 0, y2 = 0;
 
-  void set(float fc, float q, float sr){
-    float g = tanf((float)M_PI * clamp(fc, 1.0f, 0.49f * sr) / sr);
-    k = 1 / max(q, 0.05f);
-    a1 = 1 / (1 + g * (g + k));
-    a2 = g * a1;
-    a3 = g * a2;
+  void setBandpass(float fc, float q, float sr){
+    float c, alpha;
+    prototype(fc, q, sr, c, alpha);
+    g = alpha / (1 + alpha);
+    poles(c, alpha);
   }
-  void tick(float v0){
-    float v3 = v0 - ic2;
-    float v1 = a1 * ic1 + a2 * v3;
-    float v2 = ic2 + a2 * ic1 + a3 * v3;
-    ic1 = 2 * v1 - ic1;
-    ic2 = 2 * v2 - ic2;
-    lp = v2;
-    bp = v1;
-    hp = v0 - k * v1 - v2;
+  void setHighpass(float fc, float q, float sr){
+    float c, alpha;
+    prototype(fc, q, sr, c, alpha);
+    g = 0.5f * (1 + c) / (1 + alpha);
+    poles(c, alpha);
   }
-  /** The band-pass normalised to unit gain at the centre */
-  float bandpass(float v0){
-    tick(v0);
-    return k * bp;
+  DRUM_INLINE float bandpass(float x){
+    float y = g * (x - x2) - a2 * y2 - a1 * y1;
+    x2 = x1; x1 = x;
+    y2 = y1; y1 = y;
+    return y;
   }
-  float highpass(float v0){
-    tick(v0);
-    return hp;
+  DRUM_INLINE float highpass(float x){
+    float y = g * (x - 2 * x1 + x2) - a2 * y2 - a1 * y1;
+    x2 = x1; x1 = x;
+    y2 = y1; y1 = y;
+    return y;
   }
   void clear(){
-    ic1 = ic2 = lp = bp = hp = 0;
+    x1 = x2 = y1 = y2 = 0;
+  }
+private:
+  static void prototype(float fc, float q, float sr, float& c, float& alpha){
+    float w = 2 * (float)M_PI * clamp(fc, 1.0f, 0.49f * sr) / sr;
+    c = cosf(w);
+    alpha = sinf(w) * 0.5f / max(q, 0.05f);
+  }
+  void poles(float c, float alpha){
+    float n = 1 / (1 + alpha);
+    a1 = -2 * c * n;
+    a2 = (1 - alpha) * n;
   }
 };
 
@@ -171,7 +191,7 @@ struct DrumOnePole {
   void set(float fc, float sr){
     a = fc >= 0.49f * sr ? 1.0f : 1 - expf(-2 * (float)M_PI * max(fc, 0.0f) / sr);
   }
-  float tick(float x){
+  DRUM_INLINE float tick(float x){
     y += a * (x - y);
     return y;
   }
@@ -182,29 +202,37 @@ struct DrumOnePole {
 
 /** Helpers shared by the voices */
 struct DrumMath {
-  /** sin(2 pi p) for p in [0, 1), within 4e-6 (a ninth-order Taylor sine on +-pi/2) */
-  static float sine(float p){
+  /** sin(2 pi p) for p in [0, 1), within 1e-6 (a seventh-order minimax sine on +-pi/2) */
+  static DRUM_INLINE float sine(float p){
     float t = p < 0.75f ? p : p - 1; // [-0.25, 0.75)
     if(t > 0.25f)
       t = 0.5f - t;                 // [-0.25, 0.25]
     float z = 2 * (float)M_PI * t, z2 = z * z;
-    return z * (1 + z2 * (-1.0f / 6 + z2 * (1.0f / 120 + z2 * (-1.0f / 5040 + z2 * (1.0f / 362880)))));
+    return z * (0.999996616f + z2 * (-0.1666482841f + z2 * (8.30632544e-3f + z2 * -1.836365931e-4f)));
   }
   /** Pade tanh, x (27 + x^2) / (27 + 9 x^2) on [-3, 3], +-1 outside */
-  static float softclip(float x){
+  static DRUM_INLINE float softclip(float x){
     x = clamp(x, -3.0f, 3.0f);
     float x2 = x * x;
     return x * (27 + x2) / (27 + 9 * x2);
   }
   /** softclip(g x) / softclip(g), g = 1 + 4 drive: unity at full scale, the identity at drive 0 */
-  static float drive(float x, float drive, float norm){
+  static DRUM_INLINE float drive(float x, float drive, float norm){
     return drive > 0 ? softclip((1 + 4 * drive) * x) * norm : x;
+  }
+  /** drive() over a block, in place */
+  static void drive(float* x, size_t n, float drive, float norm){
+    if(drive <= 0)
+      return;
+    const float g = 1 + 4 * drive;
+    for(size_t i = 0; i < n; ++i)
+      x[i] = softclip(g * x[i]) * norm;
   }
   static float driveNorm(float drive){
     return drive > 0 ? 1 / softclip(1 + 4 * drive) : 1.0f;
   }
   /** 2-point PolyBLEP residual at phase t for an increment dt (Valimaki and Huovilainen) */
-  static float blep(float t, float dt){
+  static DRUM_INLINE float blep(float t, float dt){
     if(t < dt){
       t /= dt;
       return t + t - t * t - 1;
@@ -294,6 +322,7 @@ public:
     float u = strike;
     strike = 0;
     q.x += u;
+    DrumOnePole t = tone;
     for(size_t i = 0; i < len; ++i){
       float energy = min(q.energy(), 4.0f);
       float e = e0 * (1 + bend * energy);
@@ -303,8 +332,9 @@ public:
         y += pulse;
         --pulseLeft;
       }
-      out[i] = tone.tick(y);
+      out[i] = t.tick(y);
     }
+    tone = t;
     q.settle();
     res = q;
   }
@@ -397,15 +427,25 @@ public:
       pending = 0;
     }
     const float is = 1 / sr;
+    // the state in locals, which out[] can't alias
+    DrumDecay a = amp, ce = clickEnv, se = sweepEnv;
+    DrumOnePole t = tone;
+    DrumNoise nz = noise;
+    float ph = phase;
     for(size_t i = 0; i < len; ++i){
-      float f = end + (start - end) * sweepEnv.next();
-      float s = DrumMath::sine(phase) * amp.next();
-      phase += f * is;
-      if(phase >= 1)
-        phase -= 1;
-      float c = tone.tick(noise.next() * clickEnv.next());
-      out[i] = DrumMath::drive(s + c, drive, norm);
+      float f = end + (start - end) * se.next();
+      float s = DrumMath::sine(ph) * a.next();
+      ph += f * is;
+      if(ph >= 1)
+        ph -= 1;
+      float c = t.tick(nz.next() * ce.next());
+      out[i] = s + c;
     }
+    amp = a; clickEnv = ce; sweepEnv = se;
+    tone = t;
+    noise = nz;
+    phase = ph;
+    DrumMath::drive(out, len, drive, norm);
     amp.settle();
     clickEnv.settle();
     sweepEnv.settle();
@@ -443,7 +483,7 @@ class SnareDrum {
   float sr;
   DrumNoise noise;
   DrumResonator m1, m2;
-  DrumSvf filter;
+  DrumBiquad filter;
   DrumDecay noiseEnv;
   float frequency = 180, ratio = 1.83f, modeLevel = 0.6f;
   float toneLevel = 0.6f, toneDecay = 0.15f;
@@ -456,10 +496,41 @@ class SnareDrum {
     m1.setDecay(toneDecay, sr);
     m2.setDecay(toneDecay, sr);
   }
+  // the modes' tick(0) as a matrix, x' = r x - b y, y' = b x + c y with
+  // b = r e, c = r (1 - e^2): the same operations, a chain half as long
+  template<bool hp>
+  void render(float* out, size_t len){
+    const float r1 = m1.r, b1 = r1 * m1.e, c1 = r1 * (1 - m1.e * m1.e), o1 = m1.c;
+    const float r2 = m2.r, b2 = r2 * m2.e, c2 = r2 * (1 - m2.e * m2.e), o2 = m2.c;
+    float x1 = m1.x, y1 = m1.y, x2 = m2.x, y2 = m2.y;
+    DrumBiquad fl = filter;
+    DrumDecay env = noiseEnv;
+    DrumNoise nz = noise;
+    for(size_t i = 0; i < len; ++i){
+      float f = hp ? fl.highpass(nz.next()) : fl.bandpass(nz.next());
+      float t1 = x1, t2 = x2;
+      x1 = r1 * t1 - b1 * y1;
+      x2 = r2 * t2 - b2 * y2;
+      y1 = b1 * t1 + c1 * y1;
+      y2 = b2 * t2 + c2 * y2;
+      out[i] = o1 * y1 + o2 * y2 + f * env.next();
+    }
+    m1.x = x1; m1.y = y1;
+    m2.x = x2; m2.y = y2;
+    filter = fl;
+    noiseEnv = env;
+    noise = nz;
+  }
+  void designFilter(){
+    if(highpass)
+      filter.setHighpass(noiseFrequency, noiseQ, sr);
+    else
+      filter.setBandpass(noiseFrequency, noiseQ, sr);
+  }
 public:
   SnareDrum(float sr, uint32_t seed = 0x5a5e): sr(sr), noise(seed) {
     design();
-    filter.set(noiseFrequency, noiseQ, sr);
+    designFilter();
     noiseEnv.setDecay(noiseDecay, sr);
   }
   float getSampleRate() const { return sr; }
@@ -475,9 +546,12 @@ public:
   void setNoiseFilter(float fc, float q){
     noiseFrequency = fc;
     noiseQ = q;
-    filter.set(fc, q, sr);
+    designFilter();
   }
-  void setNoiseHighpass(bool hp){ highpass = hp; }
+  void setNoiseHighpass(bool hp){
+    highpass = hp;
+    designFilter();
+  }
   void setNoiseDecay(float t60){
     noiseDecay = t60;
     noiseEnv.setDecay(t60, sr);
@@ -494,11 +568,10 @@ public:
       noiseEnv.trigger(pending * snappy);
       pending = 0;
     }
-    for(size_t i = 0; i < len; ++i){
-      float n = noise.next();
-      float f = highpass ? filter.highpass(n) : filter.bandpass(n);
-      out[i] = m1.tick(0) + m2.tick(0) + f * noiseEnv.next();
-    }
+    if(highpass)
+      render<true>(out, len);
+    else
+      render<false>(out, len);
     m1.settle();
     m2.settle();
     noiseEnv.settle();
@@ -534,16 +607,29 @@ public:
  * branch), low branch 1.2 s; Q 1.5 and 2; high-pass 6 kHz. A branch whose
  * decay has reached zero is not computed, and a silent hat only advances
  * its oscillators.
+ *
+ * The squares are rendered edge by edge rather than oscillator by
+ * oscillator: their naive sum changes only at an edge, and an edge's
+ * PolyBLEP residual touches only the samples either side of it, so a
+ * sample costs a running sum and each edge a few operations (about 0.11
+ * edges a sample at tune 1) instead of six phases and twelve residual tests
+ * a sample. The output is the per-sample PolyBLEP squares' to rounding.
  */
 class HiHat {
 public:
   static constexpr int OSCILLATORS = 6;
+  static constexpr size_t CHUNK = 32; // samples of squares rendered at a time
 private:
   float sr;
   DrumNoise noiseGen;
-  float phase[OSCILLATORS];
   float inc[OSCILLATORS];
-  DrumSvf low, high, hp;
+  float half[OSCILLATORS];  // half a period, in samples
+  float next[OSCILLATORS];  // samples from the chunk's first sample to the next edge
+  float step[OSCILLATORS];  // the next edge's step, +-2
+  float level = 0;          // the naive squares' sum at the last chunk's last sample
+  float carryStep = 0, carryAfter = 0; // an edge whose sample after is the next chunk's first
+  float steps[CHUNK], residual[CHUNK];
+  DrumBiquad low, high, hp;
   DrumDecay lowEnv, highEnv;
   float tune = 1, noise = 0;
   float lowLevel = 0, highLevel = 1;
@@ -553,17 +639,75 @@ private:
   bool pendingOpen = false, pendingChoke = false;
   void design(){
     static const float f808[OSCILLATORS] = {205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f};
-    for(int k = 0; k < OSCILLATORS; ++k)
-      inc[k] = min(f808[k] * tune / sr, 0.45f);
+    for(int k = 0; k < OSCILLATORS; ++k){
+      // a floor for tune 0, where the squares stand still
+      float i = clamp(f808[k] * tune / sr, 1e-7f, 0.45f);
+      next[k] *= inc[k] / i; // the same phase to go to the edge
+      inc[k] = i;
+      half[k] = 0.5f / i;
+    }
+  }
+  /**
+   * The edges of the next n (<= CHUNK) samples. An edge at fractional
+   * sample t, a step s from the sample before ceil(t) to ceil(t), with
+   * u = ceil(t) - t, is the 2-point PolyBLEP's (s / 2) u^2 on the sample
+   * before and -(s / 2) (1 - u)^2 on the one after. With render, steps[]
+   * and residual[] take each sample's steps and residuals; else only the
+   * phases and level move on.
+   */
+  template<bool render>
+  void edges(size_t n){
+    if(render){
+      memset(steps, 0, n * sizeof(float));
+      memset(residual, 0, n * sizeof(float));
+      steps[0] = carryStep;
+      residual[0] = carryAfter;
+    }
+    level += carryStep;
+    carryStep = carryAfter = 0;
+    const float end = (float)n;
+    for(int k = 0; k < OSCILLATORS; ++k){
+      float t = next[k], s = step[k];
+      for(float a = ceilf(t); a <= end; a = ceilf(t)){
+        const float u = a - t, v = 1 - u;
+        const size_t at = (size_t)a; // >= 1: an edge is never before the chunk
+        if(render)
+          residual[at - 1] += 0.5f * s * u * u;
+        if(at < n){
+          level += s;
+          if(render){
+            steps[at] += s;
+            residual[at] -= 0.5f * s * v * v;
+          }
+        }else{
+          carryStep += s;
+          carryAfter -= 0.5f * s * v * v;
+        }
+        t += half[k];
+        s = -s;
+      }
+      next[k] = t - end;
+      step[k] = s;
+    }
   }
 public:
   HiHat(float sr, uint32_t seed = 0x4a7): sr(sr), noiseGen(seed) {
-    for(int k = 0; k < OSCILLATORS; ++k)
-      phase[k] = 0.137f * k; // spread, so the edges don't coincide at the start
+    for(int k = 0; k < OSCILLATORS; ++k){
+      inc[k] = 0;
+      next[k] = 0;
+    }
     design();
-    low.set(lowFrequency, lowQ, sr);
-    high.set(highFrequency, highQ, sr);
-    hp.set(hpFrequency, 0.7071068f, sr);
+    for(int k = 0; k < OSCILLATORS; ++k){
+      // phases spread, so the edges don't coincide at the start
+      float p = 0.137f * k;
+      bool up = p < 0.5f;
+      level += up ? 1.0f : -1.0f;
+      step[k] = up ? -2.0f : 2.0f;
+      next[k] = ((up ? 0.5f : 1.0f) - p) / inc[k];
+    }
+    low.setBandpass(lowFrequency, lowQ, sr);
+    high.setBandpass(highFrequency, highQ, sr);
+    hp.setHighpass(hpFrequency, 0.7071068f, sr);
   }
   float getSampleRate() const { return sr; }
   /** Frequency multiplier of the six oscillators */
@@ -573,15 +717,15 @@ public:
   void setNoise(float n){ noise = n; }
   void setLowBand(float fc, float q, float level){
     lowFrequency = fc; lowQ = q; lowLevel = level;
-    low.set(fc, q, sr);
+    low.setBandpass(fc, q, sr);
   }
   void setHighBand(float fc, float q, float level){
     highFrequency = fc; highQ = q; highLevel = level;
-    high.set(fc, q, sr);
+    high.setBandpass(fc, q, sr);
   }
   void setHighpass(float fc){
     hpFrequency = fc;
-    hp.set(fc, 0.7071068f, sr);
+    hp.setHighpass(fc, 0.7071068f, sr);
   }
   void setClosedDecay(float t60){ closedDecay = t60; }
   void setOpenDecay(float t60){ openDecay = t60; }
@@ -617,33 +761,44 @@ public:
     const bool lowOn = lowEnv.getLevel() != 0, highOn = highEnv.getLevel() != 0;
     if(!lowOn && !highOn){
       // silent: the oscillators run on, nothing else
-      for(int k = 0; k < OSCILLATORS; ++k){
-        float p = phase[k] + inc[k] * len;
-        phase[k] = p - floorf(p);
-      }
+      for(size_t pos = 0; pos < len; pos += CHUNK)
+        edges<false>(min(CHUNK, len - pos));
       memset(out, 0, len * sizeof(float));
       return;
     }
-    for(size_t i = 0; i < len; ++i){
-      float metal = 0;
-      for(int k = 0; k < OSCILLATORS; ++k){
-        float p = phase[k], dt = inc[k];
-        float q = p + 0.5f;
-        if(q >= 1)
-          q -= 1;
-        metal += (p < 0.5f ? 1.0f : -1.0f) + DrumMath::blep(p, dt) - DrumMath::blep(q, dt);
-        p += dt;
-        if(p >= 1)
-          p -= 1;
-        phase[k] = p;
+    for(size_t pos = 0; pos < len; pos += CHUNK){
+      const size_t n = min(CHUNK, len - pos);
+      float sum = level;
+      edges<true>(n);
+      float* o = out + pos;
+      for(size_t i = 0; i < n; ++i){
+        sum += steps[i];
+        o[i] = (sum + residual[i]) * (1.0f / OSCILLATORS);
       }
-      metal = metal * (1.0f / OSCILLATORS) + noise * noiseGen.next();
-      float y = 0;
-      if(lowOn)
-        y += low.bandpass(metal) * lowEnv.next();
-      if(highOn)
-        y += high.bandpass(metal) * highEnv.next();
-      out[i] = hp.highpass(y);
+      if(noise != 0){
+        DrumNoise nz = noiseGen;
+        for(size_t i = 0; i < n; ++i)
+          o[i] += noise * nz.next();
+        noiseGen = nz;
+      }
+      // the state in locals, which o[] can't alias
+      DrumBiquad lo = low, hi = high, h = hp;
+      DrumDecay le = lowEnv, he = highEnv;
+      if(lowOn && highOn){
+        for(size_t i = 0; i < n; ++i){
+          float metal = o[i];
+          float y = lo.bandpass(metal) * le.next() + hi.bandpass(metal) * he.next();
+          o[i] = h.highpass(y);
+        }
+      }else if(highOn){
+        for(size_t i = 0; i < n; ++i)
+          o[i] = h.highpass(hi.bandpass(o[i]) * he.next());
+      }else{
+        for(size_t i = 0; i < n; ++i)
+          o[i] = h.highpass(lo.bandpass(o[i]) * le.next());
+      }
+      low = lo; high = hi; hp = h;
+      lowEnv = le; highEnv = he;
     }
     lowEnv.settle();
     highEnv.settle();
@@ -687,7 +842,7 @@ public:
 class Clap {
   float sr;
   DrumNoise noise;
-  DrumSvf filter;
+  DrumBiquad filter;
   DrumDecay burstEnv, tailEnv;
   int bursts = 4;
   float spacing = 0.01f, burstDecay = 0.03f, tailDecay = 0.3f, tailLevel = 0.5f;
@@ -722,7 +877,7 @@ public:
   }
   void setTailLevel(float l){ tailLevel = l; }
   void setFilter(float fc, float q){
-    filter.set(fc, q, sr);
+    filter.setBandpass(fc, q, sr);
   }
   void seed(uint32_t s){ noise.seed(s); }
   /** The level of the clap's envelope now (bursts and tail) */
@@ -739,17 +894,25 @@ public:
       wait = 0;
       pending = 0;
     }
+    DrumDecay be = burstEnv, te = tailEnv;
+    DrumBiquad fl = filter;
+    DrumNoise nz = noise;
+    int l = left, w = wait;
     for(size_t i = 0; i < len; ++i){
-      if(left > 0 && wait-- == 0){
-        burstEnv.trigger(velocity);
-        if(--left == 0)
-          tailEnv.trigger(velocity * tailLevel);
+      if(l > 0 && w-- == 0){
+        be.trigger(velocity);
+        if(--l == 0)
+          te.trigger(velocity * tailLevel);
         else
-          wait = spacingSamples - 1;
+          w = spacingSamples - 1;
       }
-      float env = burstEnv.next() + tailEnv.next();
-      out[i] = filter.bandpass(noise.next()) * env;
+      float env = be.next() + te.next();
+      out[i] = fl.bandpass(nz.next()) * env;
     }
+    burstEnv = be; tailEnv = te;
+    filter = fl;
+    noise = nz;
+    left = l; wait = w;
     burstEnv.settle();
     tailEnv.settle();
   }
@@ -772,17 +935,25 @@ public:
 };
 
 /**
- * Tom: a ModalBank of the twelve lowest modes of an ideal circular
- * membrane, f_mn proportional to the Bessel zeros j_mn (Fletcher and
- * Rossing; Bilbao for modal synthesis of membranes): 1, 1.5933, 2.1355,
- * 2.2954, 2.6531, 2.9173, 3.1555, 3.5001, 3.5985, 3.6475, 4.0589, 4.1317
- * times the (0,1) mode, struck by an impulse. Mode k's
- * T60 is decay / ratio_k^damping, its gain brightness^k / sqrt(modes). The
- * pitch drops from (1 + bend v) f to f with a time constant of sweep after a
- * hit at velocity v, applied once a block (ModalBank ramps across it). Every
- * mode takes the impulse at unit input gain and the gains are its output
- * gains, so that a hit in the block after a change (which ModalBank ramps)
- * leaves no mode ringing at a wrong level past that block.
+ * Tom: the twelve lowest modes of an ideal circular membrane, f_mn
+ * proportional to the Bessel zeros j_mn (Fletcher and Rossing; Bilbao for
+ * modal synthesis of membranes): 1, 1.5933, 2.1355, 2.2954, 2.6531,
+ * 2.9173, 3.1555, 3.5001, 3.5985, 3.6475, 4.0589, 4.1317 times the (0,1)
+ * mode, as DrumResonator's (and ModalBank's) magic circles, struck by an
+ * impulse at unit input gain. Mode k's T60 is decay / ratio_k^damping, its
+ * output gain brightness^k / sqrt(modes). The pitch drops from (1 + bend v)
+ * f to f with a time constant of sweep after a hit at velocity v, set once
+ * a block (of at most maxBlock samples) and ramped across it: each mode's
+ * coefficients move linearly to those of its e at pitch 1 times the
+ * multiplier, e being linear in f within (pi f m / fs)^2 / 6 (under 2 cents
+ * for a 1.8 kHz mode bent by 0.15), and exact at rest. A setter's change ramps every mode's
+ * coefficients and gains across the next block, so that a hit in that
+ * block leaves no mode ringing at a wrong level past it. The pole radius
+ * is a float r: T60s within 1% up to 10 s. Modes go in pairs (an odd count
+ * with a silent one), which share the output's loads and stores: 8
+ * operations a mode a sample, 10 while the pitch drops and 12 in a block
+ * after a setter. A tom whose modes have all settled costs nothing until
+ * its next hit.
  * Defaults: 110 Hz, 6 modes, decay 0.8 s, damping 1, brightness 0.7, bend
  * 0.15, sweep 60 ms.
  */
@@ -795,40 +966,132 @@ public:
     return r;
   }
 private:
+  /*
+   * A mode's step as a matrix: with b = r e and c = r (1 - e^2), the magic
+   * circle's x' = r (x - e y) + u, y' = r y + e x' is
+   *
+   *   x' = r x - b y + u,   y' = b x + c y + e u
+   *
+   * the same operations, in a chain half as long.
+   */
+  struct Mode {
+    float x, y;       // state
+    float r, b, c, g; // coefficients, output gain (times cos(theta / 2))
+  };
+  // a block's ramp ends on these
+  struct Target {
+    float e1, r, g; // e at pitch 1
+  };
   float sr;
-  ModalBank* bank;
-  float* in;
-  float* right;
   size_t maxBlock;
   size_t modes;
+  Mode mode[MAX_MODES + 1]; // + 1: the silent partner of an odd count's last
+  Target target[MAX_MODES + 1];
   float frequency = 110, decay = 0.8f, damping = 1, brightness = 0.7f;
   float bend = 0.15f, sweep = 0.06f;
-  DrumDecay bendEnv;
-  float applied = 1;    // the pitch multiplier last set on the bank
+  DrumDecay bendEnv;     // stepped a block at a time
+  float bendFactor = 0;  // per sample
+  size_t bendLength = 0; // the block length bendEnv's factor is for
+  float applied = 1;    // the pitch multiplier the modes ramp to
   bool changed = true;  // a setter changed the modes
+  bool silent = true;   // every mode at rest
   float pending = 0;
-  void design(float mult){
-    const float* r = ratios();
-    if(changed){
-      float g = 1 / sqrtf((float)modes), w = 1;
-      for(size_t k = 0; k < modes; ++k){
-        bank->setMode(k, frequency * mult * r[k], decay / powf(r[k], damping), 1, w * g, 0);
-        w *= brightness;
-      }
-      bank->setModeCount(modes);
-      changed = false;
-    }else{
-      for(size_t k = 0; k < modes; ++k)
-        bank->setFrequency(k, frequency * mult * r[k]);
+  void design(){
+    const float* ratio = ratios();
+    float g = 1 / sqrtf((float)modes), w = 1;
+    for(size_t k = 0; k < modes; ++k){
+      float half = (float)M_PI * clamp(frequency * ratio[k], 0.0f, 0.49f * sr) / sr;
+      float t60 = decay / powf(ratio[k], damping);
+      target[k].e1 = 2 * sinf(half);
+      target[k].r = t60 > 0 ? DrumDecay::factor(t60, sr) : 1.0f;
+      target[k].g = w * g * cosf(half);
+      w *= brightness;
     }
-    applied = mult;
+    changed = false;
+  }
+  // mode k's coefficients at the pitch multiplier applied
+  Mode goal(size_t k) const {
+    const Target& t = target[k];
+    float e = min(t.e1 * applied, 1.99f); // the magic circle is stable for e < 2
+    return Mode{0, 0, t.r, t.r * e, t.r * (1 - e * e), t.g};
+  }
+  void snap(){
+    for(size_t k = 0; k < modes; ++k){
+      Mode m = goal(k);
+      mode[k].r = m.r;
+      mode[k].b = m.b;
+      mode[k].c = m.c;
+      mode[k].g = m.g;
+    }
+  }
+  // n samples of modes p and q, each sample adding to out; ramp 0: none,
+  // 1: b and c, 2: every coefficient (d: the steps, p's then q's, in
+  // Mode's order); the impulse u enters the first sample: u / r added to x
+  // before it is x' = r x - b y + u, y' = b x + c y + e u at that sample's
+  // coefficients
+  template<int ramp>
+  static void pair(Mode& p, Mode& q, const float* d, float u, float* out, size_t n){
+    float xp = p.x, yp = p.y, rp = p.r, bp = p.b, cp = p.c, gp = p.g;
+    float xq = q.x, yq = q.y, rq = q.r, bq = q.b, cq = q.c, gq = q.g;
+    if(u != 0){
+      const float r0 = ramp >= 2 ? rp + d[0] : rp, r1 = ramp >= 2 ? rq + d[4] : rq;
+      if(r0 > 1e-20f)
+        xp += u / r0;
+      if(r1 > 1e-20f)
+        xq += u / r1;
+    }
+    for(size_t i = 0; i < n; ++i){
+      if(ramp >= 1){ bp += d[1]; cp += d[2]; bq += d[5]; cq += d[6]; }
+      if(ramp >= 2){ rp += d[0]; gp += d[3]; rq += d[4]; gq += d[7]; }
+      float x0 = xp, x1 = xq;
+      xp = rp * x0 - bp * yp;
+      xq = rq * x1 - bq * yq;
+      yp = bp * x0 + cp * yp;
+      yq = bq * x1 + cq * yq;
+      out[i] += gp * yp + gq * yq;
+    }
+    p.x = xp; p.y = yp;
+    q.x = xq; q.y = yq;
+    if(ramp >= 1){ p.b = bp; p.c = cp; q.b = bq; q.c = cq; }
+    if(ramp >= 2){ p.r = rp; p.g = gp; q.r = rq; q.g = gq; }
+  }
+  void render(float u, bool full, bool bent, float* out, size_t n){
+    memset(out, 0, n * sizeof(float));
+    const float k = 1.0f / n;
+    for(size_t j = 0; j < modes; j += 2){
+      Mode& p = mode[j];
+      Mode& q = mode[j + 1]; // the silent one past an odd count
+      if(full || bent){
+        Mode gp = goal(j), gq = j + 1 < modes ? goal(j + 1) : q;
+        const float d[8] = {(gp.r - p.r) * k, (gp.b - p.b) * k, (gp.c - p.c) * k, (gp.g - p.g) * k,
+                            (gq.r - q.r) * k, (gq.b - q.b) * k, (gq.c - q.c) * k, (gq.g - q.g) * k};
+        if(full)
+          pair<2>(p, q, d, u, out, n);
+        else
+          pair<1>(p, q, d, u, out, n);
+      }else{
+        pair<0>(p, q, nullptr, u, out, n);
+      }
+    }
+    // land exactly on the targets
+    if(full || bent)
+      snap();
+    silent = true;
+    for(size_t j = 0; j < modes; ++j){
+      Mode& m = mode[j];
+      if(m.x * m.x + m.y * m.y < 1e-18f)
+        m.x = m.y = 0;
+      else
+        silent = false;
+    }
   }
 public:
-  Tom(float sr, ModalBank* bank, float* in, float* right, size_t maxBlock, size_t modes):
-    sr(sr), bank(bank), in(in), right(right), maxBlock(maxBlock), modes(modes) {
+  Tom(float sr, size_t maxBlock, size_t modes): sr(sr), maxBlock(max(maxBlock, (size_t)1)), modes(modes) {
+    memset(mode, 0, sizeof(mode));
+    memset(target, 0, sizeof(target));
     setSweep(sweep);
-    design(1);
-    bank->reset();
+    design();
+    snap();
   }
   float getSampleRate() const { return sr; }
   size_t getModeCount() const { return modes; }
@@ -838,34 +1101,47 @@ public:
   float getDecay() const { return decay; }
   void setDamping(float d){ damping = d; changed = true; }
   void setBrightness(float b){ brightness = clamp(b, 0.0f, 1.0f); changed = true; }
-  /** The pitch multiplier now, f / frequency (ModalBank ramps to it over a block) */
+  /** The pitch multiplier now, f / frequency (the modes ramp to it over a block) */
   float getPitchRatio() const { return applied; }
   void setBend(float b){ bend = max(b, 0.0f); }
   void setSweep(float tau){
     sweep = tau;
-    bendEnv.setFactor(tau > 0 ? expf(-1 / (tau * sr)) : 0.0f);
+    bendFactor = tau > 0 ? expf(-1 / (tau * sr)) : 0.0f;
+    bendLength = 0;
   }
-  ModalBank* getModalBank(){ return bank; }
   void trigger(float velocity = 1){
     pending += velocity;
   }
   void process(float* out, size_t len){
     for(size_t pos = 0; pos < len; pos += maxBlock){
       size_t n = min(maxBlock, len - pos);
-      memset(in, 0, n * sizeof(float));
+      float u = 0;
       if(pending > 0){
-        in[0] = pending;
+        u = pending;
         bendEnv.trigger(bend * pending);
         pending = 0;
       }
-      // the multiplier at the block's end, which ModalBank ramps to
-      for(size_t i = 0; i < n; ++i)
-        bendEnv.next();
+      // the multiplier at the block's end, which the modes ramp to: the
+      // bend's factor for n samples, kept for the next block of n
+      if(n != bendLength){
+        bendLength = n;
+        bendEnv.setFactor(powf(bendFactor, (float)n));
+      }
+      bendEnv.next();
       bendEnv.settle(1e-5f);
       float m = 1 + bendEnv.getLevel();
-      if(changed || m != applied)
-        design(m);
-      bank->process(in, out + pos, right, n);
+      const bool full = changed, bent = m != applied;
+      if(full)
+        design();
+      applied = m;
+      if(silent && u == 0){
+        // nothing rings: the coefficients go straight to their targets
+        if(full || bent)
+          snap();
+        memset(out + pos, 0, n * sizeof(float));
+        continue;
+      }
+      render(u, full, bent, out + pos, n);
     }
   }
   void process(FloatArray out){
@@ -873,22 +1149,18 @@ public:
   }
   void reset(){
     bendEnv.clear();
-    changed = true;
-    design(1);
-    bank->reset();
+    applied = 1;
+    design();
+    snap();
+    for(size_t k = 0; k < modes; ++k)
+      mode[k].x = mode[k].y = 0;
+    silent = true;
     pending = 0;
   }
   static Tom* create(float sr, size_t modes = 6, size_t maxBlock = 128){
-    modes = clamp(modes, (size_t)1, MAX_MODES);
-    ModalBank* bank = ModalBank::create(sr, modes);
-    float* in = new float[maxBlock];
-    float* right = new float[maxBlock];
-    return new Tom(sr, bank, in, right, maxBlock, modes);
+    return new Tom(sr, maxBlock, clamp(modes, (size_t)1, MAX_MODES));
   }
   static void destroy(Tom* obj){
-    ModalBank::destroy(obj->bank);
-    delete[] obj->in;
-    delete[] obj->right;
     delete obj;
   }
 };
@@ -991,17 +1263,24 @@ public:
     if(glideLeft > 0) // exact at each block's start: no rounding carried over
       frequency = glideFrom * powf(target / glideFrom, (float)(glideLength - glideLeft) / glideLength);
     const float is = 1 / sr;
+    DrumDecay a = amp, pe = punchEnv;
+    float ph = phase, fr = frequency;
+    int gl = glideLeft;
     for(size_t i = 0; i < len; ++i){
-      if(glideLeft > 0){
-        frequency = --glideLeft ? frequency * glideFactor : target;
+      if(gl > 0){
+        fr = --gl ? fr * glideFactor : target;
       }
-      float f = frequency * (1 + punchEnv.next());
-      float s = DrumMath::sine(phase) * amp.next();
-      phase += f * is;
-      if(phase >= 1)
-        phase -= 1;
-      out[i] = DrumMath::drive(s, drive, norm);
+      float f = fr * (1 + pe.next());
+      float s = DrumMath::sine(ph) * a.next();
+      ph += f * is;
+      if(ph >= 1)
+        ph -= 1;
+      out[i] = s;
     }
+    amp = a; punchEnv = pe;
+    phase = ph; frequency = fr;
+    glideLeft = gl;
+    DrumMath::drive(out, len, drive, norm);
     amp.settle();
     punchEnv.settle();
   }
