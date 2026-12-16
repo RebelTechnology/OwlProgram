@@ -1,5 +1,6 @@
 #include "TestPatch.hpp"
 #include "Folder259.h"
+#include <algorithm>
 
 /*
  * Unit test for Folder259.h: the static fold curve against the paper's
@@ -7,9 +8,12 @@
  * peaks, slopes); odd symmetry, exact, and no even harmonics; DC giving the
  * static curve, through the tone pole at unity; the ADAA mean against a
  * double-precision integral over random segments of every length and
- * across the thresholds; the tone pole's -3 dB at 1.33 kHz; drive, the
- * per-sample drive call, the block call and reset; bounds; and ADAA
- * lowering the aliasing of a driven 4.99 kHz sine against the naive fold.
+ * across the thresholds; the second-order value against a piecewise
+ * Simpson integral of the hat density, coincident points included; the
+ * tone pole's -3 dB at 1.33 kHz; drive, the per-sample drive call, the
+ * block call and reset at both orders; bounds; and ADAA lowering the
+ * aliasing of a driven 4.99 kHz sine against the naive fold, order 2
+ * further than order 1.
  */
 class Folder259TestPatch : public TestPatch {
 public:
@@ -56,6 +60,37 @@ public:
     return (integral(a) - integral(b)) / d;
   }
 
+  // the fold under the triangular density on a, b, c, in double: Simpson's
+  // rule, exact for the quadratic pieces between the points and thresholds
+  static double exactMean2(float a, float b, float c){
+    double p[3] = {a, b, c};
+    std::sort(p, p + 3);
+    double lo = p[0], mid = p[1], hi = p[2];
+    if(hi == lo)
+      return model(lo);
+    double knots[13];
+    int n = 0;
+    knots[n++] = lo;
+    knots[n++] = mid;
+    knots[n++] = hi;
+    for(int k = 0; k < 5; ++k)
+      for(double t : {(double)Folder259::T[k], -(double)Folder259::T[k]})
+        if(t > lo && t < hi)
+          knots[n++] = t;
+    std::sort(knots, knots + n);
+    auto density = [=](double t){
+      return t < mid || hi == mid ? 2 * (t - lo) / ((hi - lo) * (mid - lo)) : 2 * (hi - t) / ((hi - lo) * (hi - mid));
+    };
+    auto g = [&](double t){ return model(t) * density(t); };
+    double sum = 0;
+    for(int i = 0; i + 1 < n; ++i){
+      double u = knots[i], v = knots[i + 1];
+      if(v > u)
+        sum += (v - u) / 6 * (g(u) + 4 * g(0.5 * (u + v)) + g(v));
+    }
+    return sum;
+  }
+
   struct Lcg {
     uint32_t s = 12345;
     float next(){ // [0, 1)
@@ -75,10 +110,10 @@ public:
     return 2 * (re * re + im * im) / N;
   }
 
-  // aliased energy over harmonic energy (dB) of f0 = 499 * 48000 / 4800 at
-  // unit amplitude
-  static double aliasDb(Folder259& g){
-    const int N = 4800, CYCLES = 499;
+  // aliased energy over harmonic energy (dB) of a sine of CYCLES periods in
+  // 4800 samples at unit amplitude
+  static double aliasDb(Folder259& g, const int CYCLES = 499){
+    const int N = 4800;
     static float y[N];
     g.reset();
     for(int n = 0; n < N; ++n)
@@ -141,48 +176,56 @@ public:
       }
       CHECK(odd);
       CHECK(oddMean);
-      // a sine through it, ADAA on and the tone pole too, has no even
-      // harmonics and no DC
+      // a sine through it, ADAA on (both orders) and the tone pole too, has
+      // no even harmonics and no DC
       const int N = 4800, CYCLES = 10;
       static float y[N];
-      f.setDrive(6.0f);
-      f.reset();
-      for(int n = 0; n < N; ++n)
-        f.process((float)sin(2 * M_PI * CYCLES * n / (double)N));
-      double dc = 0;
-      for(int n = 0; n < N; ++n){
-        y[n] = f.process((float)sin(2 * M_PI * CYCLES * n / (double)N));
-        dc += y[n];
+      for(int order = 1; order <= 2; ++order){
+        f.setOrder(order);
+        f.setDrive(6.0f);
+        f.reset();
+        for(int n = 0; n < N; ++n)
+          f.process((float)sin(2 * M_PI * CYCLES * n / (double)N));
+        double dc = 0;
+        for(int n = 0; n < N; ++n){
+          y[n] = f.process((float)sin(2 * M_PI * CYCLES * n / (double)N));
+          dc += y[n];
+        }
+        dc /= N;
+        double h1 = harmonic(y, N, CYCLES, 1), even = 0, odds = 0;
+        for(int m = 2; m <= 20; ++m)
+          (m % 2 ? odds : even) += harmonic(y, N, CYCLES, m);
+        debugMessage("dc, even/fundamental dB, odd/fundamental dB", (float)dc,
+                     (float)(10 * log10(even / h1 + 1e-30)), (float)(10 * log10(odds / h1)));
+        CHECK(fabs(dc) < 1e-5);
+        CHECK(10 * log10(even / h1 + 1e-30) < -100);
+        CHECK(10 * log10(odds / h1) > -20);
       }
-      dc /= N;
-      double h1 = harmonic(y, N, CYCLES, 1), even = 0, odds = 0;
-      for(int m = 2; m <= 20; ++m)
-        (m % 2 ? odds : even) += harmonic(y, N, CYCLES, m);
-      debugMessage("dc, even/fundamental dB, odd/fundamental dB", (float)dc,
-                   (float)(10 * log10(even / h1 + 1e-30)), (float)(10 * log10(odds / h1)));
-      CHECK(fabs(dc) < 1e-5);
-      CHECK(10 * log10(even / h1 + 1e-30) < -100);
-      CHECK(10 * log10(odds / h1) > -20);
+      f.setOrder(1);
       f.setDrive(1.0f);
     }
     {
       TEST("DC gives the static curve");
       const float levels[] = {-1.0f, -0.4f, 0.0f, 0.1f, 0.33f, 0.9f};
-      for(int tone = 0; tone < 2; ++tone){
-        f.setTone(tone);
-        CHECK_EQUAL(f.getTone(), (bool)tone);
-        f.setDrive(7.0f);
-        for(float c : levels){
-          f.reset();
-          float y = 0;
-          for(int n = 0; n < 2000; ++n)
-            y = f.process(c);
-          if(tone)
-            CHECK_CLOSE(y, f.shape(c), 1e-5f);
-          else
-            CHECK_EQUAL(y, f.shape(c));
+      for(int order = 1; order <= 2; ++order){
+        f.setOrder(order);
+        for(int tone = 0; tone < 2; ++tone){
+          f.setTone(tone);
+          CHECK_EQUAL(f.getTone(), (bool)tone);
+          f.setDrive(7.0f);
+          for(float c : levels){
+            f.reset();
+            float y = 0;
+            for(int n = 0; n < 2000; ++n)
+              y = f.process(c);
+            if(tone || order == 2)
+              CHECK_CLOSE(y, f.shape(c), 1e-5f);
+            else
+              CHECK_EQUAL(y, f.shape(c));
+          }
         }
       }
+      f.setOrder(1);
       f.setTone(true);
       f.setDrive(1.0f);
     }
@@ -214,6 +257,57 @@ public:
           }
         }
       }
+    }
+    {
+      TEST("second-order mean against the exact integral");
+      Lcg r;
+      float worst = 0, worstShort = 0;
+      bool odd = true;
+      for(int i = 0; i < 200000; ++i){
+        // centres over +-12 V, spacings from 1e-6 to 10 V, a third of them
+        // with two points coincident (a turning point, or a held input)
+        float a = 24 * r.next() - 12;
+        float s1 = powf(10.0f, -6 + 7 * r.next()) * (r.next() < 0.5f ? -1 : 1);
+        float s2 = powf(10.0f, -6 + 7 * r.next()) * (r.next() < 0.5f ? -1 : 1);
+        float b = a - s1, c = b - s2;
+        int kind = i % 3;
+        if(kind == 1)
+          c = b;
+        else if(kind == 2)
+          c = a;
+        float e = fabsf(Folder259::foldMean2(a, b, c) - (float)exactMean2(a, b, c));
+        worst = std::max(worst, e);
+        if(fabsf(s1) < 1e-3f && fabsf(s2) < 1e-3f)
+          worstShort = std::max(worstShort, e);
+        odd = odd && Folder259::foldMean2(-a, -b, -c) == -Folder259::foldMean2(a, b, c);
+      }
+      debugMessage("second-order mean error, all and short", worst, worstShort);
+      CHECK(worst < 5e-5f);
+      CHECK(worstShort < 5e-5f);
+      CHECK(odd);
+      // three equal points are the curve; in the linear region, 5 times
+      // the mean of the three
+      float same = 0;
+      for(float v = -12; v <= 12; v += 0.013f)
+        same = std::max(same, fabsf(Folder259::foldMean2(v, v, v) - Folder259::fold(v)));
+      CHECK(same < 2e-5f);
+      CHECK_CLOSE(Folder259::foldMean2(0.1f, -0.3f, 0.5f), 5.0f * 0.1f, 1e-6f);
+      // points straddling each threshold, closely spaced
+      const float steps[] = {1e-6f, 1e-4f, 1e-2f};
+      for(int k = 0; k < 5; ++k){
+        for(float d : steps){
+          for(float s : {1.0f, -1.0f}){
+            float a = s * Folder259::T[k] + 0.3f * d, b = s * Folder259::T[k] - 0.7f * d;
+            float c = s * Folder259::T[k] + 0.9f * d;
+            CHECK_CLOSE(Folder259::foldMean2(a, b, c), (float)exactMean2(a, b, c), 3e-5f);
+          }
+        }
+      }
+      CHECK_EQUAL(f.getOrder(), 1);
+      f.setOrder(2);
+      CHECK_EQUAL(f.getOrder(), 2);
+      f.setOrder(3);
+      CHECK_EQUAL(f.getOrder(), 1);
     }
     {
       TEST("tone pole");
@@ -251,8 +345,9 @@ public:
         in[i] = (r.next() - 0.5f) * (i < 128 ? 0.002f : 2.0f) + (i < 128 ? 0.3f : 0.0f);
         drive[i] = 0.5f + 9.5f * r.next();
       }
-      for(int on = 0; on < 2; ++on){
+      for(int on = 0; on < 3; ++on){
         f.setAntialiasing(on);
+        f.setOrder(on == 2 ? 2 : 1);
         for(int tone = 0; tone < 2; ++tone){
           f.setTone(tone);
           f.setDrive(4.0f);
@@ -288,16 +383,22 @@ public:
       f.setAntialiasing(true);
       f.setTone(false);
       f.setDrive(1.0f);
-      f.process(5.0f);
-      f.reset();
-      CHECK_EQUAL(f.process(0.0f), 0.0f);
+      for(int order = 1; order <= 2; ++order){
+        f.setOrder(order);
+        f.process(5.0f);
+        f.process(-3.0f);
+        f.reset();
+        CHECK_EQUAL(f.process(0.0f), 0.0f);
+      }
+      f.setOrder(1);
       f.setTone(true);
     }
     {
       TEST("bounded");
       Lcg r;
-      for(int on = 0; on < 2; ++on){
+      for(int on = 0; on < 3; ++on){
         f.setAntialiasing(on);
+        f.setOrder(on == 2 ? 2 : 1);
         f.setTone(false);
         f.setDrive(10.4f);
         f.reset();
@@ -314,6 +415,7 @@ public:
       }
       f.setTone(true);
       f.setAntialiasing(true);
+      f.setOrder(1);
       f.setDrive(1.0f);
     }
     {
@@ -324,11 +426,30 @@ public:
         f.setDrive(d);
         f.setAntialiasing(true);
         double on = aliasDb(f);
+        f.setOrder(2);
+        double on2 = aliasDb(f);
+        f.setOrder(1);
         f.setAntialiasing(false);
         double off = aliasDb(f);
         debugMessage("alias dB adaa/naive at drive", d, (float)on, (float)off);
+        debugMessage("alias dB adaa2 at drive", d, (float)on2);
         CHECK(on < off - 4);
+        CHECK(on2 < off - 4);
+        // at the sample rate the top harmonics order 2's kernel lowers are
+        // much of the signal, so it gains least at the deepest fold
+        if(d < 10)
+          CHECK(on2 < on - 4);
       }
+      // at twice the rate, as a synth voice runs it: 2.8 kHz, 8.6 V
+      Folder259* g = Folder259::create(96000.0f);
+      g->setTone(false);
+      g->setDrive(8.6f);
+      double on = aliasDb(*g, 140);
+      g->setOrder(2);
+      double on2 = aliasDb(*g, 140);
+      debugMessage("alias dB at 96 kHz, 2.8 kHz, 8.6 V: adaa, adaa2", (float)on, (float)on2);
+      CHECK(on2 < on - 4);
+      Folder259::destroy(g);
       f.setAntialiasing(true);
       f.setTone(true);
     }

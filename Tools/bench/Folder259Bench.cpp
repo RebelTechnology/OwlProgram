@@ -1,6 +1,6 @@
 /*
- * Host micro-benchmark: Folder259 (Folder259.h) at block size 32, ADAA on
- * and off, with and without the tone pole, against the naive fold inline,
+ * Host micro-benchmark: Folder259 (Folder259.h) at block size 32, ADAA of
+ * order 1 and 2 and off, with and without the tone pole, against the naive fold inline,
  * for a 1 kHz sine at drives of 0.5 V (under the first fold), 3 V and 10 V
  * (deep folding: more thresholds crossed a step, so more divisions). Also
  * the per-sample drive call. Prints ns per sample and, on x86-64, TSC
@@ -78,13 +78,16 @@ int main(){
     });
     printf("%-34s %6.1f %10.3f %12.2f\n", "naive fold, inline", d, c.ns, c.cycles);
     f->setDrive(d);
-    for(int on = 1; on >= 0; --on){
+    // 2 and 1: ADAA of that order; 0: plain
+    for(int order = 2; order >= 0; --order){
       for(int tone = 1; tone >= 0; --tone){
-        f->setAntialiasing(on);
+        f->setAntialiasing(order > 0);
+        f->setOrder(order);
         f->setTone(tone);
         c = perSample([f](float* in, float* out){ f->process(in, out, BLOCK); });
         char name[48];
-        snprintf(name, sizeof(name), "Folder259 %s, tone %s", on ? "ADAA" : "plain", tone ? "on" : "off");
+        snprintf(name, sizeof(name), "Folder259 %s, tone %s",
+                 order == 2 ? "ADAA2" : order ? "ADAA" : "plain", tone ? "on" : "off");
         printf("%-34s %6.1f %10.3f %12.2f\n", name, d, c.ns, c.cycles);
       }
     }
@@ -92,8 +95,12 @@ int main(){
       drives[i] = d;
     f->setAntialiasing(true);
     f->setTone(true);
-    c = perSample([f](float* in, float* out){ f->process(in, out, drives, BLOCK); });
-    printf("%-34s %6.1f %10.3f %12.2f\n", "Folder259 ADAA, tone on, drive[]", d, c.ns, c.cycles);
+    for(int order = 2; order >= 1; --order){
+      f->setOrder(order);
+      c = perSample([f](float* in, float* out){ f->process(in, out, drives, BLOCK); });
+      printf("%-34s %6.1f %10.3f %12.2f\n", order == 2 ? "Folder259 ADAA2, tone on, drive[]"
+             : "Folder259 ADAA, tone on, drive[]", d, c.ns, c.cycles);
+    }
   }
   Folder259::destroy(f);
   return 0;
