@@ -16,8 +16,10 @@
  * (with and without the redesign for the interpolation loss), and of picking the default
  * delays at other sample rates (getDefaultDelays(sr)), and the worst block
  * (setters and process(), ns) while a T60, the delays or a ModulatedFDN's
- * depth move, with the redesign staged (the default) and in one call
- * (setStagedUpdate(false)); then GroupedFDN at
+ * depth move, or a modulated FDN's long T60s move (the interpolation loss
+ * made up takes the 16 kHz octave to 0 dB, and each two-stage design then
+ * goes through its limit refits), with the redesign staged (the default)
+ * and in one call (setStagedUpdate(false)); then GroupedFDN at
  * G = 2 and 4, its groups coupled (the coupling's cost is in the gap to the
  * FDN<N> rows; its lossless rows are mixing and coupling only). Relative
  * figures for one machine only: device CPU comes from HIL.
@@ -75,6 +77,9 @@ static Cost best(long count, F f){
 
 static const float T60[T60Filter::BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
 static const float T60B[T60Filter::BANDS] = {2.0f, 1.9f, 1.8f, 1.7f, 1.5f, 1.2f, 1.0f, 0.8f, 0.6f, 0.4f};
+// T60 and T60B times 12: at 0.3 ms of modulation the 16 kHz loss made up exceeds the band's per-pass loss
+static const float T60L[T60Filter::BANDS] = {36.0f, 33.6f, 31.2f, 30.0f, 26.4f, 21.6f, 16.8f, 12.0f, 8.4f, 6.0f};
+static const float T60LB[T60Filter::BANDS] = {24.0f, 22.8f, 21.6f, 20.4f, 18.0f, 14.4f, 12.0f, 9.6f, 7.2f, 4.8f};
 
 static void print(const char* name, int n, Cost c){
   printf("%-28s %3d %10.2f %10.1f\n", name, n, c.ns, c.cycles);
@@ -204,7 +209,8 @@ static Cost depthMove(bool redesign){
 // block; 1 delays set in every block (each fade's end starts the next,
 // redesigning inside process()); 2 a ModulatedFDN's depth between 14.4
 // and 0 every 400 blocks (the return to integer reads redesigns inside
-// process()). Every run makes the same calls in the same blocks, so each
+// process()); 3 a ModulatedFDN at 0.3 ms, setT60() every 4th block
+// between T60L and T60LB. Every run makes the same calls in the same blocks, so each
 // block's time is its best of 5 runs (a preempted block is slow in one
 // run only); ns of the worst block, and the mean
 template<size_t N, class A, bool MOD>
@@ -218,7 +224,7 @@ static void worstBlock(const char* name, int what, bool staged){
   for(long b = 0; b < blocks; ++b)
     t[b] = 1e30;
   for(int rep = 0; rep < 5; ++rep){
-    F* f = F::create(SR, T60, 4096);
+    F* f = F::create(SR, what == 3 ? T60L : T60, 4096);
     f->setStagedUpdate(staged);
     int sizes[2][N];
     for(size_t i = 0; i < N; ++i){
@@ -233,6 +239,8 @@ static void worstBlock(const char* name, int what, bool staged){
       auto start = std::chrono::steady_clock::now();
       if(what == 0 && b % 4 == 0)
         f->setT60(b & 4 ? T60 : T60B);
+      if(what == 3 && b % 4 == 0)
+        f->setT60(b & 4 ? T60L : T60LB);
       if(what == 1)
         f->setDelays(sizes[b & 1]);
       if constexpr(MOD)
@@ -261,6 +269,8 @@ static void worstBlocks(){
   worstBlock<N, TwoStageT60Filter, false>("fade ends, staged", 1, true);
   worstBlock<N, TwoStageT60Filter, true>("depth moves, one-shot", 2, false);
   worstBlock<N, TwoStageT60Filter, true>("depth moves, staged", 2, true);
+  worstBlock<N, TwoStageT60Filter, true>("long T60s mod., one-shot", 3, false);
+  worstBlock<N, TwoStageT60Filter, true>("long T60s mod., staged", 3, true);
 }
 
 template<size_t N>
