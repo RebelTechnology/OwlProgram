@@ -148,6 +148,7 @@ public:
   float quantise(float x) const {
     if(!quantising)
       return x;
+    x = max(-1.0f, min(x, 1.0f));
     float q = (float)(int)(levels * x + (x < 0.0f ? -0.5f : 0.5f));
     return max(-top, min(q, top)) * step;
   }

@@ -218,6 +218,7 @@ public:
       CHECK(close);
       CHECK_EQUAL(d.quantise(1.7f), 1.0f);
       CHECK_EQUAL(d.quantise(-9.0f), -1.0f);
+      CHECK_EQUAL(d.quantise(1e30f), 1.0f);
       CHECK_EQUAL(d.quantise(0.12f), 0.0f);
       CHECK_EQUAL(d.quantise(0.13f), 0.25f);
       CHECK_EQUAL(d.quantise(-0.13f), -0.25f);
