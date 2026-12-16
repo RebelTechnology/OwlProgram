@@ -4,8 +4,11 @@
 /*
  * Unit test for DrumVoices.h, with known answers:
  *
- * DrumMath::sine within 4e-6 of sin(2 pi p); softclip odd, monotone, +-1
- * at +-3; drive the identity at 0 and unity at full scale. DrumNoise in
+ * DrumMath::sine within 1e-6 of sin(2 pi p); softclip odd, monotone, +-1
+ * at +-3; drive the identity at 0 and unity at full scale, the block drive
+ * the sample one's. DrumBiquad: the band-pass 0 dB at its centre, the
+ * high-pass at Q 0.707 -3.01 dB at fc (within 0.01 dB), both within 0.05
+ * dB of the prewarped analog prototype's gain elsewhere. DrumNoise in
  * [-1, 1), zero mean, unit-variance-over-3, different per seed.
  * BassDrum808: without bend its pitch (zero crossings) is the set frequency
  * within 0.01% and its T60 (peak levels a second apart) the set decay
@@ -98,7 +101,7 @@ public:
         err = max(err, fabs(DrumMath::sine(p) - sin(2 * M_PI * p)));
       }
       debugMessage("sine error", (float)err);
-      CHECK(err < 4e-6);
+      CHECK(err < 1e-6);
       CHECK_CLOSE(DrumMath::softclip(3), 1.0f, 1e-6f);
       CHECK_CLOSE(DrumMath::softclip(-10), -1.0f, 1e-6f);
       CHECK_CLOSE(DrumMath::softclip(0.01f), 0.01f, 1e-5f);
@@ -108,6 +111,47 @@ public:
       CHECK(mono);
       CHECK_EQUAL(DrumMath::drive(0.3f, 0, DrumMath::driveNorm(0)), 0.3f);
       CHECK_CLOSE(DrumMath::drive(1, 0.7f, DrumMath::driveNorm(0.7f)), 1.0f, 1e-6f);
+      // the block drive is the sample one's
+      float xs[8] = {-2, -0.5f, -0.1f, 0, 0.05f, 0.3f, 0.9f, 4};
+      float ys[8];
+      memcpy(ys, xs, sizeof(xs));
+      DrumMath::drive(ys, 8, 0.6f, DrumMath::driveNorm(0.6f));
+      bool same = true;
+      for(int i = 0; i < 8; ++i)
+        same = same && ys[i] == DrumMath::drive(xs[i], 0.6f, DrumMath::driveNorm(0.6f));
+      CHECK(same);
+    }
+    {
+      TEST("DrumBiquad");
+      // steady-state gain at f against the prewarped analog prototype's,
+      // w = tan(pi f / fs) / tan(pi fc / fs)
+      auto gain = [&](DrumBiquad bq, bool high, float f){
+        bq.clear();
+        double p = 0;
+        for(int i = 0; i < 48000; ++i){
+          float x = (float)sin(2 * M_PI * f * i / SR);
+          float y = high ? bq.highpass(x) : bq.bandpass(x);
+          if(i >= 24000)
+            p = max(p, (double)fabsf(y));
+        }
+        return 20 * log10(p);
+      };
+      auto warp = [](float f, float fc){
+        return tan(M_PI * f / SR) / tan(M_PI * fc / SR);
+      };
+      DrumBiquad bp, hp;
+      bp.setBandpass(5000, 0.7f, SR);
+      hp.setHighpass(6000, 0.7071068f, SR);
+      CHECK(fabs(gain(bp, false, 5000)) < 0.01);
+      CHECK(fabs(gain(hp, true, 6000) + 3.0103) < 0.01);
+      for(float f : {500.0f, 2000.0f, 11000.0f}){
+        double w = warp(f, 5000), q = 0.7;
+        double want = 20 * log10((w / q) / sqrt((1 - w * w) * (1 - w * w) + (w / q) * (w / q)));
+        CHECK(fabs(gain(bp, false, f) - want) < 0.05);
+        w = warp(f, 6000);
+        want = 20 * log10(w * w / sqrt((1 - w * w) * (1 - w * w) + 2 * w * w));
+        CHECK(fabs(gain(hp, true, f) - want) < 0.05);
+      }
     }
     {
       TEST("DrumNoise");
