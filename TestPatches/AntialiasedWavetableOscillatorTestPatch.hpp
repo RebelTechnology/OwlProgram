@@ -189,6 +189,27 @@ public:
       CHECK_CLOSE(osc.generate(), 0.0f, 0.001f);
       osc.setPhase(-M_PI / 2);
       CHECK_CLOSE(osc.generate(), -1.0f, 0.001f);
+      // a tiny negative phase wraps to 0, not to 1 past the table's end
+      osc.setPhase(-1e-9f);
+      CHECK(osc.getPhase() < float(2 * M_PI));
+      CHECK_CLOSE(osc.generate(), 0.0f, 0.001f);
+      osc.setPhase(0);
+      osc.setFrequency(0);
+      osc.generate(-1e-9f);
+      CHECK(osc.getPhase() < float(2 * M_PI));
+      CHECK_CLOSE(osc.generate(), 0.0f, 0.001f);
+      FloatArray::destroy(table);
+    }
+    {
+      TEST("maximum table below the minimum level length");
+      FloatArray table = saw(64);
+      AntialiasedWavetableOscillator osc(SR, table, 128);
+      CHECK(osc.getLevels() > 0);
+      for(size_t j = 0; j < osc.getLevels(); ++j)
+        CHECK(osc.getTable(j).getSize() <= 128);
+      osc.setFrequency(hz(5));
+      osc.generate(render);
+      CHECK(render.getRms() > 0.1f);
       FloatArray::destroy(table);
     }
     {

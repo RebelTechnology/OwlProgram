@@ -52,8 +52,10 @@ public:
  * interpolation's images 60 dB or more under the signal; where the maximum
  * table length caps L_j (the lowest levels of tables longer than 512
  * samples, played below about 50 Hz) the margin is smaller. A 256-sample
- * wavetable takes 19 kB of tables, a 2048-sample one 67 kB, plus FFT work
- * space of 12 bytes per sample of the longest level.
+ * wavetable takes 19 kB of tables, a 2048-sample one 67 kB. setWavetable()
+ * also needs, while it runs, FFT scratch space of 12 bytes per sample of the
+ * longest level plus 4 per source sample. Each oscillator holds its own
+ * tables; for polyphony, consider the memory each voice takes.
  *
  * Mip selection. Level j plays alias free while K_j |dt| <= 1/2, dt the
  * phase increment in cycles a sample. The oscillator plays the brightest
@@ -108,11 +110,27 @@ private:
 
   void deallocate(){
     delete[] tables;
+    tables = NULL;
+    capacity = fftLength = levels = 0;
+  }
+
+  /** The FFT scratch space, only while setWavetable() builds the tables */
+  void allocateScratch(){
+    work = new float[2 * fftLength];
+    twiddle = new float[fftLength];
+    spectrum = new float[capacity];
+    for(size_t k = 0; k < fftLength / 2; ++k){
+      float a = -2 * float(M_PI) * k / fftLength;
+      twiddle[2 * k] = cosf(a);
+      twiddle[2 * k + 1] = sinf(a);
+    }
+  }
+
+  void deallocateScratch(){
     delete[] work;
     delete[] twiddle;
     delete[] spectrum;
-    tables = work = twiddle = spectrum = NULL;
-    capacity = fftLength = levels = 0;
+    work = twiddle = spectrum = NULL;
   }
 
   void allocate(size_t size){
@@ -129,19 +147,16 @@ private:
     for(levels = 0; levels < MAX_LEVELS && (k0 >> levels); ++levels){
       size_t j = levels;
       harmonics[j] = k0 >> j;
-      length[j] = clamp(OVERSAMPLE * harmonics[j], MIN_LENGTH, fftLength);
+      size_t len = OVERSAMPLE * harmonics[j];
+      if(len < MIN_LENGTH)
+        len = MIN_LENGTH;
+      if(len > fftLength) // maxTable below MIN_LENGTH
+        len = fftLength;
+      length[j] = len;
       offset[j] = total;
       total += length[j] + 1;
     }
     tables = new float[total];
-    work = new float[2 * fftLength];
-    twiddle = new float[fftLength];
-    spectrum = new float[capacity];
-    for(size_t k = 0; k < fftLength / 2; ++k){
-      float a = -2 * float(M_PI) * k / fftLength;
-      twiddle[2 * k] = cosf(a);
-      twiddle[2 * k + 1] = sinf(a);
-    }
   }
 
   /** In-place forward complex FFT of n (a power of two, up to fftLength) points */
@@ -279,8 +294,11 @@ private:
 
   inline void advance(float inc){
     phase += inc;
-    if(phase >= 1 || phase < 0)
+    if(phase >= 1 || phase < 0){
       phase -= floorf(phase);
+      if(phase >= 1) // a tiny negative phase rounds up to 1
+        phase = 0;
+    }
   }
 
 public:
@@ -305,7 +323,9 @@ public:
   }
   /**
    * Builds the tables from one cycle of a waveform, any length from 2
-   * samples. Allocates if the wavetable is longer than any before.
+   * samples. Reallocates the tables when the wavetable's length, rounded
+   * up to a power of two, differs from the last one's; the FFT scratch
+   * space is allocated for the build and freed after it.
    * @return false (and silence) if the wavetable is shorter than 2 samples
    */
   bool setWavetable(FloatArray wavetable){
@@ -318,7 +338,9 @@ public:
     if(nextPowerOfTwo(n < 4 ? 4 : n) != capacity)
       allocate(n);
     wave = wavetable;
+    allocateScratch();
     build(analyse(wavetable.getData(), n));
+    deallocateScratch();
     return true;
   }
   /** The wavetable the tables were last built from */
@@ -341,6 +363,8 @@ public:
   void setPhase(float ph){
     phase = ph * float(1 / (2 * M_PI));
     phase -= floorf(phase);
+    if(phase >= 1)
+      phase = 0;
   }
   float getSample(){
     return sampleAt(incr);
