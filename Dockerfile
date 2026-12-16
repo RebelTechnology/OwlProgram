@@ -3,9 +3,9 @@
 FROM --platform=linux/amd64 ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 
-# One image for every platform: the libraries of each one in PLATFORMS are built below, into Libraries/lib/<PLATFORM>/,
-# and `make PLATFORM=<platform> patch` in the container picks one.
-ARG PLATFORMS="OWL1 OWL2 OWL3"
+# One image for every platform: the libraries of each one in PLATFORMS are built below, into Libraries/lib/<platform>/,
+# and `make <platform>` (e.g. make owl3) in the container picks one.
+ARG PLATFORMS="owl1 owl2 owl3"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
@@ -95,8 +95,8 @@ COPY . /owl
 RUN ln -sf /usr/local/bin/soul /owl/Tools/soul \
  && ln -sf /usr/local/bin/FirmwareSender /owl/Tools/FirmwareSender
 
-# each platform's libraries; make libs also builds the web libraries, the first time only
-RUN for p in ${PLATFORMS}; do make PLATFORM=$p libs || exit 1; done
+# each platform's libraries, and the web libraries
+RUN make -j $(for p in ${PLATFORMS}; do printf 'libs-%s ' $p; done) libs-web
 
 RUN echo "=== toolchain versions (libraries: ${PLATFORMS}) ===" \
  && arm-none-eabi-gcc --version | head -1 \

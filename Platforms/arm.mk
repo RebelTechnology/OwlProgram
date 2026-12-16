@@ -14,48 +14,24 @@ endif
 SOURCE       = $(BUILDROOT)/Source
 LIBSOURCE    = $(BUILDROOT)/LibSource
 BUILDSOURCE  = $(BUILD)/Source
+# the platform's objects and binary: Build/<platform>/. The generated sources (Build/Source) and registerpatch.* in
+# Build/ are the same for every platform, so one generation serves several platforms' builds (make owl2 owl3)
+PLATFORMBUILD ?= $(BUILD)/$(PLATFORM)
 TESTPATCHES  = $(BUILDROOT)/TestPatches
 CMSIS        = $(BUILDROOT)/Libraries/CMSIS
 DSPLIB       = $(BUILDROOT)/Libraries/CMSIS/DSP/Source
 
-# Tool path
-# TOOLROOT ?= Tools/gcc-arm-none-eabi-9-2020-q2-update/bin/
-
-# Tools
-# TOOLCHAIN=gcc (default): arm-none-eabi-gcc.
-# TOOLCHAIN=llvm: clang and ld.lld from LLVMROOT, with newlib, libstdc++ and
-# libgcc from the arm-none-eabi-gcc in TOOLROOT, which must also be installed.
-TOOLCHAIN ?= gcc
+# The ARM toolset of the OWL platforms (Platforms/owl1.mk, ...), which set ARCH_FLAGS, DEF_FLAGS and LDSCRIPT and
+# include this file. TOOLCHAIN=gcc (default): arm-none-eabi-gcc from TOOLROOT (a folder with a trailing slash, or
+# empty for the PATH). TOOLCHAIN=llvm: clang and ld.lld (Platforms/llvm.mk), with newlib, libstdc++ and libgcc from
+# the arm-none-eabi-gcc in TOOLROOT, which must also be installed.
+GCC_ROOT     = $(TOOLROOT)
+GCC_PREFIX   = arm-none-eabi-
+include $(BUILDROOT)/Platforms/toolchain.mk
 ifeq ($(TOOLCHAIN),llvm)
-ifeq ($(origin LLVMROOT),undefined)
-# Homebrew's llvm is keg-only: use it if present, else clang from PATH
-LLVMROOT := $(if $(wildcard /opt/homebrew/opt/llvm/bin/clang),/opt/homebrew/opt/llvm/bin/)
+$(LLVM_FOUND)
+GDB          = $(TOOLROOT)arm-none-eabi-gdb
 endif
-CC=$(LLVMROOT)clang
-LD=$(LLVMROOT)clang
-AR=$(LLVMROOT)llvm-ar
-AS=$(LLVMROOT)clang
-NM=$(LLVMROOT)llvm-nm
-CXX=$(LLVMROOT)clang++
-SIZE=$(LLVMROOT)llvm-size
-RANLIB=$(LLVMROOT)llvm-ranlib
-OBJCOPY=$(LLVMROOT)llvm-objcopy
-OBJDUMP=$(LLVMROOT)llvm-objdump
-else ifeq ($(TOOLCHAIN),gcc)
-CC=$(TOOLROOT)arm-none-eabi-gcc
-LD=$(TOOLROOT)arm-none-eabi-gcc
-AR=$(TOOLROOT)arm-none-eabi-gcc-ar
-AS=$(TOOLROOT)arm-none-eabi-as
-NM=$(TOOLROOT)arm-none-eabi-nm
-CXX=$(TOOLROOT)arm-none-eabi-g++
-SIZE=$(TOOLROOT)arm-none-eabi-size
-RANLIB=$(TOOLROOT)arm-none-eabi-ranlib
-OBJCOPY=$(TOOLROOT)arm-none-eabi-objcopy
-OBJDUMP=$(TOOLROOT)arm-none-eabi-objdump
-else
-$(error TOOLCHAIN="$(TOOLCHAIN)" not recognized. Known toolchains: gcc, llvm)
-endif
-GDB=$(TOOLROOT)arm-none-eabi-gdb
 
 # Compilation Flags
 LDLIBS   = -lm
@@ -80,29 +56,6 @@ CPPFLAGS    += -DSOUNDFILE
 endif
 endif
 
-ifeq ($(PLATFORM),OWL0)
-## Flags for F1
-ARCH_FLAGS = -mcpu=cortex-m0 -mfloat-abi=soft -msoft-float
-DEF_FLAGS = -DSTM32F1XX -DARM_MATH_CM0 -D__FPU_PRESENT=0 -D__FPU_USED=0U
-LDSCRIPT    ?= $(BUILDROOT)/Source/owl0.ld
-else ifeq ($(PLATFORM),OWL1)
-## Flags for F40x
-ARCH_FLAGS = -mcpu=cortex-m4 -mfloat-abi=hard -mfpu=fpv4-sp-d16
-DEF_FLAGS = -DSTM32F4XX -DARM_MATH_CM4 -D__FPU_PRESENT=1 -D__FPU_USED=1U
-LDSCRIPT    ?= $(BUILDROOT)/Source/owl1.ld
-else ifeq ($(PLATFORM),OWL2)
-## Flags for F42x/F43x
-ARCH_FLAGS = -mcpu=cortex-m4 -mfloat-abi=hard -mfpu=fpv4-sp-d16
-DEF_FLAGS = -DSTM32F4XX -DARM_MATH_CM4 -D__FPU_PRESENT=1 -D__FPU_USED=1U
-LDSCRIPT    ?= $(BUILDROOT)/Source/owl2.ld
-else ifeq ($(PLATFORM),OWL3)
-## Flags for H7
-ARCH_FLAGS = -mcpu=cortex-m7 -mfloat-abi=hard -mfpu=fpv5-d16
-DEF_FLAGS = -DSTM32H7XX -DARM_MATH_CM7 -D__FPU_PRESENT=1 -D__FPU_USED=1U
-LDSCRIPT    ?= $(BUILDROOT)/Source/owl3.ld
-else
-$(error PLATFORM="$(PLATFORM)" not recognized. Known platforms: OWL0, OWL1, OWL2, OWL3. See README)
-endif
 
 ARCH_FLAGS += -mthumb
 ifeq ($(TOOLCHAIN),gcc)
@@ -196,9 +149,9 @@ PATCH_CPP_SRC += $(wildcard $(BUILDSOURCE)/*.cpp)
 ifdef MAXIMILIAN
 PATCH_CPP_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(PATCH_CPP_SRC))
 endif
-PATCH_OBJS += $(addprefix $(BUILD)/, $(notdir $(PATCH_S_SRC:.s=.o)))
-PATCH_OBJS += $(addprefix $(BUILD)/, $(notdir $(PATCH_C_SRC:.c=.o)))
-PATCH_OBJS += $(addprefix $(BUILD)/, $(notdir $(PATCH_CPP_SRC:.cpp=.o)))
+PATCH_OBJS += $(addprefix $(PLATFORMBUILD)/, $(notdir $(PATCH_S_SRC:.s=.o)))
+PATCH_OBJS += $(addprefix $(PLATFORMBUILD)/, $(notdir $(PATCH_C_SRC:.c=.o)))
+PATCH_OBJS += $(addprefix $(PLATFORMBUILD)/, $(notdir $(PATCH_CPP_SRC:.cpp=.o)))
 
 # OwlProgram's runtime, libowlprg.a: the patch's entry, memory, messages and the OWL interfaces
 C_SRC   += $(SOURCE)/font.c
@@ -210,8 +163,8 @@ CPP_SRC += $(SOURCE)/operators.cpp
 CPP_SRC += $(SOURCE)/message.cpp
 CPP_SRC += $(SOURCE)/system_tables.cpp
 
-# The libraries and their objects are per platform and toolchain: Libraries/lib/<PLATFORM>/ (gcc) or
-# Libraries/lib/<PLATFORM>-llvm/, objects in its obj/
+# The libraries and their objects are per platform and toolchain: Libraries/lib/<platform>/ (gcc) or
+# Libraries/lib/<platform>-llvm/, objects in its obj/
 ifeq ($(TOOLCHAIN),gcc)
 LIBDIR      ?= $(BUILDROOT)/Libraries/lib/$(PLATFORM)
 else
@@ -240,11 +193,11 @@ vpath %.cpp $(sort $(dir $(CPP_SRC) $(PATCH_CPP_SRC)))
 
 .PHONY: libs as map compile size
 
-$(BUILD)/ShortPatchProgram.o: $(SOURCE)/ShortPatchProgram.cpp $(DEPS)
+$(PLATFORMBUILD)/ShortPatchProgram.o: $(SOURCE)/ShortPatchProgram.cpp $(DEPS)
 	$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/ShortPatchProgram.cpp -o $@
 	$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/ShortPatchProgram.cpp > $(@:.o=.d)
 
-$(BUILD)/PatchProgram.o: $(SOURCE)/PatchProgram.cpp $(DEPS)
+$(PLATFORMBUILD)/PatchProgram.o: $(SOURCE)/PatchProgram.cpp $(DEPS)
 	$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/PatchProgram.cpp -o $@
 	$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/PatchProgram.cpp > $(@:.o=.d)
 
@@ -254,23 +207,28 @@ $(LIBDIR)/libowlprg.a: $(OBJS)
 	$(AR) rcs $@ $^
 
 # a patch links its platform's libraries, (re)building them first when they are missing or out of date
-$(BUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS) $(LIBS_LINKOBJS)
+$(PLATFORMBUILD)/$(TARGET).elf: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS) $(LIBS_LINKOBJS)
 	@$(LD) $(LDFLAGS) -o $@ $(PATCH_OBJS) $(LIBS_LINKOBJS) $(LDLIBS) $(LINKLIBS) $(LDRUNTIME)
 
 libs: $(OWLLIBS) $(LIBS_LINKOBJS)
 
-as: $(BUILD)/$(TARGET).elf
-	@$(OBJDUMP) -S $< > $(BUILD)/$(TARGET).s
+$(PATCH_OBJS): | $(PLATFORMBUILD)
+$(PLATFORMBUILD):
+	@mkdir -p $@
+
+as: $(PLATFORMBUILD)/$(TARGET).elf
+	@$(OBJDUMP) -S $< > $(PLATFORMBUILD)/$(TARGET).s
 
 map: $(PATCH_OBJS) $(LDSCRIPT) $(OWLLIBS) $(LIBS_LINKOBJS)
-	@$(LD) $(LDFLAGS) -Wl,-Map=$(BUILD)/$(TARGET).map $(PATCH_OBJS) $(LIBS_LINKOBJS) $(LDLIBS) $(LINKLIBS) $(LDRUNTIME)
+	@$(LD) $(LDFLAGS) -Wl,-Map=$(PLATFORMBUILD)/$(TARGET).map $(PATCH_OBJS) $(LIBS_LINKOBJS) $(LDLIBS) $(LINKLIBS) $(LDRUNTIME)
 
-compile: $(BUILD)/$(TARGET).bin
+compile: $(PLATFORMBUILD)/$(TARGET).bin
+	@echo Built $(PATCHNAME) for $(PLATFORM) in $<
 
 size:
-	$(NM) --print-size --size-sort $(BUILD)/$(TARGET).elf | tail -n 20
-	$(SIZE) $(BUILD)/$(TARGET).elf
-	ls -s $(BUILD)/$(TARGET).bin
+	$(NM) --print-size --size-sort $(PLATFORMBUILD)/$(TARGET).elf | tail -n 20
+	$(SIZE) $(PLATFORMBUILD)/$(TARGET).elf
+	ls -s $(PLATFORMBUILD)/$(TARGET).bin
 
 # the patch: PatchProgram.cpp includes the patch class, plus the patch's own C++ sources
 LINT_PATCH_SRC = $(SOURCE)/PatchProgram.cpp $(wildcard $(PATCHSOURCE)/*.cpp)
@@ -316,19 +274,19 @@ cppcheck-libs:
 	@$(CPPCHECK) $(CPPCHECK_FLAGS) $(CPPCHECK_LIB_SUPPRESS) $(CPPCHECK_LIB_SRC)
 
 # compile and generate dependency info
-$(BUILD)/%.o: %.c
+$(PLATFORMBUILD)/%.o: %.c
 	$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
 	$(CC) -MM -MT"$@" $(CPPFLAGS) $(CFLAGS) $< > $(@:.o=.d)
 
-$(BUILD)/%.o: %.cpp
+$(PLATFORMBUILD)/%.o: %.cpp
 	$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 	$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
 
-$(BUILD)/%.o: %.cc
+$(PLATFORMBUILD)/%.o: %.cc
 	$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 	$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
 
-$(BUILD)/%.o: %.s
+$(PLATFORMBUILD)/%.o: %.s
 	$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
 
 # the libraries' objects
@@ -346,25 +304,25 @@ $(LIBBUILD)/%.o: %.S | $(LIBBUILD)
 $(LIBBUILD):
 	@mkdir -p $@
 
-$(BUILD)/%.o: %.S
+$(PLATFORMBUILD)/%.o: %.S
 	$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
 
-$(BUILD)/%.s: %.c
+$(PLATFORMBUILD)/%.s: %.c
 	$(CC) -S $(CPPFLAGS) $(CFLAGS) $< -o $@
 
-$(BUILD)/%.s: %.cpp
+$(PLATFORMBUILD)/%.s: %.cpp
 	@$(CXX) -S $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 
-$(BUILD)/%.s: %.cc
+$(PLATFORMBUILD)/%.s: %.cc
 	@$(CXX) -S $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 
-$(BUILD)/%.bin: $(BUILD)/%.elf
+$(PLATFORMBUILD)/%.bin: $(PLATFORMBUILD)/%.elf
 	@$(OBJCOPY) -O binary $< $@
 
-$(BUILD)/%.s: $(BUILD)/%.elf
+$(PLATFORMBUILD)/%.s: $(PLATFORMBUILD)/%.elf
 	@$(OBJDUMP) -S $< > $@
 
-$(BUILD)/%.map: $(BUILD)/%.elf
+$(PLATFORMBUILD)/%.map: $(PLATFORMBUILD)/%.elf
 	@$(OBJDUMP) -S $< > $@
 
 # pull in dependencies

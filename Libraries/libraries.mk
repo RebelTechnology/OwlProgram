@@ -1,5 +1,5 @@
-# The libraries a patch is built with: LIBS, one Libraries/<name>.mk each. Included by compile.mk, web.mk and
-# native.mk, which set first:
+# The libraries a patch is built with: LIBS, one Libraries/<name>.mk each. Included by Platforms/arm.mk, web.mk and
+# host.mk, which set first:
 #   LIBTARGET      arm, web or native
 #   CC, CXX, AR, CPPFLAGS, CFLAGS, CXXFLAGS   the compilers and flags of the target, used for the libraries too
 #   LIBARCHIVEDIR  where the archives go (arm and web): lib<name>.a
@@ -21,7 +21,7 @@ include $(foreach l,$(LIBS),$(BUILDROOT)/Libraries/$(l).mk)
 
 CPPFLAGS += $(foreach l,$(LIBS),$(addprefix -I,$($(l)_INCLUDES)) $($(l)_DEFS))
 
-# every library's sources (native.mk compiles them with the patch)
+# every library's sources (host.mk compiles them with the patch)
 LIBS_SRC = $(foreach l,$(LIBS),$($(l)_SRC))
 
 # arm and web: one archive per library, and the objects linked as objects (<name>_LINK_SRC)
