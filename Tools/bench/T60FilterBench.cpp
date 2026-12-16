@@ -2,7 +2,9 @@
  * Host micro-benchmark: the T60Filter.h designs against a plain one-pole
  * and a 10-stage BiquadFilter (the same EQ as direct-form biquads), block
  * size 32; also the cost of one redesign
- * (a setter call). Prints ns/sample (ns/design), for relative comparison on
+ * (a setter call), of a two-stage design past 0 dB at a band (its limit
+ * refits), and of designs in slices (beginT60(), designStep()): their
+ * total, slices per design and worst slice. Prints ns/sample (ns/design), for relative comparison on
  * one machine only: device CPU comes from HIL.
  *
  * Build and run from the OwlProgram directory, with native.mk's Release flags:
@@ -50,6 +52,41 @@ static double perSample(F block){
       sink = out[0];
     }
   });
+}
+
+// designs alternating between a and b, each in slices of budget units
+// (beginT60(), designStep()): ns per design, slices per design, and the
+// worst slice, each slice's time its best of 5 runs
+static void sliced(const char* name, TwoStageT60Filter* f, const float* a, const float* b,
+                   float delay, size_t budget){
+  TwoStageT60Filter::Design work;
+  const int designs = 200;
+  static double t[1 << 16];
+  size_t slices = 0;
+  double total = 1e30;
+  for(int rep = 0; rep < 5; ++rep){
+    double sum = 0;
+    size_t n = 0;
+    for(int i = 0; i < designs; ++i){
+      f->beginT60(i & 1 ? a : b, delay, &work);
+      bool done = false;
+      while(!done){
+        auto start = std::chrono::steady_clock::now();
+        done = f->designStep(budget);
+        std::chrono::duration<double, std::nano> dt = std::chrono::steady_clock::now() - start;
+        if(rep == 0 || dt.count() < t[n])
+          t[n] = dt.count();
+        sum += dt.count();
+        n = n + 1 < (1 << 16) ? n + 1 : n;
+      }
+    }
+    slices = n;
+    total = sum / designs < total ? sum / designs : total;
+  }
+  double worst = 0;
+  for(size_t i = 0; i < slices; ++i)
+    worst = t[i] > worst ? t[i] : worst;
+  printf("%-30s %10.0f %10.1f %10.0f\n", name, total, (double)slices / designs, worst);
 }
 
 int main(){
@@ -112,6 +149,19 @@ int main(){
   printf("%-30s %10s\n", "design", "ns/design");
   for(auto& c : costs)
     printf("%-30s %10.0f\n", c.name, c.ns);
+
+  // a design past 0 dB at 16 kHz (as ModulatedFDN's make-up gives at long
+  // T60s): limit refits; and both designs in slices of 128 and 512 units
+  float frozen[T60Filter::BANDS] = {12.0f, 11.2f, 10.4f, 10.0f, 8.8f, 7.2f, 5.6f, 4.0f, 2.8f, INFINITY};
+  float frozenb[T60Filter::BANDS] = {8.0f, 7.6f, 7.2f, 6.8f, 6.0f, 4.8f, 4.0f, 3.2f, 2.4f, INFINITY};
+  printf("%-30s %10.0f\n", "TwoStage::setT60, 0 dB band", best(designs / 20, [&]{
+    for(long i = 0; i < designs / 20; ++i) ts->setT60(i & 1 ? frozen : frozenb);
+  }));
+  printf("%-30s %10s %10s %10s\n", "design in slices", "ns/design", "slices", "ns worst");
+  sliced("TwoStage, 128 units", ts, t60, t60b, delay, 128);
+  sliced("TwoStage, 512 units", ts, t60, t60b, delay, 512);
+  sliced("TwoStage, 0 dB band, 128", ts, frozen, frozenb, delay, 128);
+  sliced("TwoStage, 0 dB band, 512", ts, frozen, frozenb, delay, 512);
 
   OnePoleT60Filter::destroy(op);
   ShelfT60Filter::destroy(sh);

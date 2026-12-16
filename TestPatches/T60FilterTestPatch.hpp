@@ -24,7 +24,10 @@
  * octaves to 0 dB per pass) with such T60s must decay over 10 minutes.
  * Rendered impulse responses must give the designed T60s within 0.005%,
  * output must stay continuous while the coefficients ramp to a new design,
- * and FDN must take the three-band filter as its attenuation.
+ * and FDN must take the three-band filter as its attenuation. A two-stage
+ * design taken in slices (beginT60(), designStep()) must render to the bit
+ * as the one-shot design made when it ends, the filter keeping its design
+ * until then.
  */
 class T60FilterTestPatch : public TestPatch {
 public:
@@ -646,6 +649,88 @@ public:
       });
       CHECK(c < bound);
       TwoStageT60Filter::destroy(ts);
+    }
+    {
+      TEST("two-stage: a design in slices renders as the one-shot design");
+      // a takes each design in slices of random budgets, b at once in the
+      // call where a's ends: until then both run the previous design and
+      // its ramp, so their outputs agree to the bit throughout
+      Rng rng(11);
+      TwoStageT60Filter::Design work;
+      size_t most = 0;
+      for(int trial = 0; trial < 120; ++trial){
+        float t60[BANDS], t60b[BANDS];
+        const float delay = (float)rng.uniform(480, 14400);
+        const float delayB = delay * (float)rng.uniform(0.8, 1.25);
+        for(size_t k = 0; k < BANDS; ++k){
+          t60[k] = (float)rng.uniform(0.2, 20);
+          t60b[k] = (float)rng.uniform(0.2, 20);
+        }
+        // frozen octaves among finite ones (ModulatedFDN's make-up): the limit refits
+        if(trial % 3 == 0)
+          t60b[BANDS - 1] = INFINITY;
+        if(trial % 6 == 0)
+          t60b[BANDS - 2] = INFINITY;
+        if(trial % 9 == 0)
+          t60b[0] = INFINITY;
+        TwoStageT60Filter* a = TwoStageT60Filter::create(SR, delay, t60);
+        TwoStageT60Filter* b = TwoStageT60Filter::create(SR, delay, t60);
+        if(trial % 10 == 9){
+          a->setLimit(false);
+          b->setLimit(false);
+        }
+        const size_t budget = trial % 4 == 0 ? 1 : 1 + (size_t)rng.uniform(0, 400);
+        float x[16], ya[16], yb[16];
+        bool same = true, kept = true;
+        float before[BANDS];
+        size_t steps = 0;
+        for(int block = 0; block < 4000; ++block){
+          for(size_t i = 0; i < 16; ++i)
+            x[i] = (float)rng.uniform(-1, 1);
+          if(block == 20){
+            a->setT60(t60b, delay);
+            b->setT60(t60b, delay);
+          }
+          if(block == 40){
+            memcpy(before, a->getBandGains(), sizeof(before));
+            a->beginT60(t60b, delayB, &work);
+            CHECK(a->isDesigning());
+          }
+          if(a->isDesigning()){
+            ++steps;
+            if(a->designStep(budget)){
+              CHECK(!a->isDesigning());
+              b->setT60(t60b, delayB);
+              same = same && memcmp(a->getBandGains(), b->getBandGains(), BANDS * sizeof(float)) == 0;
+              same = same && memcmp(a->getShelfCoefficients(), b->getShelfCoefficients(), 3 * sizeof(float)) == 0;
+            }else{
+              kept = kept && memcmp(a->getBandGains(), before, sizeof(before)) == 0;
+            }
+          }
+          a->process(x, ya, 16);
+          b->process(x, yb, 16);
+          same = same && memcmp(ya, yb, sizeof(ya)) == 0;
+        }
+        CHECK(same);
+        CHECK(kept);
+        CHECK(!a->isDesigning());
+        CHECK(a->getT60()[3] == t60b[3]);
+        if(budget == 1)
+          most = max(most, steps);
+        // any other setter drops a design in progress for its own
+        a->beginT60(t60, delay, &work);
+        a->designStep(1);
+        a->setT60(t60b, delay);
+        b->setT60(t60b, delay);
+        CHECK(!a->isDesigning());
+        CHECK(memcmp(a->getBandGains(), b->getBandGains(), BANDS * sizeof(float)) == 0);
+        CHECK(a->designStep(1));
+        TwoStageT60Filter::destroy(a);
+        TwoStageT60Filter::destroy(b);
+      }
+      // at a unit a call, a design with limit refits takes hundreds of steps
+      debugMessage("most steps at budget 1", (int)most);
+      CHECK(most > 200);
     }
   }
 };

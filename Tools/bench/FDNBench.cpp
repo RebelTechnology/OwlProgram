@@ -18,8 +18,10 @@
  * (setters and process(), ns) while a T60, the delays or a ModulatedFDN's
  * depth move, or a modulated FDN's long T60s move (the interpolation loss
  * made up takes the 16 kHz octave to 0 dB, and each two-stage design then
- * goes through its limit refits), with the redesign staged (the default)
- * and in one call (setStagedUpdate(false)); then GroupedFDN at
+ * goes through its limit refits), with the redesign staged (the default),
+ * staged with its two-stage designs sliced (setSlicedDesign(true)) and in
+ * one call (setStagedUpdate(false)), against a plain block's (nothing
+ * moving; its mean is the plain block's cost); then GroupedFDN at
  * G = 2 and 4, its groups coupled (the coupling's cost is in the gap to the
  * FDN<N> rows; its lossless rows are mixing and coupling only). Relative
  * figures for one machine only: device CPU comes from HIL.
@@ -210,11 +212,13 @@ static Cost depthMove(bool redesign){
 // redesigning inside process()); 2 a ModulatedFDN's depth between 14.4
 // and 0 every 400 blocks (the return to integer reads redesigns inside
 // process()); 3 a ModulatedFDN at 0.3 ms, setT60() every 4th block
-// between T60L and T60LB. Every run makes the same calls in the same blocks, so each
+// between T60L and T60LB; -1 nothing moves (a plain block, for the
+// ratios). Staged, its two-stage designs are sliced if sliced
+// (setSlicedDesign). Every run makes the same calls in the same blocks, so each
 // block's time is its best of 5 runs (a preempted block is slow in one
 // run only); ns of the worst block, and the mean
 template<size_t N, class A, bool MOD>
-static void worstBlock(const char* name, int what, bool staged){
+static void worstBlock(const char* name, int what, bool staged, bool sliced = false){
   typedef FDN<N, A, 1, MOD> F;
   static float in[BLOCK], left[BLOCK];
   for(size_t i = 0; i < BLOCK; ++i)
@@ -226,6 +230,7 @@ static void worstBlock(const char* name, int what, bool staged){
   for(int rep = 0; rep < 5; ++rep){
     F* f = F::create(SR, what == 3 ? T60L : T60, 4096);
     f->setStagedUpdate(staged);
+    f->setSlicedDesign(sliced);
     int sizes[2][N];
     for(size_t i = 0; i < N; ++i){
       sizes[0][i] = F::getDefaultDelays()[i];
@@ -263,14 +268,20 @@ static void worstBlock(const char* name, int what, bool staged){
 
 template<size_t N>
 static void worstBlocks(){
+  worstBlock<N, TwoStageT60Filter, false>("plain block", -1, true);
+  worstBlock<N, TwoStageT60Filter, true>("plain block mod.", -1, true);
   worstBlock<N, TwoStageT60Filter, false>("setT60, one-shot", 0, false);
   worstBlock<N, TwoStageT60Filter, false>("setT60, staged", 0, true);
+  worstBlock<N, TwoStageT60Filter, false>("setT60, sliced", 0, true, true);
   worstBlock<N, TwoStageT60Filter, false>("fade ends, one-shot", 1, false);
   worstBlock<N, TwoStageT60Filter, false>("fade ends, staged", 1, true);
+  worstBlock<N, TwoStageT60Filter, false>("fade ends, sliced", 1, true, true);
   worstBlock<N, TwoStageT60Filter, true>("depth moves, one-shot", 2, false);
   worstBlock<N, TwoStageT60Filter, true>("depth moves, staged", 2, true);
+  worstBlock<N, TwoStageT60Filter, true>("depth moves, sliced", 2, true, true);
   worstBlock<N, TwoStageT60Filter, true>("long T60s mod., one-shot", 3, false);
   worstBlock<N, TwoStageT60Filter, true>("long T60s mod., staged", 3, true);
+  worstBlock<N, TwoStageT60Filter, true>("long T60s mod., sliced", 3, true, true);
 }
 
 template<size_t N>

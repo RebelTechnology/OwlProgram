@@ -17,5 +17,9 @@ void t60FilterHeaderTest(float* buffer, size_t len){
     bands[k] = 2.0f;
   TwoStageT60Filter* twoStage = TwoStageT60Filter::create(48000.0f, 1000.0f, bands);
   twoStage->process(buffer, buffer, len);
+  TwoStageT60Filter::Design work;
+  twoStage->beginT60(bands, 1200.0f, &work);
+  while(!twoStage->designStep(64))
+    twoStage->process(buffer, buffer, len);
   TwoStageT60Filter::destroy(twoStage);
 }

@@ -45,7 +45,13 @@
  *                the last stages; still parameters render as one-shot, to
  *                the bit; before the first process(), turning it off and
  *                reset() design at once
- *   stable       20 s T60 with TVMatrix, 10 s of noise: finite and bounded
+ *   sliced       with setSlicedDesign, the stages take more calls and end
+ *                at the one-shot design, to the bit, also for long T60s on
+ *                a ModulatedFDN (limit refits) and for a change in every
+ *                call; still parameters render as unsliced, to the bit;
+ *                turning slicing or staging off, a one-shot redesign or
+ *                reset() mid-slice end at the design
+ *   stable      20 s T60 with TVMatrix, 10 s of noise: finite and bounded
  *
  * ModulatedFDN's reads:
  *
@@ -1607,7 +1613,113 @@ public:
     ModulatedFDN<N>::destroy(b);
   }
 
+  // sliced stages (setSlicedDesign) against one-shot designs: a staged
+  // redesign takes more calls than STAGES, ends at the one-shot design, and
+  // still parameters render to the bit as unsliced; long T60s on a
+  // ModulatedFDN take its line designs through their limit refits
+  template<size_t N, bool M>
+  void testSliced(){
+    typedef FDN<N, TwoStageT60Filter, 1, M> F;
+    const float t60[BANDS] = {36.0f, 33.6f, 31.2f, 30.0f, 26.4f, 21.6f, 16.8f, 12.0f, 8.4f, 6.0f};
+    float other[BANDS];
+    for(size_t k = 0; k < BANDS; ++k)
+      other[k] = (M ? 0.67f : 0.08f) * t60[k];
+    F* a = F::create(SR, t60, 2 * 2909 + 1);
+    F* b = F::create(SR, t60, 2 * 2909 + 1);
+    F* c = F::create(SR, t60, 2 * 2909 + 1);
+    CHECK(!a->isSlicedDesign());
+    a->setSlicedDesign(true);
+    CHECK(a->isSlicedDesign());
+    b->setStagedUpdate(false);
+    if constexpr(M){
+      a->setModulation(14.4f, 2.5f);
+      b->setModulation(14.4f, 2.5f);
+      c->setModulation(14.4f, 2.5f);
+    }
+    // still parameters: the same render as unsliced, to the bit
+    const size_t len = 4800;
+    float* x = new float[len];
+    float* ya = new float[len];
+    float* yc = new float[len];
+    Rng rng(N + 3);
+    for(size_t i = 0; i < len; ++i)
+      x[i] = i < 2000 ? rng.uniform(-1, 1) : 0;
+    a->process(x, ya, len);
+    c->process(x, yc, len);
+    CHECK(memcmp(ya, yc, len * sizeof(float)) == 0);
+    CHECK(sameDesign(a, b));
+
+    // one setT60(): the stages take more calls than STAGES, and end at the one-shot design
+    a->setT60(other);
+    b->setT60(other);
+    size_t calls = 0;
+    while(a->isStaging() && calls < 100000){
+      impulse(a, 32, NULL, false);
+      ++calls;
+    }
+    debugMessage("sliced calls", (int)N, (int)calls);
+    CHECK(calls > F::STAGES);
+    CHECK(sameDesign(a, b));
+
+    // a change in every call, then still: done at the last change's design
+    for(size_t s = 0; s < 3 * F::STAGES; ++s){
+      float t[BANDS];
+      for(size_t k = 0; k < BANDS; ++k)
+        t[k] = t60[k] * (0.5f + 0.02f * (float)(s % 23));
+      a->setT60(t);
+      b->setT60(t);
+      impulse(a, 32, NULL, false);
+    }
+    while(a->isStaging())
+      impulse(a, 32, NULL, false);
+    CHECK(sameDesign(a, b));
+
+    // mid-slice, turning slicing or staging off, a one-shot redesign and
+    // reset() each finish at the design
+    for(int how = 0; how < 4; ++how){
+      a->setT60(how & 1 ? t60 : other);
+      b->setT60(how & 1 ? t60 : other);
+      for(int i = 0; i < 3; ++i)
+        impulse(a, 32, NULL, false);
+      CHECK(a->isStaging());
+      if(how == 0){
+        a->setSlicedDesign(false);
+        CHECK(!a->isSlicedDesign());
+        a->setSlicedDesign(true);
+        while(a->isStaging())
+          impulse(a, 32, NULL, false);
+      }else if(how == 1){
+        a->setStagedUpdate(false);
+        a->setStagedUpdate(true);
+      }else if(how == 2){
+        a->reset();
+        CHECK(!a->isStaging());
+        // running again, for the next change to be staged
+        impulse(a, 32, NULL, false);
+      }else{
+        a->setStagedUpdate(false);
+        a->setT60(t60);
+        b->setT60(t60);
+        a->setStagedUpdate(true);
+      }
+      CHECK(!a->isStaging());
+      CHECK(sameDesign(a, b));
+    }
+    delete[] x;
+    delete[] ya;
+    delete[] yc;
+    F::destroy(a);
+    F::destroy(b);
+    F::destroy(c);
+  }
+
   FDNTestPatch(){
+    {
+      TEST("sliced stages end at the one-shot design");
+      testSliced<4, false>();
+      testSliced<8, true>();
+      testSliced<16, true>();
+    }
     {
       TEST("staged redesign ends at the one-shot design");
       testStaged<4, TwoStageT60Filter, 1>();
