@@ -387,11 +387,16 @@ private:
   float state[2] = {0, 0};
   bool started = false;
 
+  // a function of its own, so that -ffast-math does not reorder the design into midDb's arithmetic
+  static void shelf(float* c, float gl, float gh, float t){
+    firstOrderLowShelf(c, gl, gh, t);
+  }
+
   /** |H| in dB at the mid frequency for an inner gain of x dB */
   float midDb(float* c, float gl, float gh, float x) const {
     float gm = exp10f(x / 20.0f);
-    firstOrderLowShelf(c, gl, gm, tLow);
-    firstOrderLowShelf(c + 3, 1.0f, gh / gm, tHigh);
+    shelf(c, gl, gm, tLow);
+    shelf(c + 3, 1.0f, gh / gm, tHigh);
     return 20.0f * log10f(firstOrderMagnitude(c, pMid) * firstOrderMagnitude(c + 3, pMid));
   }
 

@@ -34,7 +34,7 @@ static DSP_HELPER_INLINE void lagrange3Weights(float f, float* w){
  * DC, gh at Nyquist, the dB midpoint sqrt(gl gh) at the crossover whose
  * tan(pi fc / sr) is t
  */
-static inline void firstOrderLowShelf(float* c, float gl, float gh, float t){
+static DSP_HELPER_INLINE void firstOrderLowShelf(float* c, float gl, float gh, float t){
   float g = gl / gh;
   float s = sqrtf(g);
   float norm = 1.0f / (t + s);

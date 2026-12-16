@@ -7,6 +7,8 @@
 #include "SmoothValue.h"
 #include "TakeoverValue.h"
 #include "DspHelpers.h"
+// unused here: owl-fx main's Bucket, BucketLite and ModalPlate reach TimeChange<>::quarterSine through it
+#include "TimeChange.h"
 
 #define PARAMRESPONSE_INLINE inline __attribute__((always_inline))
 
