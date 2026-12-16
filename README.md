@@ -200,13 +200,13 @@ Specify your patch name (and optionally the PATCHSOURCE directory) as usual, but
 
 Most patches will compile to run on all OWL devices by default. However there are some platform differences, notably the maximum binary size (in kilobytes):
 
-* OWL1 (Legacy OWL Pedal and OWL Modular): 64K
+* OWL1 (Legacy OWL Pedal and OWL Modular): 80K
 * OWL2 (OWL Pedal mkII, Alchemist, Wizard, Magus, Witch, Lich): 144K
 * OWL3 (Genius, Xibeca): 80K or 512K
 
-The target platform is selected with the goal: `make owl1`, `make owl2` or `make owl3`; `make patch` builds for OWL2. This can create patches up to 144K in binary size. Patches over 64K will not run on OWL1 devices, and patches over 80K will not run on OWL3 devices.
+The target platform is selected with the goal: `make owl1`, `make owl2` or `make owl3`; `make patch` builds for OWL2. This can create patches up to 144K in binary size. Patches over 80K will not run on OWL1 or OWL3 devices.
 
-To verify that a patch will run on all devices you can compile with `make owl1`. Patches over 64K in binary size will then fail with a link error.
+To verify that a patch will run on all devices you can compile with `make owl1`. Patches over 80K in binary size will then fail with a link error.
 
 Alternatively, to target **exclusively** OWL3 devices you can build with `make owl3`. This will primarily do two things: firstly link the binary against D1 memory allowing patches up to 512K, secondly enable double precision FPU. Both of these features are only available on the Cortex M7 microcontrollers used by OWL3 devices. Patches compiled with this option will not run on OWL1 or OWL2 devices.
 
