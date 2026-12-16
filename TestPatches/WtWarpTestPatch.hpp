@@ -9,7 +9,11 @@
  *    sin 2 pi c)) sample by sample, and at c = 0 its harmonics are the
  *    Bessel sums J_{h-1}(A) + (-1)^h J_{h+1}(A);
  *  - FORMANT on a sine is the window times the mix of the integer ratios
- *    either side of r, sample by sample, at full and half window depth;
+ *    either side of r (smoothstep weights), sample by sample, at full and
+ *    half window depth;
+ *  - FORMANT on a saw is nearly the same either side of a whole ratio, and
+ *    a sweep across ratios rendered in blocks is the sweep rendered sample
+ *    by sample: no mip level steps;
  *  - SPECTRAL on a saw holds the saw's harmonics, at their amplitude, up to
  *    the level amount (levels - 1) octaves darker, and nothing above;
  *  - SYNC on a sine is sin 2 pi frac(r phi) away from the restarts;
@@ -236,6 +240,7 @@ public:
         osc->reset();
         render(osc, buf, 8192);
         double n0 = floor(rr), x = rr - n0, depth = fmin(rr - 1, 1.0);
+        x = x * x * (3 - 2 * x);
         for(size_t n = L; n < 8192; ++n){
           double phi = phaseAt(n - L, c);
           double w = 1 - depth * 0.5 * (1 - cos(2 * M_PI * phi));
@@ -245,6 +250,55 @@ public:
       }
       CHECK(worst < 2e-4);
       WtWarp::destroy(osc);
+    }
+
+    {
+      TEST("WtWarp: FORMANT crosses a whole ratio without a level step");
+      // On a saw, at notes where the levels for ratios n and n + 1
+      // differ: either side of each whole ratio the output is nearly the
+      // same; and a sweep across ratios 2.5 to 7.5 rendered in blocks (a
+      // level ramped each chunk) equals it rendered sample by sample (a
+      // level each sample): at a fixed frequency past ratio 2 a read's
+      // level moves only where its weight is 0.
+      double side = 0, sweep = 0;
+      for(float f : {110.0f, 440.0f, 1500.0f}){
+        WtWarp* a = WtWarp::create(saw);
+        WtWarp* b = WtWarp::create(saw);
+        a->setMode(WtWarp::FORMANT);
+        b->setMode(WtWarp::FORMANT);
+        a->setFrequency(f);
+        b->setFrequency(f);
+        for(int n = 2; n <= 7; ++n){
+          a->setAmount(WtWarp::getAmountFor(WtWarp::FORMANT, n - 1e-4f));
+          b->setAmount(WtWarp::getAmountFor(WtWarp::FORMANT, n + 1e-4f));
+          a->reset();
+          b->reset();
+          render(a, buf, 2048);
+          render(b, ref, 2048);
+          for(size_t i = 0; i < 2048; ++i)
+            side = fmax(side, fabs(buf[i] - ref[i]));
+        }
+        float lo = WtWarp::getAmountFor(WtWarp::FORMANT, 2.5f);
+        float hi = WtWarp::getAmountFor(WtWarp::FORMANT, 7.5f);
+        a->setAmount(lo);
+        b->setAmount(lo);
+        a->reset();
+        b->reset();
+        size_t blocks = 1500;
+        for(size_t k = 0; k < blocks; ++k){
+          float p0 = lo + (hi - lo) * k / blocks, p1 = lo + (hi - lo) * (k + 1) / blocks;
+          a->setAmount(p1);
+          a->generate(FloatArray(buf, BLOCK));
+          for(size_t i = 0; i < BLOCK; ++i){
+            b->setAmount(p0 + (p1 - p0) * (i + 1) / BLOCK);
+            sweep = fmax(sweep, fabs(buf[i] - b->generate()));
+          }
+        }
+        WtWarp::destroy(a);
+        WtWarp::destroy(b);
+      }
+      CHECK(side < 2e-3);
+      CHECK(sweep < 1e-4);
     }
 
     {

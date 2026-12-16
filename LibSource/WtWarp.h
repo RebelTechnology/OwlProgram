@@ -24,8 +24,10 @@
  *    window one cycle long, r = FORMANT_MAX^amount, so the waveform's
  *    spectral envelope moves up by r while the pitch stays: windowed sync.
  *    Instead of restarting a slave at r phi, which steps, it mixes the
- *    integer ratios either side, (1 - x) T(n phi) + x T((n + 1) phi) for r =
- *    n + x, each periodic and band-limited, so the sum is too. The
+ *    integer ratios either side, (1 - g) T(n phi) + g T((n + 1) phi) for r =
+ *    n + x, g = x^2 (3 - 2 x), each periodic and band-limited, so the sum is
+ *    too; g's zero slope at whole ratios leaves no kink in the harmonics'
+ *    amplitudes for a sweep across them to spread off the harmonics. The
  *    window's depth fades in over r from 1 to 2, so amount 0 plays the
  *    plain table.
  *  - SPECTRAL, amount 0 to 1: the upper harmonics are removed by playing a
@@ -45,12 +47,14 @@
  * (1 - 2 e dt), the one at which (s K_j + e) dt <= 1/2. BEND: s = 1 + |A|,
  * e = BEND_LINES, past Carson's rule since the Bessel tails of the high
  * levels' few harmonics fall slowly (fewer for |A| under BEND_SMALL, so
- * the level moves continuously from amount 0). FORMANT: s = ceil(r), e = 1
- * (the window), so sweeping r past an integer darkens it by a step, ramped
- * over a chunk. SYNC: s = r, e = 0; the restart's discontinuities in the
- * second and higher derivatives are not corrected, so its alias grows with
- * pitch as hard sync's does (TestPatches/WtWarpTestPatch.hpp has the
- * figures).
+ * the level moves continuously from amount 0). FORMANT: each of its two
+ * reads has its own level, s = n for T(n phi) and n + 1 for T((n + 1)
+ * phi), e = 1 (the window's line), ramped in from 0 over r from 1 to 1 +
+ * WINDOW_EDGE; a read changes level only as r crosses an integer, where
+ * its weight is 0, so sweeping r adds no step. SYNC: s = r, e = 0; the
+ * restart's discontinuities in the second and higher derivatives are not
+ * corrected, so its alias grows with pitch as hard sync's does
+ * (TestPatches/WtWarpTestPatch.hpp has the figures).
  *
  * Top notes. Where even the bank's last level, its fundamental, would pass
  * fs/2 under the warp, the warp is limited instead: |A| or r is held to the
@@ -87,6 +91,9 @@ public:
   /** FORMANT's and SYNC's ratio at amount 1 */
   static constexpr float FORMANT_MAX = 8;
   static constexpr float SYNC_MAX = 8;
+  /** FORMANT's ratio above 1 over which its levels allow for the window's
+   * line, from none to a whole one */
+  static constexpr float WINDOW_EDGE = 0.05f;
 
 private:
   static constexpr size_t LEVELS = MipWavetable::MAX_LEVELS;
@@ -103,7 +110,12 @@ private:
   uint32_t bits[LEVELS];     // log2 of level j's length
   size_t frameStride;        // floats from one frame to the next
   float fadeInc;             // where the bank's last level starts to fade
+  float twoK0;               // 2 K_0, the bank's first level's harmonics, doubled
+  float logMax;              // log2(2 K_0 MAX_INC)
   float sine[SINE_SIZE + 1];
+  /** log2(n), FORMANT's integer ratios 1 to FORMANT_MAX + 1 */
+  static constexpr float LOG2N[10] = {0, 0, 1, 1.5849625f, 2, 2.3219281f,
+                                      2.5849625f, 2.8073549f, 3, 3.1699250f};
 
   Mode mode = BEND;
   float ninc = 0, rinc = 0;   // cycles a sample: target and ramp state
@@ -111,6 +123,10 @@ private:
   float namt = 0, ramt = 0;   // -1 to 1
   uint32_t centre = 0;        // BEND's centre, a phase
   float rmip = -1;            // mip coordinate of the last chunk, < 0 to snap
+  // FORMANT's level for ratio 1 as log2(2 K_0 inc), of the last chunk;
+  // valid only while the last block was FORMANT's
+  float rlog = 0;
+  bool logValid = false;
   uint32_t phase = 0;
   // acc[2] is the sample being made, acc[0] and acc[1] the two before it,
   // acc[3] the one after
@@ -216,16 +232,34 @@ private:
     return max(t / peak, 1.0f);
   }
 
+  /** FORMANT's level for ratio 1 in a chunk of peak |dt| at ratio r, as
+   * log2(2 K_0 inc) for the increment the level is chosen for; ratio n
+   * adds LOG2N[n] */
+  float logFor(float peak, float r) const {
+    float den = 1 - 2 * min((r - 1) * (1 / WINDOW_EDGE), 1.0f) * peak;
+    if(den <= 0)
+      return logMax;
+    if(peak <= 0)
+      return -64;
+    return log2f(twoK0 * peak / den);
+  }
+  /** The mip coordinate at u = log2(2 K_0 inc): MipWavetable::getMip()'s
+   * map, and levels from MAX_INC on */
+  float mipOfLog(float u) const {
+    if(u >= logMax)
+      return (float)levels;
+    float fl = floorf(u);
+    float x = (u - fl - (1 - MipWavetable::MIP_FADE)) * (1 / MipWavetable::MIP_FADE);
+    return clamp(fl + 1 + clamp(x, 0.0f, 1.0f), 0.0f, (float)levels);
+  }
+
   /** The mip coordinate of a chunk of peak |dt| at warp w: BEND's
-   * |amount|, FORMANT's and SYNC's ratio, SPECTRAL's amount */
+   * |amount|, SYNC's ratio, SPECTRAL's amount */
   float mipFor(float peak, float w) const {
     float s = 1, e = 0;
     if(mode == BEND){
       s = 1 + BEND_MAX * w;
       e = bendLines(BEND_MAX * w);
-    }else if(mode == FORMANT){
-      s = ceilf(w);
-      e = w > 1 ? 1 : 0;
     }else if(mode == SYNC){
       s = w;
     }
@@ -278,19 +312,32 @@ private:
         w = min(ratio(rmax, max(a0, a1)), lim);
       else
         w = max(a0, a1);
-      float target = mipFor(peak, w);
-      if(rmip < 0)
-        rmip = target;
-      float dm = (target - rmip) / c;
+      float target, dm = 0;
+      if constexpr(M == FORMANT){
+        target = logFor(peak, w);
+        if(rmip < 0 || !logValid)
+          rlog = target;
+      }else{
+        target = mipFor(peak, w);
+        if(rmip < 0)
+          rmip = target;
+        dm = (target - rmip) / c;
+      }
+      // FORMANT: the levels of ratios fn and fn + 1, each ramped over the
+      // chunk from the last chunk's to this one's
+      uint32_t fn = 0;
+      float m0 = 0, dm0 = 0, m1 = 0, dm1 = 0;
       for(size_t k = 0; k < c; ++k){
         size_t s = done + k + 1;
-        float m = rmip + dm * (k + 1);
         float a = ramt + damt * s;
         if(RATIO)
           r = geometric ? r * q : ratio(rmax, a);
         float rl = min(r, lim);
-        tap.j = (size_t)m;
-        tap.w = m - tap.j;
+        if constexpr(M != FORMANT){
+          float m = rmip + dm * (k + 1);
+          tap.j = (size_t)m;
+          tap.w = m - tap.j;
+        }
         float x = (rpos + dpos * s) * span;
         size_t fi = (size_t)x;
         if(fi + 1 >= frames)
@@ -305,9 +352,24 @@ private:
         }else if constexpr(M == FORMANT){
           uint32_t i = (uint32_t)rl;
           float fr = rl - i;
+          fr *= fr * (3 - 2 * fr);
+          if(i != fn){
+            fn = i;
+            m0 = mipOfLog(rlog + LOG2N[i]);
+            dm0 = (mipOfLog(target + LOG2N[i]) - m0) / c;
+            m1 = mipOfLog(rlog + LOG2N[i + 1]);
+            dm1 = (mipOfLog(target + LOG2N[i + 1]) - m1) / c;
+          }
+          float m = m0 + dm0 * (k + 1);
+          tap.j = (size_t)m;
+          tap.w = m - tap.j;
           y = tone(tap, phase * i);
-          if(fr > 0)
+          if(fr > 0){
+            m = m1 + dm1 * (k + 1);
+            tap.j = (size_t)m;
+            tap.w = m - tap.j;
             y += fr * (tone(tap, phase * (i + 1)) - y);
+          }
           float depth = min(rl - 1, 1.0f);
           y *= 1 - depth * 0.5f * (1 - sin32(phase + 0x40000000u));
         }else if constexpr(M == SYNC){
@@ -341,8 +403,15 @@ private:
           }
         }
       }
-      rmip = target;
+      if constexpr(M == FORMANT){
+        // another mode taking over ramps from the ratio-1 level
+        rlog = target;
+        rmip = mipOfLog(target);
+      }else{
+        rmip = target;
+      }
     }
+    logValid = M == FORMANT;
     rinc = ninc;
     rpos = npos;
     ramt = namt;
@@ -372,6 +441,8 @@ public:
     mul = 1.0f / bank->getSampleRate();
     levels = bank->getLevels();
     fadeInc = exp2f(-1 - MipWavetable::MIP_FADE);
+    twoK0 = 2.0f * bank->getHarmonics(0);
+    logMax = log2f(twoK0 * MAX_INC);
     for(size_t j = 0; j < levels; ++j){
       FloatArray t = bank->getTable(0, j);
       base[j] = t.getData();
