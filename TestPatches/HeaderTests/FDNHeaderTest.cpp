@@ -6,6 +6,7 @@ void fdnHeaderTest(float* buffer, size_t len){
   fdn->process(buffer, buffer, len);
   FDN<8>::destroy(fdn);
   ModulatedFDN<4>* mod = ModulatedFDN<4>::create(48000);
+  mod->setSlicedDesign(true);
   mod->setModulationDepth(14.0f);
   mod->process(buffer, buffer, len);
   ModulatedFDN<4>::destroy(mod);

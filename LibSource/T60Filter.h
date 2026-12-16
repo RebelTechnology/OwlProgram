@@ -626,6 +626,24 @@ public:
   static constexpr float LIMIT_DB = 2e-5f;
   /** Refits that lower the bands under a peak above LIMIT_DB, before the shelf takes the rest */
   static constexpr size_t LIMIT_PASSES = 4;
+  /**
+   * designStep()'s work units, a third of one evaluation of the design's
+   * response (ten divides and a log10f; about 60 x86 TSC ticks), and what
+   * the design's actions cost in them, as measured on the host: a response
+   * evaluation, each further log10f in it (for gains past float's range),
+   * the shelf and targets, a column of a fit pass's interaction (ten
+   * peaking responses), the pass's solve, a search's set-up (ten
+   * exp10f), a grid interval, and one with its golden section search
+   * (each point also an exp2f), the largest action
+   */
+  static constexpr size_t RESPONSE_COST = 3;
+  static constexpr size_t LOG_COST = 1;
+  static constexpr size_t START_COST = 32;
+  static constexpr size_t COLUMN_COST = 24;
+  static constexpr size_t SOLVE_COST = 48;
+  static constexpr size_t SEARCH_COST = 10;
+  static constexpr size_t SCAN_COST = 2;
+  static constexpr size_t GOLDEN_COST = 112;
 private:
   static constexpr float PROTOTYPE_DB = 6.0f;
   /**
@@ -791,21 +809,6 @@ private:
     }
   }
 
-  /** The interaction at the gains g: x[i][k], dB at band i per dB of band k */
-  void interaction(const float* g, float* x) const {
-    for(size_t k = 0; k < BANDS; ++k){
-      if(fabsf(g[k]) < 1e-3f){
-        for(size_t i = 0; i < BANDS; ++i)
-          x[i * BANDS + k] = protoDb[i * BANDS + k];
-      }else{
-        const float v = v2(g[k]);
-        const float scale = 1.0f / g[k];
-        for(size_t i = 0; i < BANDS; ++i)
-          x[i * BANDS + k] = peakDb(omega2[i * BANDS + k], v, g[k] < 0) * scale;
-      }
-    }
-  }
-
   void init(){
     const float pv = v2(PROTOTYPE_DB);
     memset(eqState, 0, sizeof(eqState));
@@ -827,40 +830,107 @@ private:
     uniformStep = octaves / (uniformPoints - 1);
   }
 
+public:
+  /**
+   * The working state of a design: design() works through one on its stack
+   * in one call; beginT60() takes one from the caller, which designStep()
+   * works through a slice at a time. The design is built here, so that a
+   * ramp to the previous design runs on untouched until the new one is
+   * done. One Design (1.3 kB) serves one design in progress at a time.
+   */
+  struct Design {
+    enum Phase { IDLE, START, FIT_COLUMN, FIT_SOLVE, BOUND, GRID_POINTS, SCAN, FIRST_TOP,
+                 LIMIT_LOOP, LIMIT_SEARCH, LIMIT_CHECK, LIMIT_END, FINISH };
+    Phase phase = IDLE, fitThen, searchThen;
+    float shelf[3];
+    float gains[BANDS];
+    float target[BANDS];
+    float residual[BANDS];      // the fit's residual r
+    float over[BANDS];          // largestDb's peaks beside each band
+    float best[BANDS];          // limit()'s lowest-peak gains
+    float lowest, shelfOnly;
+    size_t limitPass;
+    // fit(): the gains, their interaction, the best error, the pass and column next
+    float fitG[BANDS], fitX[BANDS * BANDS], fitErr;
+    size_t fitPass, fitColumn;
+    // largestDb(): v2 of each gain, the grid, its points so far, the interval next
+    float searchV[BANDS], searchU[GRID], searchY[GRID];
+    float searchT2, searchStep, searchTotal, searchTop;
+    size_t searchN, searchI;
+    /** log10f calls past one in responseDb() since the last action, for its cost */
+    size_t logs;
+  };
+private:
+  /** The design in progress, or NULL */
+  Design* job = NULL;
+
   /**
    * The EQ gains that put the cascade on the residual r at the band centres:
    * the prototype interaction first, then the interaction at the previous
    * pass's gains (it is not linear in them). The passes need not converge
-   * when the gains reach tens of dB, so the best is kept.
+   * when the gains reach tens of dB, so the best is kept. fitStart() takes
+   * the prototype's, then each pass is one fitColumnStep() per band and a
+   * fitSolveStep(); then the design goes on to then.
    */
-  void fit(const float* r){
-    float g[BANDS], x[BANDS * BANDS], next[BANDS];
+  void fitStart(Design& d, Design::Phase then){
+    const float* r = d.residual;
     for(size_t i = 0; i < BANDS; ++i){
       float s = 0;
       for(size_t k = 0; k < BANDS; ++k)
         s += protoInv[i * BANDS + k] * r[k];
-      g[i] = s;
+      d.fitG[i] = s;
     }
-    float best = INFINITY;
-    for(size_t pass = 0; pass < PASSES; ++pass){
-      interaction(g, x);
-      float err = 0;
-      for(size_t i = 0; i < BANDS; ++i){
-        float s = 0;
-        for(size_t k = 0; k < BANDS; ++k)
-          s += x[i * BANDS + k] * g[k];
-        err = max(err, fabsf(s - r[i]));
-        next[i] = r[i];
-      }
-      if(err < best){
-        best = err;
-        memcpy(bandGains, g, sizeof(g));
-      }
-      if(pass + 1 < PASSES){
-        solve(x, next, BANDS, 1);
-        memcpy(g, next, sizeof(g));
-      }
+    d.fitErr = INFINITY;
+    d.fitPass = 0;
+    d.fitColumn = 0;
+    d.fitThen = then;
+    d.phase = Design::FIT_COLUMN;
+  }
+  /** Column k of the interaction at the gains g: x[i][k], dB at band i per dB of band k */
+  void interactionColumn(const float* g, float* x, size_t k) const {
+    if(fabsf(g[k]) < 1e-3f){
+      for(size_t i = 0; i < BANDS; ++i)
+        x[i * BANDS + k] = protoDb[i * BANDS + k];
+    }else{
+      const float v = v2(g[k]);
+      const float scale = 1.0f / g[k];
+      for(size_t i = 0; i < BANDS; ++i)
+        x[i * BANDS + k] = peakDb(omega2[i * BANDS + k], v, g[k] < 0) * scale;
     }
+  }
+  void fitColumnStep(Design& d){
+    interactionColumn(d.fitG, d.fitX, d.fitColumn);
+    if(++d.fitColumn == BANDS)
+      d.phase = Design::FIT_SOLVE;
+  }
+  void fitSolveStep(Design& d){
+    const float* r = d.residual;
+    float* g = d.fitG;
+    float* x = d.fitX;
+    float next[BANDS];
+    float err = 0;
+    for(size_t i = 0; i < BANDS; ++i){
+      float s = 0;
+      for(size_t k = 0; k < BANDS; ++k)
+        s += x[i * BANDS + k] * g[k];
+      err = max(err, fabsf(s - r[i]));
+      next[i] = r[i];
+    }
+    // A pass gone to NaN is never kept. The test is on the bits, since
+    // -ffinite-math-only leaves a NaN's comparisons to the code generated.
+    uint32_t bits;
+    memcpy(&bits, &err, sizeof(bits));
+    const bool nan = (bits & 0x7fffffffu) > 0x7f800000u;
+    if(!nan && (d.fitPass == 0 ? err < INFINITY : err < d.fitErr)){
+      d.fitErr = err;
+      memcpy(d.gains, g, sizeof(d.gains));
+    }
+    if(d.fitPass + 1 < PASSES){
+      solve(x, next, BANDS, 1);
+      memcpy(g, next, sizeof(next));
+    }
+    d.fitColumn = 0;
+    d.phase = ++d.fitPass == PASSES ? d.fitThen : Design::FIT_COLUMN;
   }
 
   /**
@@ -868,9 +938,9 @@ private:
    * band: the product of the squared magnitudes, in one log10f unless it
    * leaves float's range.
    */
-  float responseDb(float t2, const float* v) const {
+  float responseDb(Design& d, float t2, const float* v) const {
     const float p = t2 / (1.0f + t2);
-    const float* c = shelfTgt;
+    const float* c = d.shelf;
     float b = c[0] + c[1], a = 1.0f - c[2];
     float m = (b * b - 4.0f * c[0] * c[1] * p) / (a * a + 4.0f * c[2] * p);
     float db = 0;
@@ -878,10 +948,11 @@ private:
       const float o2 = t2 * bandInv[k];
       const float x = (1.0f - o2) * (1.0f - o2);
       const float y = o2 * (1.0f / (Q * Q));
-      m *= bandGains[k] < 0 ? (x + y) / (x + v[k] * y) : (x + v[k] * y) / (x + y);
+      m *= d.gains[k] < 0 ? (x + y) / (x + v[k] * y) : (x + v[k] * y) / (x + y);
       if(m > 1e15f || m < 1e-15f){
         db += 10.0f * log10f(m);
         m = 1;
+        ++d.logs;
       }
     }
     return db + 10.0f * log10f(m);
@@ -902,137 +973,254 @@ private:
    * points within GRID_SLACK of LIMIT_DB, a golden section search finds
    * the peak. Where a peak is above LIMIT_DB, over[k] gets its height for
    * the band centres either side of it (the larger, for a band between
-   * two).
+   * two). searchStart() sets it up, searchPointStep() takes a grid point,
+   * searchIntervalStep() an interval; searchTop is then the gain, and the
+   * design goes on to then.
    */
-  float largestDb(float* over) const {
-    float v[BANDS], u[GRID], y[GRID];
-    memset(over, 0, BANDS * sizeof(float));
+  void searchStart(Design& d, Design::Phase then){
+    d.searchThen = then;
+    memset(d.over, 0, sizeof(d.over));
     float total = 0;
     for(size_t k = 0; k < BANDS; ++k){
       // past float's range: no usable design
-      if(!(fabsf(bandGains[k]) <= MAX_SECTION_DB))
-        return HUGE_DB;
-      v[k] = v2(bandGains[k]);
-      total += fabsf(bandGains[k]);
+      if(!(fabsf(d.gains[k]) <= MAX_SECTION_DB)){
+        d.searchTop = HUGE_DB;
+        d.phase = then;
+        return;
+      }
+      d.searchV[k] = v2(d.gains[k]);
+      total += fabsf(d.gains[k]);
     }
-    size_t n = 0;
+    d.searchTotal = total;
+    d.searchStep = exp2f(2.0f * uniformStep);
+    d.searchT2 = warpedT2(-(float)GRID_OCTAVES);
+    d.searchN = 0;
+    d.phase = Design::GRID_POINTS;
+  }
+  void searchPointStep(Design& d){
     const float low = -(float)GRID_OCTAVES, high = low + uniformStep * (uniformPoints - 1);
-    for(size_t j = TAIL; j-- > 0; ++n){
-      u[n] = low - (float)(1u << j);
-      y[n] = responseDb(warpedT2(u[n]), v);
+    const size_t n = d.searchN;
+    float* u = d.searchU;
+    if(n < TAIL){
+      u[n] = low - (float)(1u << (TAIL - 1 - n));
+      d.searchY[n] = responseDb(d, warpedT2(u[n]), d.searchV);
+    }else if(n < TAIL + uniformPoints){
+      u[n] = low + uniformStep * (n - TAIL);
+      d.searchY[n] = responseDb(d, d.searchT2, d.searchV);
+      d.searchT2 *= d.searchStep;
+    }else{
+      u[n] = high + (float)(1u << (n - TAIL - uniformPoints));
+      d.searchY[n] = responseDb(d, warpedT2(u[n]), d.searchV);
     }
-    const float step = exp2f(2.0f * uniformStep);
-    float t2 = warpedT2(low);
-    for(size_t i = 0; i < uniformPoints; ++i, ++n, t2 *= step){
-      u[n] = low + uniformStep * i;
-      y[n] = responseDb(t2, v);
+    if(++d.searchN == uniformPoints + 2 * TAIL){
+      d.searchTop = d.searchY[0];
+      d.searchI = 0;
+      d.phase = Design::SCAN;
     }
-    for(size_t j = 0; j < TAIL; ++j, ++n){
-      u[n] = high + (float)(1u << j);
-      y[n] = responseDb(warpedT2(u[n]), v);
-    }
-    const float slack = GRID_SLACK * total;
-    float top = y[0];
-    for(size_t i = 0; i + 1 < n; ++i){
-      float peak = max(y[i], y[i + 1]), at = y[i] > y[i + 1] ? u[i] : u[i + 1];
-      if(peak + slack > LIMIT_DB){
-        float lo = u[i], hi = u[i + 1];
-        float a = hi - GOLDEN * (hi - lo), b = lo + GOLDEN * (hi - lo);
-        float ya = responseDb(warpedT2(a), v), yb = responseDb(warpedT2(b), v);
-        for(size_t it = 0; it < GOLDEN_STEPS; ++it){
-          if(ya > yb){
-            hi = b; b = a; yb = ya;
-            a = hi - GOLDEN * (hi - lo);
-            ya = responseDb(warpedT2(a), v);
-          }else{
-            lo = a; a = b; ya = yb;
-            b = lo + GOLDEN * (hi - lo);
-            yb = responseDb(warpedT2(b), v);
-          }
-        }
-        if(max(ya, yb) > peak){
-          peak = max(ya, yb);
-          at = ya > yb ? a : b;
+  }
+  /** Whether searchIntervalStep() takes a golden section search in interval i */
+  bool searched(const Design& d, size_t i) const {
+    return max(d.searchY[i], d.searchY[i + 1]) + GRID_SLACK * d.searchTotal > LIMIT_DB;
+  }
+  void searchIntervalStep(Design& d){
+    const size_t i = d.searchI;
+    const float* u = d.searchU;
+    const float* y = d.searchY;
+    const float* v = d.searchV;
+    const float slack = GRID_SLACK * d.searchTotal;
+    float peak = max(y[i], y[i + 1]), at = y[i] > y[i + 1] ? u[i] : u[i + 1];
+    if(peak + slack > LIMIT_DB){
+      float lo = u[i], hi = u[i + 1];
+      float a = hi - GOLDEN * (hi - lo), b = lo + GOLDEN * (hi - lo);
+      float ya = responseDb(d, warpedT2(a), v), yb = responseDb(d, warpedT2(b), v);
+      for(size_t it = 0; it < GOLDEN_STEPS; ++it){
+        if(ya > yb){
+          hi = b; b = a; yb = ya;
+          a = hi - GOLDEN * (hi - lo);
+          ya = responseDb(d, warpedT2(a), v);
+        }else{
+          lo = a; a = b; ya = yb;
+          b = lo + GOLDEN * (hi - lo);
+          yb = responseDb(d, warpedT2(b), v);
         }
       }
-      top = max(top, peak);
-      if(peak > LIMIT_DB){
-        const float t2 = warpedT2(at);
-        size_t hi = 0;
-        while(hi + 1 < BANDS && t2 * bandInv[hi] > 1.0f)
-          ++hi;
-        const size_t lo = hi > 0 && t2 * bandInv[hi] < 1.0f ? hi - 1 : hi;
-        over[lo] = max(over[lo], peak);
-        over[hi] = max(over[hi], peak);
+      if(max(ya, yb) > peak){
+        peak = max(ya, yb);
+        at = ya > yb ? a : b;
       }
     }
-    return top;
+    d.searchTop = max(d.searchTop, peak);
+    if(peak > LIMIT_DB){
+      const float t2 = warpedT2(at);
+      size_t hi = 0;
+      while(hi + 1 < BANDS && t2 * bandInv[hi] > 1.0f)
+        ++hi;
+      const size_t lo = hi > 0 && t2 * bandInv[hi] < 1.0f ? hi - 1 : hi;
+      d.over[lo] = max(d.over[lo], peak);
+      d.over[hi] = max(d.over[hi], peak);
+    }
+    if(++d.searchI + 1 >= d.searchN)
+      d.phase = d.searchThen;
   }
 
   /**
-   * Bring a design whose largest gain, top, is above LIMIT_DB under it:
-   * between band centres the sections can overshoot targets near 0 dB, and
-   * a loop would grow there. Lower the bands beside each peak by its height
-   * and refit, up to LIMIT_PASSES times, keep the fit with the lowest peak,
-   * and take that peak off the shelf, which lowers every band by it. Where
-   * the shelf alone, r its error at the band centres, is closer to the
-   * targets than that, the shelf alone (it is no louder than its DC and
-   * Nyquist targets).
+   * limit(), phases FIRST_TOP to LIMIT_END: bring a design whose largest
+   * gain is above LIMIT_DB under it: between band centres the sections can
+   * overshoot targets near 0 dB, and a loop would grow there. Lower the
+   * bands beside each peak by its height and refit, up to LIMIT_PASSES
+   * times, keep the fit with the lowest peak, and take that peak off the
+   * shelf, which lowers every band by it. Where the shelf alone, r its
+   * error at the band centres, is closer to the targets than that, the
+   * shelf alone (it is no louder than its DC and Nyquist targets).
    */
-  void limit(float* r, const float* target, float* over, float top){
-    float shelfOnly = 0;
-    for(size_t i = 0; i < BANDS; ++i)
-      shelfOnly = max(shelfOnly, fabsf(r[i]));
-    float best[BANDS];
-    memcpy(best, bandGains, sizeof(best));
-    float lowest = top;
-    for(size_t pass = 0; top > LIMIT_DB && pass < LIMIT_PASSES; ++pass){
-      for(size_t i = 0; i < BANDS; ++i)
-        r[i] -= over[i];
-      fit(r);
-      top = largestDb(over);
-      if(top < lowest){
-        lowest = top;
-        memcpy(best, bandGains, sizeof(best));
-      }
-    }
-    memcpy(bandGains, best, sizeof(best));
-    if(lowest <= LIMIT_DB)
+  void limitEnd(Design& d){
+    memcpy(d.gains, d.best, sizeof(d.best));
+    if(d.lowest <= LIMIT_DB)
       return;
     float v[BANDS], err = 0;
     for(size_t k = 0; k < BANDS; ++k)
-      v[k] = v2(bandGains[k]);
+      v[k] = v2(d.gains[k]);
     for(size_t i = 0; i < BANDS; ++i)
-      err = max(err, fabsf(responseDb(bandG[i] * bandG[i], v) - lowest - target[i]));
-    if(err < shelfOnly){
-      const float scale = exp10f(-lowest / 20.0f);
-      shelfTgt[0] *= scale;
-      shelfTgt[1] *= scale;
+      err = max(err, fabsf(responseDb(d, bandG[i] * bandG[i], v) - d.lowest - d.target[i]));
+    if(err < d.shelfOnly){
+      const float scale = exp10f(-d.lowest / 20.0f);
+      d.shelf[0] *= scale;
+      d.shelf[1] *= scale;
     }else{
-      memset(bandGains, 0, sizeof(bandGains));
+      memset(d.gains, 0, sizeof(d.gains));
     }
   }
 
-  void design(bool snap){
-    float target[BANDS];
+  /** The shelf, from the end band targets, and the fit's residual */
+  void designStart(Design& d){
     for(size_t k = 0; k < BANDS; ++k)
-      target[k] = gainDb(t60s[k], delay, sr);
-    ShelfT60Filter::designShelf(shelfTgt, exp10f(target[0] / 20.0f),
-                                exp10f(target[BANDS - 1] / 20.0f), crossover, sr);
-    float r[BANDS];
+      d.target[k] = gainDb(t60s[k], delay, sr);
+    ShelfT60Filter::designShelf(d.shelf, exp10f(d.target[0] / 20.0f),
+                                exp10f(d.target[BANDS - 1] / 20.0f), crossover, sr);
+    float* r = d.residual;
     for(size_t i = 0; i < BANDS; ++i)
-      r[i] = target[i] - 20.0f * log10f(firstOrderMagnitude(shelfTgt, phis[i]));
-    fit(r);
+      r[i] = d.target[i] - 20.0f * log10f(firstOrderMagnitude(d.shelf, phis[i]));
+    fitStart(d, Design::BOUND);
+  }
+
+  /** The bound on the fit's gain, and whether it needs largestDb */
+  void designBound(Design& d){
     // the shelf is monotonic, a cut never above 0 dB, a boost never above its gain
-    float bound = max(target[0], target[BANDS - 1]);
+    float bound = max(d.target[0], d.target[BANDS - 1]);
     for(size_t k = 0; k < BANDS; ++k)
-      bound += max(bandGains[k], 0.0f);
-    if(limited && bound > LIMIT_DB){
-      float over[BANDS];
-      const float top = largestDb(over);
-      if(top > LIMIT_DB)
-        limit(r, target, over, top);
+      bound += max(d.gains[k], 0.0f);
+    if(limited && bound > LIMIT_DB)
+      searchStart(d, Design::FIRST_TOP);
+    else
+      d.phase = Design::FINISH;
+  }
+
+  /** The next action's cost in work units, but for any log10f past one in its responses */
+  size_t actionCost(const Design& d) const {
+    switch(d.phase){
+    case Design::START:
+      return START_COST;
+    case Design::FIT_COLUMN:
+      return COLUMN_COST;
+    case Design::FIT_SOLVE:
+      return SOLVE_COST;
+    case Design::BOUND:
+    case Design::LIMIT_SEARCH:
+      return SEARCH_COST;
+    case Design::GRID_POINTS:
+      return RESPONSE_COST;
+    case Design::SCAN:
+      return searched(d, d.searchI) ? GOLDEN_COST : SCAN_COST;
+    case Design::LIMIT_END:
+      return BANDS * (RESPONSE_COST + LOG_COST);
+    default:
+      return 0;
     }
+  }
+
+  /**
+   * Take the design d on by up to budget work units (the *_COST constants),
+   * stopping before an action that would go past it, but at least one
+   * action; it stops at FINISH
+   */
+  void work(Design& d, size_t budget){
+    size_t spent = 0;
+    while(d.phase != Design::FINISH){
+      const size_t cost = actionCost(d);
+      if(spent > 0 && spent + cost > budget)
+        break;
+      spent += cost;
+      d.logs = 0;
+      switch(d.phase){
+      case Design::START:
+        designStart(d);
+        break;
+      case Design::FIT_COLUMN:
+        fitColumnStep(d);
+        break;
+      case Design::FIT_SOLVE:
+        fitSolveStep(d);
+        break;
+      case Design::BOUND:
+        designBound(d);
+        break;
+      case Design::GRID_POINTS:
+        searchPointStep(d);
+        break;
+      case Design::SCAN:
+        searchIntervalStep(d);
+        break;
+      case Design::FIRST_TOP:
+        if(d.searchTop > LIMIT_DB){
+          float s = 0;
+          for(size_t i = 0; i < BANDS; ++i)
+            s = max(s, fabsf(d.residual[i]));
+          d.shelfOnly = s;
+          memcpy(d.best, d.gains, sizeof(d.best));
+          d.lowest = d.searchTop;
+          d.limitPass = 0;
+          d.phase = Design::LIMIT_LOOP;
+        }else{
+          d.phase = Design::FINISH;
+        }
+        break;
+      case Design::LIMIT_LOOP:
+        if(d.searchTop > LIMIT_DB && d.limitPass < LIMIT_PASSES){
+          for(size_t i = 0; i < BANDS; ++i)
+            d.residual[i] -= d.over[i];
+          fitStart(d, Design::LIMIT_SEARCH);
+        }else{
+          d.phase = Design::LIMIT_END;
+        }
+        break;
+      case Design::LIMIT_SEARCH:
+        searchStart(d, Design::LIMIT_CHECK);
+        break;
+      case Design::LIMIT_CHECK:
+        if(d.searchTop < d.lowest){
+          d.lowest = d.searchTop;
+          memcpy(d.best, d.gains, sizeof(d.best));
+        }
+        ++d.limitPass;
+        d.phase = Design::LIMIT_LOOP;
+        break;
+      case Design::LIMIT_END:
+        limitEnd(d);
+        d.phase = Design::FINISH;
+        break;
+      default:
+        d.phase = Design::FINISH;
+        break;
+      }
+      spent += d.logs * LOG_COST;
+    }
+  }
+
+  /** The finished design d becomes the target: the coefficients ramp to it, or snap */
+  void commit(const Design& d, bool snap){
+    job = NULL;
+    memcpy(shelfTgt, d.shelf, sizeof(shelfTgt));
+    memcpy(bandGains, d.gains, sizeof(bandGains));
     for(size_t k = 0; k < BANDS; ++k)
       sectionParams(eqTarget + 2 * k, bandGains[k]);
     if(snap || ramp == 0){
@@ -1046,6 +1234,19 @@ private:
       remaining = ramp;
       chunkLeft = 0;
     }
+  }
+
+  /**
+   * The whole design at once, dropping any in progress. Its fit starts from
+   * the gains now, as a NaN fit pass keeps them.
+   */
+  void design(bool snap){
+    Design d;
+    memcpy(d.gains, bandGains, sizeof(d.gains));
+    d.phase = Design::START;
+    job = &d;
+    work(d, SIZE_MAX);
+    commit(d, snap);
   }
 
   void endRamp(){
@@ -1105,6 +1306,39 @@ public:
   void setT60(const float* bands, float samples){
     delay = samples;
     setT60(bands);
+  }
+  /**
+   * Delay and T60s together, designed over designStep() calls rather than
+   * at once: the filter runs on at its current design and ramp until the
+   * step that finishes the design starts the ramp to it, which is then the
+   * design setT60(bands, samples) gives. getT60() returns the new T60s at
+   * once, the design getters the current design until then. Any other
+   * setter drops a design in progress for its own.
+   */
+  void beginT60(const float* bands, float samples, Design* work){
+    delay = samples;
+    memcpy(t60s, bands, sizeof(t60s));
+    memcpy(work->gains, bandGains, sizeof(work->gains));
+    work->phase = Design::START;
+    job = work;
+  }
+  /**
+   * Take a design begun by beginT60() on by about budget work units (see
+   * RESPONSE_COST), at least one action of it; true once it is done (at
+   * once if none is in progress)
+   */
+  bool designStep(size_t budget){
+    if(job == NULL)
+      return true;
+    work(*job, budget);
+    if(job->phase != Design::FINISH)
+      return false;
+    commit(*job, false);
+    return true;
+  }
+  /** A design begun by beginT60() is still in progress */
+  bool isDesigning() const {
+    return job != NULL;
   }
   void setCrossover(float hz){
     crossover = hz;

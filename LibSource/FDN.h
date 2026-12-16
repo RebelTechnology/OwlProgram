@@ -181,6 +181,14 @@ struct FDNModulation {
   bool compensate = true;
   /** The loss per pass the line filters make up, dB per band: 0 while the reads are integer */
   float loss[T60Filter::BANDS] = {};
+  /**
+   * fdnInterpolationLoss() at the depth, capped at 1 sample (on which
+   * alone it depends; -1 for none yet) and interpolation it was last
+   * taken at: a depth that moves above 1 sample computes no loss
+   */
+  float lossDepth = -1;
+  DelayInterpolation lossInterpolation = DELAY_HERMITE;
+  float lossAt[T60Filter::BANDS];
 };
 template<size_t N>
 struct FDNModulation<N, false> {};
@@ -435,7 +443,13 @@ private:
  * (setStagedUpdate(), on by default): at N = 16, 19 calls, 13 ms at block
  * 32, before the last filter starts its ramp. On the host, the worst block
  * of a two-stage FDN<16> while its T60s or delays move falls from about
- * 260 to 50 us, the steady block's 27 us plus a stage (FDNBench).
+ * 260 to 50 us, the steady block's 27 us plus a stage (FDNBench). One
+ * stage is one filter's whole design, which for designs past 0 dB at a
+ * band (long T60s with ModulatedFDN's make-up) runs to tens of plain
+ * blocks; setSlicedDesign() slices each design over calls instead, so
+ * that no block's stage costs more than about a third of a plain block
+ * (FDNBench: at most 1.5 times a plain block's worst at N = 4-16), the
+ * design arriving later.
  * setDelays() crossfades every line from its old
  * read to the new one over setFadeLength() samples (default DEFAULT_FADE),
  * as TimeChange's XFADE does, and redesigns the filters for the new delays
@@ -554,10 +568,11 @@ private:
  *
  * Memory: line i takes the next power of two above m_i floats (the default
  * delays at 48 kHz: 48, 80 and 116 kB at N = 4, 8, 16, which land in SDRAM;
- * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them)
+ * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them),
+ * 1.3 kB of design state with setSlicedDesign(),
  * and the scratch (N + 1) * CHUNK floats; the object holds GROUP_SIZE^2
  * floats for a dense matrix (1 kB at N = 16) and, in a ModulatedFDN, a
- * RandomLFO and three floats per line and BANDS floats of loss (under 1 kB
+ * RandomLFO and three floats per line and 2 BANDS floats of loss (under 1 kB
  * at N = 16); velvet stages, the next power of two above each stage delay
  * plus CHUNK floats per line and stage (K = 2 at 1/8: 3 kB at N = 4, 14 kB
  * at N = 8; K = 1 at 1/30, N = 16: 23 kB), taken
@@ -678,6 +693,12 @@ private:
   size_t stageNext = 0, stageLeft = 0;
   bool correctorFresh = true;
   float correctorT60[BANDS];
+  /**
+   * Sliced stages (setSlicedDesign()): the two-stage design's working
+   * state, NULL while off, and the filter whose design is in progress
+   */
+  TwoStageT60Filter::Design* sliceWork = NULL;
+  Attenuation* slicing = NULL;
   /** setDecayScale()'s scale, and each line's extra gain: as applied, its target and ramp step */
   float decayScale = 1;
   float decayGain[N], decayTarget[N], decayStep[N];
@@ -739,6 +760,26 @@ private:
   static void design(F* f, const float* bands, float delay){
     f->setDelay(delay);
     f->setT60(bands);
+  }
+  /** Begin f's design, to take in slices with work, or design it at once if work is NULL */
+  static void beginDesign(TwoStageT60Filter* f, const float* bands, float delay,
+                          TwoStageT60Filter::Design* work){
+    if(work)
+      f->beginT60(bands, delay, work);
+    else
+      f->setT60(bands, delay);
+  }
+  template<class F>
+  static void beginDesign(F* f, const float* bands, float delay, TwoStageT60Filter::Design*){
+    design(f, bands, delay);
+  }
+  /** Take f's design on by budget work units: true once done */
+  static bool designStep(TwoStageT60Filter* f, size_t budget){
+    return f->designStep(budget);
+  }
+  template<class F>
+  static bool designStep(F*, size_t){
+    return true;
   }
 
   /**
@@ -804,9 +845,10 @@ private:
    * Design line i's filter. An end-band filter makes up MAKEUP_BAND's loss
    * alone: its Nyquist gain raised, by secant steps from the plain design,
    * until its gain at that band's centre is the plain design's plus the
-   * loss, at most 0 dB at Nyquist
+   * loss, at most 0 dB at Nyquist. A two-stage filter's design is begun
+   * with work, to take in slices, if work is set.
    */
-  void designLine(size_t i){
+  void designLine(size_t i, TwoStageT60Filter::Design* work = NULL){
     float c[BANDS];
     const float* t = lineT60s(i, c);
     const float delay = loopDelay(i);
@@ -834,7 +876,7 @@ private:
         return;
       }
     }
-    design(filters[i], t, delay);
+    beginDesign(filters[i], t, delay, work);
   }
 
   /**
@@ -919,7 +961,9 @@ private:
       correctorFresh = false;
       return;
     }
+    // every design here is at once, and drops any sliced one in progress
     stageLeft = 0;
+    slicing = NULL;
     for(size_t i = 0; i < N; ++i)
       designLine(i);
     designCorrectorGains(snap);
@@ -927,29 +971,54 @@ private:
       design(corrector[c], correctorT60, sr);
   }
 
+  /** A sliced stage's work units for a call of len samples */
+  static size_t sliceBudget(size_t len){
+    return N * len;
+  }
+
   /**
    * One stage of a staged redesign: line filter s for s < N, then the
    * corrector's T60s and the gains, then each corrector, which first takes
-   * the T60s again if a change came after them
+   * the T60s again if a change came after them. Sliced, a filter's design
+   * takes budget units of each call until it is done (a corrector's starts
+   * in the call after its T60s, if they were taken again); a change during
+   * it leaves it to finish, and the stages that follow come round to its
+   * filter again.
    */
-  void stageStep(){
+  void stageStep(size_t budget){
+    if(slicing){
+      if(designStep(slicing, budget))
+        slicing = NULL;
+      return;
+    }
     const size_t s = stageNext;
     stageNext = s + 1 == STAGES ? 0 : s + 1;
     --stageLeft;
+    Attenuation* f;
     if(s < N){
-      designLine(s);
-      return;
+      designLine(s, sliceWork);
+      f = filters[s];
+    }else{
+      const bool fresh = correctorFresh;
+      if(!fresh)
+        designCorrectorGains(false);
+      if(s == N)
+        return;
+      f = corrector[s - N - 1];
+      beginDesign(f, correctorT60, sr, sliceWork);
+      if(!fresh && sliceWork){
+        slicing = f;
+        return;
+      }
     }
-    if(!correctorFresh)
-      designCorrectorGains(false);
-    if(s > N)
-      design(corrector[s - N - 1], correctorT60, sr);
+    if(sliceWork && !designStep(f, budget))
+      slicing = f;
   }
 
   /** The stages left, at once */
   void finishStages(){
-    while(stageLeft > 0)
-      stageStep();
+    while(stageLeft > 0 || slicing)
+      stageStep(SIZE_MAX);
   }
 
   /** Scale by the make-up gain, ramping it; right may be NULL */
@@ -1026,6 +1095,17 @@ private:
     updateMinDelay();
   }
 
+  /** fdnInterpolationLoss() at the depth and interpolation now, into loss */
+  void interpolationLoss(float* loss){
+    const float d = min(mod.depth, 1.0f);
+    if(d != mod.lossDepth || mod.interpolation != mod.lossInterpolation){
+      fdnInterpolationLoss(sr, mod.depth, mod.interpolation == DELAY_LAGRANGE3, mod.lossAt);
+      mod.lossDepth = d;
+      mod.lossInterpolation = mod.interpolation;
+    }
+    memcpy(loss, mod.lossAt, sizeof(mod.lossAt));
+  }
+
   /**
    * Redesign the line filters if the loss to make up has moved by more
    * than LOSS_TOLERANCE in any band: none while the reads are integer or
@@ -1036,7 +1116,7 @@ private:
     float loss[BANDS] = {};
     if(mod.compensate && mod.active){
       if(mod.depth > 0)
-        fdnInterpolationLoss(sr, mod.depth, mod.interpolation == DELAY_LAGRANGE3, loss);
+        interpolationLoss(loss);
       else
         memcpy(loss, mod.loss, sizeof(loss));
     }
@@ -1193,8 +1273,8 @@ private:
     // the output is written after the input is read: in may be left or right
     float x[CHUNK];
     silent = false;
-    if(stageLeft > 0)
-      stageStep();
+    if(stageLeft > 0 || slicing)
+      stageStep(sliceBudget(len));
     for(size_t n = 0; n < len;){
       // a chunk ends at the next control point
       if constexpr(Modulated)
@@ -1659,9 +1739,41 @@ public:
   bool isStagedUpdate() const {
     return staged;
   }
+  /**
+   * Slice each stage's two-stage design over process() calls (off by
+   * default): N x len work units of each call (TwoStageT60Filter::
+   * designStep(); about a third of a plain block's cost on the host), a
+   * filter's design spanning as many calls as it needs, where unsliced
+   * a stage is one filter's whole design in one call. A design past 0 dB
+   * at a band (long T60s with ModulatedFDN's make-up) goes through limit
+   * refits that cost tens of plain blocks in one call; sliced, no call
+   * takes more than its units and the largest action of the design (a
+   * golden section search, 112 units). The staged result is the one
+   * design at once gives; it arrives later (on the host, a long-T60
+   * line's design is about 10k units: 40 calls of N = 8 at block 32).
+   * On, it allocates the design's working state (1.3 kB); off, it
+   * finishes a design in progress at once. Two-stage filters only: for
+   * others, nothing.
+   */
+  void setSlicedDesign(bool on){
+    if constexpr(std::is_same<Attenuation, TwoStageT60Filter>::value){
+      if(on && !sliceWork)
+        sliceWork = new TwoStageT60Filter::Design();
+      if(!on && sliceWork){
+        if(slicing)
+          designStep(slicing, SIZE_MAX);
+        slicing = NULL;
+        delete sliceWork;
+        sliceWork = NULL;
+      }
+    }
+  }
+  bool isSlicedDesign() const {
+    return sliceWork != NULL;
+  }
   /** A staged redesign is still being worked through */
   bool isStaging() const {
-    return stageLeft > 0;
+    return stageLeft > 0 || slicing;
   }
 
   /** Ramp length of later coefficient changes, in samples */
@@ -1801,6 +1913,7 @@ public:
       if(obj->velvet[g])
         VelvetMatrix<GROUP_SIZE>::destroy(obj->velvet[g]);
     delete[] obj->scratch;
+    delete obj->sliceWork;
     delete obj;
   }
 };
