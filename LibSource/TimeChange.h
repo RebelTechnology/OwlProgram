@@ -2,6 +2,7 @@
 #define __TimeChange_h__
 
 #include "DelayLine.h"
+#include "DspHelpers.h"
 #include "TapTempo.h"
 
 /**
@@ -17,21 +18,6 @@ enum TimeChangeMode {
   TIMECHANGE_GLIDE,
   TIMECHANGE_XFADE,
   TIMECHANGE_QUANT
-};
-
-/**
- * Gains of a crossfade, at fade position t in (0, 1].
- *
- * | Law                | Outgoing, incoming | Use |
- * |--------------------|--------------------|-----|
- * | XFADE_EQUAL_POWER  | cos, sin (quarter period) | uncorrelated heads (jumps longer than the signal's correlation): constant power |
- * | XFADE_EQUAL_GAIN   | cos², sin² | correlated heads (small jumps): constant amplitude, smooth ends |
- * | XFADE_LINEAR       | 1 - t, t | as equal gain, with corners at the ends |
- */
-enum CrossfadeLaw {
-  XFADE_EQUAL_POWER,
-  XFADE_EQUAL_GAIN,
-  XFADE_LINEAR
 };
 
 /**
@@ -207,15 +193,9 @@ private:
   }
 
 public:
-  /**
-   * sin(pi/2 x) for x in [0, 1]: an odd polynomial to x^9, least-squares
-   * fitted with p(1) = 1; error below 2e-7, sin^2 + cos^2 within 5e-7 of 1
-   */
+  /** DspHelpers.h's quarterSine */
   static DELAYLINE_INLINE float quarterSine(float x){
-    const float a1 = 1.57079625f, a3 = -0.645963311f, a5 = 0.0796882510f,
-      a7 = -0.00467187958f, a9 = 0.000150646927f;
-    float x2 = x*x;
-    return x*(a1 + x2*(a3 + x2*(a5 + x2*(a7 + x2*a9))));
+    return ::quarterSine(x);
   }
 
 private:

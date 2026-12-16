@@ -8,7 +8,7 @@
 #include "DelayLine.h"
 #include "Mixer.h"
 #include "T60Filter.h"
-#include "TimeChange.h"
+#include "DspHelpers.h"
 #include "RandomLFO.h"
 #include "VelvetMatrix.h"
 
@@ -21,27 +21,12 @@
 #define FDN_SHARED __attribute__((noinline, noclone)) inline
 #endif
 
-/**
- * The weights of a read at fraction f past delay base, of the samples at
- * delays base - 1, base, base + 1, base + 2: Hermite or, if lagrange,
- * Lagrange-3 (as DelayLine's)
- */
-static inline __attribute__((always_inline)) void fdnInterpolationWeights(float f, bool lagrange, float& w0,
-                                                                          float& w1, float& w2, float& w3){
-  if(lagrange){
-    const float fm1 = f - 1, fm2 = f - 2, fp1 = f + 1;
-    const float a = fm1 * fm2, b = fp1 * f;
-    w0 = -f * a * (1.0f / 6);
-    w1 = fp1 * a * 0.5f;
-    w2 = -b * fm2 * 0.5f;
-    w3 = b * fm1 * (1.0f / 6);
-  }else{
-    const float f2 = f * f, f3 = f2 * f;
-    w0 = 0.5f * (-f3 + 2 * f2 - f);
-    w1 = 0.5f * (3 * f3 - 5 * f2 + 2);
-    w2 = 0.5f * (-3 * f3 + 4 * f2 + f);
-    w3 = 0.5f * (f3 - f2);
-  }
+/** The weights of a read at fraction f: Hermite or, if lagrange, Lagrange-3 (as DelayLine's) */
+static inline __attribute__((always_inline)) void fdnInterpolationWeights(float f, bool lagrange, float* w){
+  if(lagrange)
+    lagrange3Weights(f, w);
+  else
+    hermiteWeights(f, w);
 }
 
 /**
@@ -55,12 +40,12 @@ FDN_SHARED void fdnFractionalRead(const float* data, size_t mask, size_t w, floa
   for(size_t n = 0; n < len; ++n){
     const float fl = floorf(o[n]);
     const float f = o[n] - fl;
-    float w0, w1, w2, w3;
-    fdnInterpolationWeights(f, lagrange, w0, w1, w2, w3);
+    float k[4];
+    fdnInterpolationWeights(f, lagrange, k);
     // the sample at delay base
     const size_t b = w + n - (size_t)(centre + (int)fl);
-    out[n] = w0 * data[(b + 1) & mask] + w1 * data[b & mask]
-      + w2 * data[(b - 1) & mask] + w3 * data[(b - 2) & mask];
+    out[n] = k[0] * data[(b + 1) & mask] + k[1] * data[b & mask]
+      + k[2] * data[(b - 1) & mask] + k[3] * data[(b - 2) & mask];
   }
 }
 
@@ -163,12 +148,12 @@ FDN_SHARED void fdnInterpolationLoss(float sr, float depth, bool lagrange, float
     if(count == 0)
       continue;
     total += count;
-    float w0, w1, w2, w3;
-    fdnInterpolationWeights(f, lagrange, w0, w1, w2, w3);
+    float w[4];
+    fdnInterpolationWeights(f, lagrange, w);
     for(size_t k = 0; k < B; ++k){
       // H = w0 z + w1 + w2 / z + w3 / z^2 at z = e^jw
-      const float re = (w0 + w2) * c1[k] + w1 + w3 * c2[k];
-      const float im = (w0 - w2) * s1[k] - w3 * s2[k];
+      const float re = (w[0] + w[2]) * c1[k] + w[1] + w[3] * c2[k];
+      const float im = (w[0] - w[2]) * s1[k] - w[3] * s2[k];
       loss[k] -= count * 10 * log10f(max(re * re + im * im, 1e-12f));
     }
   }
@@ -304,14 +289,6 @@ public:
   }
 
 private:
-  static bool isPrime(int p){
-    if(p < 2)
-      return false;
-    for(int d = 2; d * d <= p; ++d)
-      if(p % d == 0)
-        return false;
-    return true;
-  }
   /** The rank-th prime nearest to t (0 the nearest; ties go down) within span of it, or 0 */
   static int nearestPrime(float t, int span, int rank){
     const int c = (int)(t + 0.5f);
@@ -1136,7 +1113,7 @@ private:
     if(fading){
       const float inc = 1.0f / fadeTotal;
       for(size_t n = 0; n < len; ++n){
-        float g = TimeChange<DELAY_INTEGER>::quarterSine((fadePosition + n + 1) * inc);
+        float g = quarterSine((fadePosition + n + 1) * inc);
         fade[n] = g * g;
       }
     }

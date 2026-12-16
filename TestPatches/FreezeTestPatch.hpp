@@ -1,5 +1,6 @@
 #include "TestPatch.hpp"
 #include "Freeze.h"
+#include "DspHelpers.h"
 #include "Allpass.h"
 #include "Mixer.h"
 #include "T60Filter.h"
@@ -264,7 +265,7 @@ public:
       // half way; at a fade twice as long it stays half way
       f->setFadeLength(4800);
       f->getHoldGains(c, s, 1);
-      CHECK_CLOSE(s[0], TimeChange<>::quarterSine(2401.0f / 4800), 1e-6f);
+      CHECK_CLOSE(s[0], quarterSine(2401.0f / 4800), 1e-6f);
       f->getHoldGains(c, s, 2399);
       CHECK_EQUAL(s[2398], 1.0f);
       CHECK(s[2397] < 1.0f);
