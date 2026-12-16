@@ -7,7 +7,7 @@
 #include "basicmaths.h"
 #include "DelayLine.h"
 #include "RandomLFO.h"
-#include "TimeChange.h"
+#include "DspHelpers.h"
 
 /**
  * Velvet noise as a sparse FIR (Karjalainen & Jarvelainen 2007; Valimaki et
@@ -305,10 +305,10 @@ protected:
       }
       float t = (float)n * inc;
       if(law == XFADE_EQUAL_POWER){
-        gin[i] = TimeChange<>::quarterSine(t);
-        gout[i] = TimeChange<>::quarterSine(1.0f - t);
+        gin[i] = quarterSine(t);
+        gout[i] = quarterSine(1.0f - t);
       }else if(law == XFADE_EQUAL_GAIN){
-        float s = TimeChange<>::quarterSine(t);
+        float s = quarterSine(t);
         gin[i] = s * s;
         gout[i] = 1.0f - s * s;
       }else{

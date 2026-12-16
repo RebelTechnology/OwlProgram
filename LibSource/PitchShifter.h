@@ -2,7 +2,7 @@
 #define __PitchShifter_h__
 
 #include "DelayLine.h"
-#include "TimeChange.h"
+#include "DspHelpers.h"
 
 /**
  * A delay-line pitch shifter with crossfading read heads (the Tempophon
@@ -19,7 +19,7 @@
  * | 2     | trapezoids: each head fades in over the first `crossfade` of a grain, plays alone, fades out over the next `crossfade`, then is silent | setCrossfade() in (0, 1]: the fraction of each grain spent crossfading; 1 gives full-length (sine or Hann) windows |
  * | 3, 4  | full-length Hann windows, every head always sounding | fixed |
  *
- * The fade law (TimeChange.h's CrossfadeLaw) is the window's shape: equal
+ * The fade law (DspHelpers.h's CrossfadeLaw) is the window's shape: equal
  * power (two heads: sin and cos; more: Hann scaled for constant power) keeps
  * the level of uncorrelated material, which is what two heads a grain apart
  * read from most music; equal gain (two heads sin², more Hann) and linear
@@ -251,7 +251,7 @@ private:
   DELAYLINE_INLINE float shape(float u) const {
     if(heads == 2 && law == XFADE_LINEAR)
       return u;
-    float s = TimeChange<im>::quarterSine(u);
+    float s = quarterSine(u);
     return heads == 2 && law == XFADE_EQUAL_POWER ? s : s*s;
   }
 
