@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <type_traits>
-#include "TimeChange.h"
+#include "DspHelpers.h"
 
 #define FREEZE_INLINE inline __attribute__((always_inline))
 
@@ -37,7 +37,7 @@ enum FreezeMode {
  *   feedback gain  g = base + (1 - base) s     (feedbackGain(base, s))
  *
  * so in freeze mode, where m = h, c^2 + s^2 = 1 at every sample (to 5e-7,
- * TimeChange's quarterSine), and at the fade's end the gains are exactly 0
+ * DspHelpers' quarterSine), and at the fade's end the gains are exactly 0
  * and 1.0. The feedback gain is monotonic between the loop's own base gain
  * and 1.0, never above 1.0, so the fade itself adds no energy.
  *
@@ -98,11 +98,11 @@ private:
   }
 
   FREEZE_INLINE float holdGainAt(size_t h) const {
-    return h == 0 ? 0.0f : h >= fadeLength ? 1.0f : TimeChange<>::quarterSine(h * invFade);
+    return h == 0 ? 0.0f : h >= fadeLength ? 1.0f : quarterSine(h * invFade);
   }
 
   FREEZE_INLINE float inputGainAt(size_t m) const {
-    return m == 0 ? 1.0f : m >= fadeLength ? 0.0f : TimeChange<>::quarterSine((fadeLength - m) * invFade);
+    return m == 0 ? 1.0f : m >= fadeLength ? 0.0f : quarterSine((fadeLength - m) * invFade);
   }
 
   /**

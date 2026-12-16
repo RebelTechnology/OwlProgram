@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "DelayLine.h"
+#include "DspHelpers.h"
 #include "Mixer.h"
 #include "RandomLFO.h"
 
@@ -305,15 +306,6 @@ private:
       delays[i] = maxDelay;
     }
     shortest = maxDelay;
-  }
-
-  static bool isPrime(int32_t n){
-    if(n < 2)
-      return false;
-    for(int32_t d = 2; d * d <= n; ++d)
-      if(n % d == 0)
-        return false;
-    return true;
   }
 
 public:

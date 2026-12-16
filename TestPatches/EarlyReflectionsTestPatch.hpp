@@ -1,5 +1,6 @@
 #include "TestPatch.hpp"
 #include "EarlyReflections.h"
+#include "DspHelpers.h"
 
 /*
  * Unit test for EarlyReflections (EarlyReflections.h).
@@ -603,7 +604,7 @@ public:
     for(size_t i = 0; i < at + F; ++i){
       float w = 0;
       if(i >= at){
-        float s = TimeChange<DELAY_INTEGER>::quarterSine((float)(i - at + 1) / F);
+        float s = quarterSine((float)(i - at + 1) / F);
         w = s * s;
       }
       worst = max(worst, fabsf(y[i] - (ya[i] + w * (yb[i] - ya[i]))));

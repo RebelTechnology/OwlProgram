@@ -4,6 +4,7 @@
 #include <string.h>
 #include "basicmaths.h"
 #include "SignalProcessor.h"
+#include "DspHelpers.h"
 
 /**
  * Attenuation filters for feedback delay lines, designed from reverberation
@@ -294,13 +295,7 @@ public:
    * gh at Nyquist, crossover in Hz.
    */
   static void designShelf(float* c, float gl, float gh, float crossover, float sr){
-    float t = tanf(float(M_PI) * crossover / sr);
-    float g = gl / gh;
-    float s = sqrtf(g);
-    float norm = 1.0f / (t + s);
-    c[0] = gh * (g * t + s) * norm;
-    c[1] = gh * (g * t - s) * norm;
-    c[2] = -(t - s) * norm;
+    firstOrderLowShelf(c, gl, gh, tanf(float(M_PI) * crossover / sr));
   }
   ShelfT60Filter(float sr, float delay, float t60Low, float t60High, float crossover)
     : T60Filter(sr, delay), t60Low(t60Low), t60High(t60High), crossover(crossover) {
@@ -392,14 +387,9 @@ private:
   float state[2] = {0, 0};
   bool started = false;
 
-  /** ShelfT60Filter::designShelf with the crossover's tan(pi fc / sr) given */
+  // a function of its own, so that -ffast-math does not reorder the design into midDb's arithmetic
   static void shelf(float* c, float gl, float gh, float t){
-    float g = gl / gh;
-    float s = sqrtf(g);
-    float norm = 1.0f / (t + s);
-    c[0] = gh * (g * t + s) * norm;
-    c[1] = gh * (g * t - s) * norm;
-    c[2] = -(t - s) * norm;
+    firstOrderLowShelf(c, gl, gh, t);
   }
 
   /** |H| in dB at the mid frequency for an inner gain of x dB */

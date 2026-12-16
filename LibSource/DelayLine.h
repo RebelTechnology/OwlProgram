@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "basicmaths.h"
+#include "DspHelpers.h"
 
 // the per-sample helpers must inline at -Os (native Release) as at -O3
 #define DELAYLINE_INLINE inline __attribute__((always_inline))
@@ -136,20 +137,9 @@ private:
     }else if constexpr(im == DELAY_LINEAR){
       r.w[0] = f;
     }else if constexpr(im == DELAY_HERMITE){
-      // Catmull-Rom weights for the samples at delays base-1, base, base+1, base+2
-      float f2 = f*f, f3 = f2*f;
-      r.w[0] = 0.5f*(-f3 + 2*f2 - f);
-      r.w[1] = 0.5f*(3*f3 - 5*f2 + 2);
-      r.w[2] = 0.5f*(-3*f3 + 4*f2 + f);
-      r.w[3] = 0.5f*(f3 - f2);
+      hermiteWeights(f, r.w);
     }else if constexpr(im == DELAY_LAGRANGE3){
-      // nodes at -1, 0, 1, 2
-      float fm1 = f - 1, fm2 = f - 2, fp1 = f + 1;
-      float a = fm1*fm2, b = fp1*f;
-      r.w[0] = -f*a*(1.0f/6);
-      r.w[1] = fp1*a*0.5f;
-      r.w[2] = -b*fm2*0.5f;
-      r.w[3] = b*fm1*(1.0f/6);
+      lagrange3Weights(f, r.w);
     }else{
       // delay = base + D with D in [0.5, 1.5), where the allpass is accurate
       float D = f;

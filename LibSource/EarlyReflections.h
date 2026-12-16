@@ -7,7 +7,7 @@
 #include "basicmaths.h"
 #include "DelayLine.h"
 #include "RandomLFO.h"
-#include "TimeChange.h"
+#include "DspHelpers.h"
 
 /**
  * Early reflections as a sparse tapped FIR (Moorer 1979): each output is
@@ -896,7 +896,7 @@ public:
       if(fading){
         const float inc = 1.0f / fadeTotal;
         for(size_t i = 0; i < m; ++i){
-          float s = TimeChange<DELAY_INTEGER>::quarterSine((fadePosition + i + 1) * inc);
+          float s = quarterSine((fadePosition + i + 1) * inc);
           fade[i] = s * s;
         }
       }

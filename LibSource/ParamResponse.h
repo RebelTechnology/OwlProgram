@@ -6,6 +6,8 @@
 #include "basicmaths.h"
 #include "SmoothValue.h"
 #include "TakeoverValue.h"
+#include "DspHelpers.h"
+// unused here: owl-fx main's Bucket, BucketLite and ModalPlate reach TimeChange<>::quarterSine through it
 #include "TimeChange.h"
 
 #define PARAMRESPONSE_INLINE inline __attribute__((always_inline))
@@ -450,11 +452,11 @@ public:
         const float t = fadeAt(fadePos);
         switch(law){
         case XFADE_EQUAL_POWER:
-          gainFrom[i] = TimeChange<>::quarterSine(1.0f - t);
-          gainTo[i] = TimeChange<>::quarterSine(t);
+          gainFrom[i] = quarterSine(1.0f - t);
+          gainTo[i] = quarterSine(t);
           break;
         case XFADE_EQUAL_GAIN: {
-          const float s = TimeChange<>::quarterSine(t);
+          const float s = quarterSine(t);
           gainTo[i] = s * s;
           gainFrom[i] = 1.0f - s * s;
           break;
