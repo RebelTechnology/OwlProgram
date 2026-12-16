@@ -24,8 +24,9 @@ private:
 public:
   /**
    * Default constructor.
-   * Does **not** initialize the instance.
-   * @remarks You need to call init(size_t size) before calling any other method
+   * Does **not** initialize the instance: getSize() is 0 until init(), and
+   * the instance can be destroyed without init().
+   * @remarks You need to call init(size_t size) before calling fft() or ifft()
   */
   FastFourierTransform();
 

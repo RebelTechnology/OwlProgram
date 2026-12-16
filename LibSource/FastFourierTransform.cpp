@@ -4,7 +4,7 @@
 #include "ServiceCall.h"
 
 #ifdef ARM_CORTEX
-FastFourierTransform::FastFourierTransform(){}
+FastFourierTransform::FastFourierTransform() : instance() {}
 
 FastFourierTransform::FastFourierTransform(size_t len){
   init(len);
@@ -39,7 +39,7 @@ size_t FastFourierTransform::getSize(){
 
 #else /* ARM_CORTEX */
 
-FastFourierTransform::FastFourierTransform(){}
+FastFourierTransform::FastFourierTransform() : cfgfft(NULL), cfgifft(NULL) {}
 
 FastFourierTransform::FastFourierTransform(size_t aSize){
   init(aSize);
