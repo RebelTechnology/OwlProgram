@@ -436,14 +436,17 @@ private:
       }
       t = c;
     }
-    if(timeVarying && crossover > 0){
-      // the split's allpasses lengthen the loop by their group delay
-      const float delay = loopDelay(i);
-      for(size_t k = 0; k < BANDS; ++k)
-        c[k] = t[k] * delay / (delay + splitDelay[k]);
-      return c;
-    }
+    if(timeVarying && crossover > 0)
+      return splitT60s(i, t, c);
     return t;
+  }
+
+  /** t made up for the split's allpasses, which lengthen line i's loop by their group delay, into c */
+  __attribute__((noinline)) const float* splitT60s(size_t i, const float* t, float* c) const {
+    const float delay = loopDelay(i);
+    for(size_t k = 0; k < BANDS; ++k)
+      c[k] = t[k] * delay / (delay + splitDelay[k]);
+    return c;
   }
 
   /**

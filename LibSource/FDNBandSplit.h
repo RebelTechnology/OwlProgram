@@ -24,7 +24,8 @@
  *
  * A0 and A1 the first- and second-order allpasses whose half sum and half
  * difference are the third-order Butterworth low- and high-pass at the
- * crossover (a doubly complementary pair): below it A1 = A0 and F is
+ * crossover (a doubly complementary pair; Regalia, Mitra & Vaidyanathan
+ * 1988): below it A1 = A0 and F is
  * A0 A1 times the identity, above it A1 = -A0 and F is -A0 A1 R(theta);
  * at theta = 0, A0 A1 times the identity at every frequency. What turns
  * with the spin falls as the Butterworth high-pass, 18 dB an octave below
@@ -47,13 +48,19 @@ public:
 private:
   /** A0 = (a + z^-1) / (1 + a z^-1), A1 = (d2 + d1 z^-1 + z^-2) / (1 + d1 z^-1 + d2 z^-2) */
   float a = 0, d1 = 0, d2 = 0;
-  /** Each pair's allpass states: before the turn, A1 on its first line and A0 on its second; after, A0 and A1 */
-  float p1[PAIRS][2], q0[PAIRS];
-  float p0[PAIRS], q1[PAIRS][2];
-  float phase[PAIRS];
-  float theta[PAIRS], dtheta[PAIRS];
-  float c[PAIRS], s[PAIRS], cd[PAIRS], sd[PAIRS];
-  int count;
+  /**
+   * Each pair's allpass states (before the turn, A1 on its first line and
+   * A0 on its second; after, A0 and A1), the triangles' phases, the angles
+   * and their steps, and the samples to the next update: all 0 at reset
+   */
+  struct State {
+    float p1[PAIRS][2], q0[PAIRS];
+    float p0[PAIRS], q1[PAIRS][2];
+    float phase[PAIRS];
+    float theta[PAIRS], dtheta[PAIRS];
+    float c[PAIRS], s[PAIRS], cd[PAIRS], sd[PAIRS];
+    int count;
+  } st = {};
 
   static float triangle(float p){
     return p < 0.25f ? 4.0f * p : p < 0.75f ? 2.0f - 4.0f * p : 4.0f * p - 4.0f;
@@ -63,19 +70,19 @@ private:
     const float sr = tv.getSampleRate();
     const float half = 0.5f * tv.getDepth();
     for(size_t k = 0; k < PAIRS; ++k){
-      float p = phase[k] + tv.getPairRate(k) / sr * UPDATE;
+      float p = st.phase[k] + tv.getPairRate(k) / sr * UPDATE;
       p -= floorf(p);
-      phase[k] = p;
-      const float th = theta[k] + dtheta[k] * UPDATE;
-      theta[k] = th;
-      c[k] = cosf(th);
-      s[k] = sinf(th);
+      st.phase[k] = p;
+      const float th = st.theta[k] + st.dtheta[k] * UPDATE;
+      st.theta[k] = th;
+      st.c[k] = cosf(th);
+      st.s[k] = sinf(th);
       const float step = (half * triangle(p) - th) * (1.0f / UPDATE);
-      dtheta[k] = step;
-      cd[k] = cosf(step);
-      sd[k] = sinf(step);
+      st.dtheta[k] = step;
+      st.cd[k] = cosf(step);
+      st.sd[k] = sinf(step);
     }
-    count = UPDATE;
+    st.count = UPDATE;
   }
   MIXER_INLINE float first(float x, float& z) const {
     const float y = a * x + z;
@@ -92,20 +99,17 @@ private:
   static float allpassDelay(const float* d, size_t n, float w){
     float re = 1, im = 0, sre = 0, sim = 0;
     for(size_t i = 1; i <= n; ++i){
-      const float cr = d[i - 1] * cosf(i * w), ci = -d[i - 1] * sinf(i * w);
+      const float fi = (float)i;
+      const float cr = d[i - 1] * cosf(fi * w), ci = -d[i - 1] * sinf(fi * w);
       re += cr;
       im += ci;
-      sre += i * cr;
-      sim += i * ci;
+      sre += fi * cr;
+      sim += fi * ci;
     }
-    return n - 2 * (sre * re + sim * im) / (re * re + im * im);
+    return (float)n - 2 * (sre * re + sim * im) / (re * re + im * im);
   }
 
 public:
-  FDNBandSplit(){
-    reset();
-  }
-
   /** The crossover at hz in (0, sr / 2) */
   void setCrossover(float hz, float sr){
     const float k = tanf((float)M_PI * hz / sr);
@@ -124,31 +128,25 @@ public:
 
   /** Clear the allpasses and restart the triangles at angle 0 */
   void reset(){
-    for(size_t k = 0; k < PAIRS; ++k){
-      p1[k][0] = p1[k][1] = q0[k] = p0[k] = q1[k][0] = q1[k][1] = 0;
-      phase[k] = theta[k] = dtheta[k] = 0;
-      c[k] = cd[k] = 1;
-      s[k] = sd[k] = 0;
-    }
-    count = 0;
+    st = State();
   }
 
   /** One frame x, in the Hadamard domain, through the pair filters; advances the angles, set from tv */
   MIXER_INLINE void process(float* x, const TVMatrix<M>& tv){
-    if(count == 0)
+    if(st.count == 0)
       update(tv);
     for(size_t k = 0; k < PAIRS; ++k){
-      const float x0 = second(x[2 * k], p1[k]);
-      const float x1 = first(x[2 * k + 1], q0[k]);
-      const float u = first(c[k] * x0 + s[k] * x1, p0[k]);
-      const float v = second(c[k] * x1 - s[k] * x0, q1[k]);
-      x[2 * k] = c[k] * u - s[k] * v;
-      x[2 * k + 1] = s[k] * u + c[k] * v;
-      const float ck = c[k] * cd[k] - s[k] * sd[k];
-      s[k] = s[k] * cd[k] + c[k] * sd[k];
-      c[k] = ck;
+      const float c = st.c[k], s = st.s[k];
+      const float x0 = second(x[2 * k], st.p1[k]);
+      const float x1 = first(x[2 * k + 1], st.q0[k]);
+      const float u = first(c * x0 + s * x1, st.p0[k]);
+      const float v = second(c * x1 - s * x0, st.q1[k]);
+      x[2 * k] = c * u - s * v;
+      x[2 * k + 1] = s * u + c * v;
+      st.c[k] = c * st.cd[k] - s * st.sd[k];
+      st.s[k] = s * st.cd[k] + c * st.sd[k];
     }
-    --count;
+    --st.count;
   }
 };
 
