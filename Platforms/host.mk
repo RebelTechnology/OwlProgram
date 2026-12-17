@@ -1,4 +1,9 @@
-
+# The host toolset of the cli and test platforms (Platforms/cli.mk, test.mk), which set HARNESS (the program's main,
+# around the patch) and HARNESS_NAME (its file in Build/<platform>/) and include this file. The patch and its
+# libraries' sources are compiled with the harness into one executable.
+# TOOLCHAIN=gcc (default): gcc and g++ from HOSTROOT (a folder with a trailing slash, or empty for the PATH).
+# TOOLCHAIN=llvm: clang (Platforms/llvm.mk). SANITIZE=1: clang with AddressSanitizer (and LeakSanitizer) and
+# UndefinedBehaviorSanitizer, in Build/<platform>-sanitize/.
 ifeq ($(CONFIG),Debug)
 CPPFLAGS    ?= -g -O0 -Wall -Wcpp -Wunused-function -DDEBUG -DUSE_FULL_ASSERT
 endif
@@ -30,41 +35,30 @@ CXXFLAGS     = -std=gnu++17
 LDLIBS       = -lm
 LDFLAGS      = -Wl,--gc-sections
 
-# the libraries (LIBS, Libraries/<name>.mk): native builds compile their sources with the patch
+# the libraries (LIBS, Libraries/<name>.mk): host builds compile their sources with the patch
 LIBTARGET    = native
 include $(BUILDROOT)/Libraries/libraries.mk
 
-# Tools
-CC=$(TOOLROOT)gcc
-LD=$(TOOLROOT)gcc
-AR=$(TOOLROOT)ar
-AS=$(TOOLROOT)as
-NM=$(TOOLROOT)nm
-CXX=$(TOOLROOT)g++
-GDB=$(TOOLROOT)gdb
-SIZE=$(TOOLROOT)size
-RANLIB=$(TOOLROOT)ranlib
-OBJCOPY=$(TOOLROOT)objcopy
-OBJDUMP=$(TOOLROOT)objdump
-
-# make sanitize: clang with AddressSanitizer (and LeakSanitizer) and UndefinedBehaviorSanitizer,
-# objects kept apart from plain native builds. Alignment is not checked: the 64-bit host aligns
-# 8-byte types (pointers) where the 32-bit device does not.
+# Tools: the host's own, not the ARM toolchain's TOOLROOT. The host's archiver is ar (no archives are built).
 ifdef SANITIZE
-ifeq ($(origin LLVMROOT),undefined)
-LLVMROOT := $(if $(wildcard /opt/homebrew/opt/llvm/bin/clang),/opt/homebrew/opt/llvm/bin/)
+TOOLCHAIN    = llvm
 endif
-CC=$(LLVMROOT)clang
-LD=$(LLVMROOT)clang
-CXX=$(LLVMROOT)clang++
+GCC_ROOT     = $(HOSTROOT)
+GCC_PREFIX   =
+GCC_AR       = ar
+include $(BUILDROOT)/Platforms/toolchain.mk
+
+# SANITIZE=1: objects kept apart from plain host builds. Alignment is not checked: the 64-bit host aligns 8-byte types
+# (pointers) where the 32-bit device does not.
+ifdef SANITIZE
 SANITIZERS  ?= address,undefined
 CPPFLAGS    += -fsanitize=$(SANITIZERS) -fno-sanitize=alignment -fno-sanitize-recover=undefined
 CPPFLAGS    += -fno-omit-frame-pointer -g -O1
 LEAKS       ?= 1
 RUNENV       = ASAN_OPTIONS=detect_leaks=$(LEAKS) UBSAN_OPTIONS=print_stacktrace=1
-TESTBUILD    = $(BUILD)/Sanitize
+PLATFORMBUILD ?= $(BUILD)/$(PLATFORM)-sanitize
 else
-TESTBUILD    = $(BUILD)/Test
+PLATFORMBUILD ?= $(BUILD)/$(PLATFORM)
 endif
 RUN_BLOCKS  ?= 1
 CPPFLAGS    += -DRUN_BLOCKS=$(RUN_BLOCKS)
@@ -86,41 +80,39 @@ ifdef MAXIMILIAN
 CPP_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(CPP_SRC))
 endif
 
-# Set up search path
-OBJS = $(addprefix $(TESTBUILD)/,$(notdir $(C_SRC:.c=.o)))
-OBJS += $(addprefix $(TESTBUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
+OBJS = $(addprefix $(PLATFORMBUILD)/,$(notdir $(C_SRC:.c=.o)))
+OBJS += $(addprefix $(PLATFORMBUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
 
+# Set up search path
 vpath %.c $(sort $(dir $(C_SRC)))
 vpath %.cpp $(sort $(dir $(CPP_SRC)))
 vpath %.cpp $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 vpath %.c $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 
-.PHONY: native run test header-check
+.PHONY: compile libs run header-check
 
-native: $(TESTPATCHES)/PatchRun.cpp $(DEPS) $(OBJS)
-	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchRun.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/patch
-	echo Built $(PATCHNAME) native executable in $(TESTBUILD)/patch
+HARNESS_EXE = $(PLATFORMBUILD)/$(HARNESS_NAME)
 
-run: native
-	@$(RUNENV) $(TESTBUILD)/patch $(INPUT)
+$(HARNESS_EXE): $(HARNESS) $(OBJS)
+	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(HARNESS) -I$(BUILD) $(OBJS) -o $@
 
-grind: native
-	valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes $(TESTBUILD)/patch
+# no library archives: the libraries' sources are compiled with the patch
+libs: ;
 
-test: $(TESTPATCHES)/PatchTest.cpp $(DEPS) $(OBJS)
-	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(TESTPATCHES)/PatchTest.cpp -I$(BUILD) $(OBJS) -o $(TESTBUILD)/$@
-	@$(RUNENV) $(TESTBUILD)/$@
+$(OBJS): | $(PLATFORMBUILD)
+$(PLATFORMBUILD):
+	@mkdir -p $@
 
 # compile and generate dependency info
-$(TESTBUILD)/%.o: %.c
+$(PLATFORMBUILD)/%.o: %.c
 	@$(CC) -c $(CPPFLAGS) $(CFLAGS) $< -o $@
 	@$(CC) -MM -MT"$@" $(CPPFLAGS) $(CFLAGS) $< > $(@:.o=.d)
 
-$(TESTBUILD)/%.o: %.cpp
+$(PLATFORMBUILD)/%.o: %.cpp
 	@$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 	@$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
 
--include $(OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
+-include $(OBJS:.o=.d)
 
 # every library header must compile on its own, whatever is included before it
 HEADERS ?= $(wildcard $(LIBSOURCE)/*.h $(LIBSOURCE)/*.hpp)

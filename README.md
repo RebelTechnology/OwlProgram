@@ -16,7 +16,7 @@ It is used to build, run and store patches written in Pure Data, FAUST, Max Gen,
 * The `soul` compiler (to compile SOUL patches) [[6]](#ref6)
 * gcc native compiler (to test locally) [[9]](#ref9)
 
-* On Windows, you'll need a MAKE utility [[7]](#ref7).  You'll also need to open compile.mk and point TOOLROOT to your gcc installation directory, using a path string without spaces (such as using 8.3 filenames).
+* On Windows, you'll need a MAKE utility [[7]](#ref7).  You'll also need to point TOOLROOT to your gcc installation directory (`make TOOLROOT=...`, with a trailing slash), using a path string without spaces (such as using 8.3 filenames).
 
 ## Preparing the environment
 This has been done on a Ubuntu server 18.04
@@ -30,7 +30,7 @@ This has been done on a Ubuntu server 18.04
     $ git submodule init
     $ git submodule update
 
-Either install gcc-arm-none-eabi system-wide and ensure the binaries are in your path, or edit OwlProgram/compile.mk and point TOOLROOT to where arm-none-eabi binaries are installed.
+Either install gcc-arm-none-eabi system-wide and ensure the binaries are in your path, or point TOOLROOT to where arm-none-eabi binaries are installed (on the command line, or in your environment):
 
     TOOLROOT = /usr/bin/
 
@@ -56,42 +56,43 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
 
 ## Using the Docker image
 A prebuilt build environment (ARM toolchain, emscripten, FAUST, SOUL, hvcc and FirmwareSender, with the libraries
-of OWL1, OWL2 and OWL3 already built) is published as `ghcr.io/rebeltechnology/owlprogram` (`latest`; the tags `owl1`,
-`owl2` and `owl3` are the same image). Mount your patch folder as `PatchSource` and a folder for the output as
-`Build`, and choose the platform with `PLATFORM`:
+already built) is published as `ghcr.io/rebeltechnology/owlprogram`. Mount your patch folder as `PatchSource` and 
+a folder for the output as `Build`, and name the platform (owl1, owl2 or owl3) as the target:
 
     $ docker run --rm -v $PWD/MyPatch:/owl/PatchSource -v $PWD/Build:/owl/Build \
-        ghcr.io/rebeltechnology/owlprogram make PLATFORM=OWL3 PATCHNAME=TestTone patch
+        ghcr.io/rebeltechnology/owlprogram make PATCHNAME=TestTone owl2
 
-The patch is written to `Build/patch.bin`. Without `PLATFORM`, `make` builds for OWL2. The image is built for
-`linux/amd64`: on an ARM host (such as an Apple Silicon Mac) add `--platform linux/amd64`. pdlang is not included in
-the image.
+The patch is written to `Build/owl2/patch.bin`. The image is built for
+`linux/amd64`: on an ARM host (such as an Apple Silicon Mac) add `--platform linux/amd64`.
 
 ## Make targets
-* make libs: build library archives
-* make patch: build patch binary
-* make sysex: package binary as sysex
-* make load: upload patch to attached OWL and run from RAM
+* make owl1, owl2, owl3: build patch binary for that platform
+* make web: build Javascript patch, in `Build/web/patch.js`
+* make cli: build your patch as a command-line program on the host, `Build/cli/patch` (`Build/cli/patch in.wav out.wav`)
+* make test: build and run a unit test (`TEST=...`) on the host, in `Build/test/`
+* make patch: build patch binary for the default platform, owl2 (or `PLATFORM`)
+* make libs: build library archives of every platform (`make libs-owl3`: one platform's)
+* make sysex: package binary as sysex, for each platform named (`make owl2 owl3 sysex`), in `Build/<platform>/patch.syx`
+* make load: upload patch to attached OWL and run from RAM (`make owl3 load`: the OWL3 binary)
 * make store: upload patch to attached OWL and store in FLASH
-* make web: build Javascript patch
 * make clean: remove intermediary and target files
 * make realclean: remove all (library+patch) intermediary and target files
 * make size: show binary size metrics and large object summary
-* make native: build a native format binary of your patch
-* make test: build and test a native format binary of your patch
-* make run: build and run a native format binary of your patch
-* make sanitize: run your patch natively with address, leak and undefined behaviour sanitizers (`TEST=...` for a unit test)
+* make run: build and run the command-line program (`INPUT=in.wav`; `make native` is `make cli`)
+* make sanitize: run your patch on the host with address, leak and undefined behaviour sanitizers (`TEST=...` for a unit test), in `Build/cli-sanitize/` (`Build/test-sanitize/`)
 * make sanitize-tests: run all unit tests with sanitizers
 * make lint: static analysis of your patch with the clang analyzer and clang-tidy
 * make lint-libs: static analysis of the patch libraries
 * make cppcheck: static analysis of your patch with [cppcheck](https://cppcheck.sourceforge.io) (optional)
 * make cppcheck-libs: the same for the patch libraries
-* make map: build map file (Build/patch.map)
-* make as: build assembly file (Build/patch.s)
+* make map: build map file (Build/<platform>/patch.map)
+* make as: build assembly file (Build/<platform>/patch.s)
 * make help: print target information
 * make docs: generate HTML documentation
 
-The library archives are built for each platform, in `Libraries/lib/<PLATFORM>/` (`<PLATFORM>-llvm` with `TOOLCHAIN=llvm`) (and `Libraries/lib/web/` for `make web`), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make PLATFORM=<platform> libs` builds them ahead. Switching `PLATFORM` needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
+The platforms are `owl1`, `owl2`, `owl3`, `web`, `cli` and `test`, each a make goal, and a file in `Platforms/`. Several build from one generation of the patch (FAUST, Heavy, Gen, SOUL, Maximilian), and in parallel with `-j`: `make -j owl2 owl3 web` builds `Build/owl2/patch.bin`, `Build/owl3/patch.bin` and `Build/web/patch.js`. `load`, `store`, `size`, `map` and `as` take one OWL platform.
+
+The library archives are built for each platform, in `Libraries/lib/<platform>/` (`<platform>-llvm` with `TOOLCHAIN=llvm`) (and `Libraries/lib/web/` for `make web`; `cli` and `test` compile the libraries' sources with the patch), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make libs-<platform>` builds them ahead. Switching platform needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
 
 A patch is built with the libraries listed in `LIBS`, by default `owl-dsp daisysp`: OWL DSP (`LibSource`, and
 the CMSIS-DSP functions it uses on the device) and DaisySP. Each library is described by one makefile,
@@ -110,7 +111,7 @@ Make sure to do a `make clean` before compiling a new patch, or add `clean` to y
 
 ## Analysis
 
-`make lint` and `make sanitize` need LLVM (see [Building with LLVM](#building-with-llvm)). `make lint` compiles with the clang build flags, so it sees the code as it is built for the device; set `LINT_CHECKS` to choose the clang-tidy checks. `make sanitize` builds a native binary with clang and runs 1000 blocks of a 220 Hz sine through the patch (`RUN_BLOCKS=n` to change, `INPUT=file.wav` for 16-bit stereo input instead); it stops at the first error. `LEAKS=0` turns leak detection off.
+`make lint` and `make sanitize` need LLVM (see [Building with LLVM](#building-with-llvm)). `make lint` compiles with the clang build flags, so it sees the code as it is built for the device; set `LINT_CHECKS` to choose the clang-tidy checks. `make sanitize` builds the command-line program with clang and runs 1000 blocks of a 220 Hz sine through the patch (`RUN_BLOCKS=n` to change, `INPUT=file.wav` for 16-bit stereo input instead); it stops at the first error. `LEAKS=0` turns leak detection off.
 
 `make cppcheck` needs cppcheck (`brew install cppcheck`, `apt install cppcheck`). It analyses the patch with the build's defines and include paths, and complements `make lint`: it finds out-of-bounds indexes, reads of uninitialised variables and missing returns that clang-tidy's checks leave. `CPPCHECK_ARGS` adds options (`--enable=style`; `--error-exitcode=1` to fail a CI job on a finding), and `CPPCHECK_SUPPRESS` lists the checks left out as noise on this code base.
 
@@ -123,7 +124,7 @@ Make sure to do a `make clean` before compiling a new patch, or add `clean` to y
 * PATCHOUT: number of output channels, default 2
 * SLOT: user program slot to store patch in, default 0, use with `store`
 * TARGET: changes the output prefix, default 'patch'
-* PLATFORM: changes the target platform: OWL1, OWL2 (default) or OWL3
+* PLATFORM: the platform `make patch` (and `load`, `store`, `size`, `map`, `as`) builds for: OWL1, OWL2 (default) or OWL3; `make PLATFORM=OWL3 patch` is `make owl3`
 * TOOLCHAIN: `gcc` (default) or `llvm`, see [Building with LLVM](#building-with-llvm)
 
 All files for a patch must be copied to the `PATCHSOURCE` directory. Take care to put only files required by the patch you want to compile here.
@@ -185,11 +186,11 @@ Note: use OWL parameters in Maximilian by adding maxiParam objects to your patch
 If you prefer to build the patch first and send it later to the device you can
 do it like this from the main directory of OwlProgram (this will store in slot 6)
 
-    Tools/FirmwareSender -in ./Build/patch.bin -out "OWL-MIDI*" -store 6
+    Tools/FirmwareSender -in ./Build/owl2/patch.bin -out "OWL-MIDI*" -store 6
 
 ## Testing Patches
 
-You can also build and test your patches locally, in native format. This requires having gcc installed locally (i.e. the native gcc compiler, not the arm gcc cross-compiler).
+You can also build and test your patches locally, on the host (`make cli`, `make run`, `make test`). This requires a compiler for your computer: gcc (`HOSTROOT` for its folder) or, with `TOOLCHAIN=llvm`, clang; not the arm gcc cross-compiler.
 Specify your patch name (and optionally the PATCHSOURCE directory) as usual, but substitute for the `test` target:
 
 * `make SOUL=Foo clean patch`
@@ -203,11 +204,13 @@ Most patches will compile to run on all OWL devices by default. However there ar
 * OWL2 (OWL Pedal mkII, Alchemist, Wizard, Magus, Witch, Lich): 144K
 * OWL3 (Genius, Xibeca): 80K or 512K
 
-The target platform can be selected with the `PLATFORM` option, which defaults to `OWL2`. This can create patches up to 144K in binary size. Patches over 64K will not run on OWL1 devices, and patches over 80K will not run on OWL3 devices.
+The target platform is selected with the goal: `make owl1`, `make owl2` or `make owl3`; `make patch` builds for OWL2. This can create patches up to 144K in binary size. Patches over 64K will not run on OWL1 devices, and patches over 80K will not run on OWL3 devices.
 
-To verify that a patch will run on all devices you can compile with `PLATFORM=OWL1`. Patches over 64K in binary size will then fail with a link error.
+To verify that a patch will run on all devices you can compile with `make owl1`. Patches over 64K in binary size will then fail with a link error.
 
-Alternatively, to target **exclusively** OWL3 devices you can specify `PLATFORM=OWL3`. This will primarily do two things: firstly link the binary against D1 memory allowing patches up to 512K, secondly enable double precision FPU. Both of these features are only available on the Cortex M7 microcontrollers used by OWL3 devices. Patches compiled with this option will not run on OWL1 or OWL2 devices.
+Alternatively, to target **exclusively** OWL3 devices you can build with `make owl3`. This will primarily do two things: firstly link the binary against D1 memory allowing patches up to 512K, secondly enable double precision FPU. Both of these features are only available on the Cortex M7 microcontrollers used by OWL3 devices. Patches compiled with this option will not run on OWL1 or OWL2 devices.
+
+Each platform is described by its file in `Platforms/`, `Platforms/<platform>.mk`: CPU and FPU flags, defines and linker script. A new platform is added with a new file, which makes a goal of the same name.
 
 ## Building with LLVM
 
@@ -215,12 +218,12 @@ Alternatively, to target **exclusively** OWL3 devices you can specify `PLATFORM=
 
     $ brew install llvm lld
 
-The keg-only Homebrew llvm is used if it is present; otherwise clang is taken from your path, or set `LLVMROOT` to the directory holding clang and the llvm tools (with a trailing slash):
+LLVM is found from `llvm-config` on your path (`LLVM_CONFIG=llvm-config-23` for a versioned one), else from Homebrew's keg-only llvm (`brew --prefix llvm`); or set `LLVMROOT` to the directory holding clang and the llvm tools (with a trailing slash). Without the llvm tools (Apple's clang alone) the ARM build stops with an error. `TOOLCHAIN` applies to the OWL platforms and to `cli` and `test`:
 
     $ make realclean
     $ make TOOLCHAIN=llvm LLVMROOT=/usr/lib/llvm-23/bin/ libs patch
 
-The libraries in `Libraries/` are built by one toolchain at a time: run `make realclean` when switching `TOOLCHAIN` (or `PLATFORM`).
+The libraries in `Libraries/` are built by one toolchain at a time: run `make realclean` when switching `TOOLCHAIN`.
 
 # Examples
 
