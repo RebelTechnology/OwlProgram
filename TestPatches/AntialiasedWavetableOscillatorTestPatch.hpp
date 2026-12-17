@@ -1,4 +1,5 @@
 #include "TestPatch.hpp"
+#include "AntialiasedWavetableOscillator.h"
 #include "WavetableOscillator.h"
 
 /*

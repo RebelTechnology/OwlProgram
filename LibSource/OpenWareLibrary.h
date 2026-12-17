@@ -4,6 +4,7 @@
 #include "AbstractSynth.h"
 #include "AdsrEnvelope.h"
 #include "AgnesiOscillator.h"
+#include "AntialiasedWavetableOscillator.h"
 #include "AudioBuffer.h"
 #include "BiquadFilter.h"
 #include "ChirpOscillator.h"
