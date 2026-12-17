@@ -222,17 +222,15 @@ public:
       lfo->setFrequency(3.5f);
       osc->setFrequency(3.5f);
       ComplexFloatArray block = ComplexFloatArray::create(BLOCK);
-      // QuadratureSineOscillator accumulates its phase in float, which drifts
-      // by about 1e-4 of a cycle per second, so it is the reference only for
-      // the first block; a double-precision phasor is the reference after that.
+      // QuadratureSineOscillator keeps its phase in fixed point and does not
+      // drift; a double-precision phasor is checked as well.
       float err = 0, oscerr = 0;
       long t = 0;
       for(int i = 0; i < 48000 / BLOCK; ++i){
         lfo->generate(block);
         for(int j = 0; j < BLOCK; ++j, ++t){
           ComplexFloat ref = osc->generate();
-          if(i == 0)
-            oscerr = max(oscerr, max(fabsf(block[j].re - ref.re), fabsf(block[j].im - ref.im)));
+          oscerr = max(oscerr, max(fabsf(block[j].re - ref.re), fabsf(block[j].im - ref.im)));
           double ph = 2 * M_PI * 3.5 * t / SR;
           err = max(err, (float)max(fabs(block[j].re - cos(ph)), fabs(block[j].im - sin(ph))));
         }

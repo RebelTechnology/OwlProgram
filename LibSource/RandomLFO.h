@@ -230,12 +230,12 @@ public:
     high = min(max(highHz, 0.001f), 0.25f * cr);
     low = min(lowHz, 0.5f * high);
     highpassed = low > 0;
-    float g = tanf(M_PI * high / cr);
+    float g = tanf(float(M_PI) * high / cr);
     lp[0].set(g, DAMPING_A);
     lp[1].set(g, DAMPING_B);
     float bandwidth = ENBW_FACTOR * high;
     if(highpassed){
-      g = tanf(M_PI * low / cr);
+      g = tanf(float(M_PI) * low / cr);
       hp[0].set(g, DAMPING_A);
       hp[1].set(g, DAMPING_B);
       bandwidth -= ENBW_FACTOR * low;
