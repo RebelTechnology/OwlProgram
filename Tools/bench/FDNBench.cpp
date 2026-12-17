@@ -5,8 +5,9 @@
  * variants of the two-stage (and lossless dense), and the two-stage while
  * its delays crossfade without a break (setDelays() at every fade's end;
  * the filter redesigns are in it) and fading with the design kept
- * (setDelays(d, false)); ModulatedFDN's reads (0.3 ms at 2.5 Hz, Hermite
- * and Lagrange-3, lossless, and the shelf), and at depth 0; held through
+ * (setDelays(d, false)), every line or half of them moving;
+ * ModulatedFDN's reads (0.3 ms at 2.5 Hz, Hermite and Lagrange-3,
+ * lossless, and the shelf), and at depth 0; held through
  * processHeld() (hold gains mid-fade, and the shelf), at a decay scale
  * of 0.7 (setDecayScale), and with velvet feedback matrix stages
  * (setVelvetMatrix; K = 1 and 2 at the default density, and lossless at
@@ -19,7 +20,9 @@
  * depth move, or a modulated FDN's long T60s move (the interpolation loss
  * made up takes the 16 kHz octave to 0 dB, and each two-stage design then
  * goes through its limit refits), with the redesign staged (the default),
- * staged with its two-stage designs sliced (setSlicedDesign(true)) and in
+ * staged with its two-stage designs sliced (setSlicedDesign(true)), also
+ * with the corrector's T60s in slices of 2 bands (setCorrectorSlice(2);
+ * and for the shelf at N = 8 and 16), and in
  * one call (setStagedUpdate(false)), against a plain block's (nothing
  * moving; its mean is the plain block's cost); then GroupedFDN at
  * G = 2 and 4, its groups coupled (the coupling's cost is in the gap to the
@@ -92,7 +95,8 @@ static void print(const char* name, int n, Cost c){
 // kept; with MOD, a ModulatedFDN: 8 modulated (Hermite), 9 modulated
 // (Lagrange-3), 10 lossless modulated, 12 depth 0; 13 held (processHeld,
 // hold gains 0.5), 14 decay scale 0.7, 15 velvet K = 1, 16 velvet K = 2,
-// 17 lossless velvet K = 2; grouped (G > 1)
+// 17 lossless velvet K = 2, 18 fading with half the lines moving (the
+// longer half; the design kept); grouped (G > 1)
 // FDNs have their groups coupled, at T60 and T60B
 template<size_t N, class A, size_t G = 1, bool MOD = false>
 static Cost run(int mode){
@@ -105,7 +109,7 @@ static Cost run(int mode){
   int sizes[2][N];
   for(size_t i = 0; i < N; ++i){
     sizes[0][i] = FDN<N, A, G>::getDefaultDelays()[i];
-    sizes[1][i] = sizes[0][i] * 5 / 4;
+    sizes[1][i] = mode == 18 && i < N / 2 ? sizes[0][i] : sizes[0][i] * 5 / 4;
   }
   int size = 0;
   if(mode == 2 || mode == 6)
@@ -152,7 +156,7 @@ static Cost run(int mode){
     for(long i = 0; i < SAMPLES; i += BLOCK){
       if(mode == 4 && !f->isFading())
         f->setDelays(sizes[size ^= 1]);
-      if(mode == 11 && !f->isFading())
+      if((mode == 11 || mode == 18) && !f->isFading())
         f->setDelays(sizes[size ^= 1], false);
       if(mode == 1)
         f->process(in, left, right, BLOCK);
@@ -214,11 +218,13 @@ static Cost depthMove(bool redesign){
 // process()); 3 a ModulatedFDN at 0.3 ms, setT60() every 4th block
 // between T60L and T60LB; -1 nothing moves (a plain block, for the
 // ratios). Staged, its two-stage designs are sliced if sliced
-// (setSlicedDesign). Every run makes the same calls in the same blocks, so each
+// (setSlicedDesign), and the corrector's T60s taken slice bands per call
+// (setCorrectorSlice). Every run makes the same calls in the same blocks, so each
 // block's time is its best of 5 runs (a preempted block is slow in one
 // run only); ns of the worst block, and the mean
 template<size_t N, class A, bool MOD>
-static void worstBlock(const char* name, int what, bool staged, bool sliced = false){
+static void worstBlock(const char* name, int what, bool staged, bool sliced = false,
+                       size_t slice = T60Filter::BANDS){
   typedef FDN<N, A, 1, MOD> F;
   static float in[BLOCK], left[BLOCK];
   for(size_t i = 0; i < BLOCK; ++i)
@@ -231,6 +237,7 @@ static void worstBlock(const char* name, int what, bool staged, bool sliced = fa
     F* f = F::create(SR, what == 3 ? T60L : T60, 4096);
     f->setStagedUpdate(staged);
     f->setSlicedDesign(sliced);
+    f->setCorrectorSlice(slice);
     int sizes[2][N];
     for(size_t i = 0; i < N; ++i){
       sizes[0][i] = F::getDefaultDelays()[i];
@@ -273,6 +280,7 @@ static void worstBlocks(){
   worstBlock<N, TwoStageT60Filter, false>("setT60, one-shot", 0, false);
   worstBlock<N, TwoStageT60Filter, false>("setT60, staged", 0, true);
   worstBlock<N, TwoStageT60Filter, false>("setT60, sliced", 0, true, true);
+  worstBlock<N, TwoStageT60Filter, false>("setT60, sliced, corr. 2", 0, true, true, 2);
   worstBlock<N, TwoStageT60Filter, false>("fade ends, one-shot", 1, false);
   worstBlock<N, TwoStageT60Filter, false>("fade ends, staged", 1, true);
   worstBlock<N, TwoStageT60Filter, false>("fade ends, sliced", 1, true, true);
@@ -306,6 +314,7 @@ static void rows(){
   print("lossless dense", N, run<N, TwoStageT60Filter>(6));
   print("two-stage, fading", N, run<N, TwoStageT60Filter>(4));
   print("two-stage, fading, kept", N, run<N, TwoStageT60Filter>(11));
+  print("two-stage, fading half, kept", N, run<N, TwoStageT60Filter>(18));
   print("two-stage, ModulatedFDN, 0", N, run<N, TwoStageT60Filter, 1, true>(12));
   print("two-stage, modulated", N, run<N, TwoStageT60Filter, 1, true>(8));
   print("two-stage, modulated L3", N, run<N, TwoStageT60Filter, 1, true>(9));
@@ -352,6 +361,10 @@ int main(){
   worstBlocks<16>();
   worstBlock<16, ShelfT60Filter, false>("shelf, setT60, one-shot", 0, false);
   worstBlock<16, ShelfT60Filter, false>("shelf, setT60, staged", 0, true);
+  worstBlock<16, ShelfT60Filter, false>("shelf, setT60, corr. 2", 0, true, false, 2);
+  worstBlock<8, ShelfT60Filter, false>("shelf, plain block", -1, true);
+  worstBlock<8, ShelfT60Filter, false>("shelf, setT60, staged", 0, true);
+  worstBlock<8, ShelfT60Filter, false>("shelf, setT60, corr. 2", 0, true, false, 2);
   printf("%-28s %3s %10s %10s\n", "getDefaultDelays(sr)", "N", "ns/pick", "TSC cyc");
   const float rates[] = {32000, 44100, 96000};
   for(float sr : rates){

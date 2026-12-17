@@ -1304,9 +1304,13 @@ public:
    * slice per process() call (BANDS, the default: the whole stage in one
    * call; 0 is 1), any attenuation: a slice sums every line's energy in
    * its bands (N x bands exp10f), the last also takes the T60s and gains
-   * from the sums (BANDS log10f, N exp10f at a decay scale), so that at
-   * 2 bands the stage's worst call costs about a fifth of the whole
-   * stage's. A corrector's stage that takes the T60s again (a change came
+   * from the sums (BANDS log10f, N exp10f at a decay scale). With shelf
+   * line filters, whose designs are cheap, that stage is the costliest:
+   * at 2 bands the worst block of a shelf FDN<8> whose T60s move falls
+   * from about 2.1 to 1.3 times a plain block's worst (FDNBench); with
+   * two-stage filters their designs dominate, and slicing them
+   * (setSlicedDesign) is what counts. A corrector's stage that takes the
+   * T60s again (a change came
    * after them) waits for their slices. The staged result is the one
    * design at once gives; the stages take as many more calls as the
    * slices add.
