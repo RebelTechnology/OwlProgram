@@ -127,6 +127,84 @@ public:
       FloatArray::destroy(output);
     }
     {
+      TEST("ramped delay changing by more than a block");
+      // the read position runs back past index 0, then forward past the end
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(64);
+      float input[8], output[8];
+      float v = 0;
+      for(int k=0; k<8; ++k){
+	for(size_t i=0; i<8; ++i)
+	  input[i] = ++v;
+	buffer->delay(input, output, 8, 2, 2);
+      }
+      for(size_t i=0; i<4; ++i)
+	input[i] = ++v;
+      buffer->write(input, 4);
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 2, 26); // read position from 2 down to -12
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (2 + 3*i));
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 26, 2); // from 50 up to 70
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (26 - 3*i));
+      CHECK_EQUAL(buffer->readAt(-0.5f), buffer->readAt(63.5f));
+      CHECK_EQUAL(buffer->readAt(-64.0f), buffer->readAt(0.0f));
+      FractionalCircularFloatBuffer::destroy(buffer);
+    }
+    {
+      TEST("ramped delay ending within a sample of index 0");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(64);
+      float input[8], output[8];
+      float v = 0;
+      for(int k=0; k<8; ++k){
+	for(size_t i=0; i<8; ++i)
+	  input[i] = ++v;
+	buffer->delay(input, output, 8, 2, 2);
+      }
+      for(size_t i=0; i<4; ++i)
+	input[i] = ++v;
+      buffer->write(input, 4);
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 2, 11.5f); // read position from 2 down to 0.5
+      for(size_t i=0; i<8; ++i)
+	CHECK_CLOSE(output[i], input[i] - (2 + 1.1875f*i), 1e-3);
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 11.5f, 12.0f); // from 0.5 down to 0
+      for(size_t i=0; i<8; ++i)
+	CHECK_CLOSE(output[i], input[i] - (11.5f + 0.0625f*i), 1e-3);
+      FractionalCircularFloatBuffer::destroy(buffer);
+    }
+    {
+      TEST("int16_t ramped delay changing by more than a block");
+      FractionalCircularShortBuffer* buffer = FractionalCircularShortBuffer::create(64);
+      int16_t input[8], output[8];
+      int16_t v = 0;
+      for(int k=0; k<8; ++k){
+	for(size_t i=0; i<8; ++i)
+	  input[i] = ++v;
+	buffer->delay(input, output, 8, 2, 2);
+      }
+      for(size_t i=0; i<4; ++i)
+	input[i] = ++v;
+      buffer->write(input, 4);
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 2, 26); // read position from 2 down to -12
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (2 + 3*(int)i));
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 26, 2); // from 50 up to 70
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (26 - 3*(int)i));
+      FractionalCircularShortBuffer::destroy(buffer);
+    }
+    {
       TEST("zero delay returns the input");
       FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(16);
       FloatArray input = FloatArray::create(8);
@@ -254,6 +332,32 @@ public:
       CHECK_EQUAL(output[3], -1);
       CHECK_EQUAL(output[4], -1);
       CHECK_EQUAL(output[5], -16384);
+      FractionalCircularShortBuffer::destroy(buffer);
+    }
+    {
+      TEST("int16_t read between the newest and oldest samples saturates");
+      // the slot after the newest sample holds the oldest one, whose delta is
+      // against the previous lap, so the read interpolates past the range
+      FractionalCircularShortBuffer* buffer = FractionalCircularShortBuffer::create(4);
+      int16_t up[] = {0, -16384, 16383, 0}; // delta -32767 at slot 2
+      buffer->write(up, 4);
+      int16_t newest[] = {0, 32767};
+      buffer->write(newest, 2);
+      CHECK_EQUAL(buffer->readAt(1.5f), 32767); // 49150.5
+      CHECK_EQUAL(buffer->readAt(1.25f), 32767);
+      buffer->setReadIndex(1.5f);
+      CHECK_EQUAL(buffer->read(), 32767);
+      int16_t output[2];
+      buffer->setReadIndex(1.5f);
+      buffer->read(output, 2);
+      CHECK_EQUAL(output[0], 32767);
+      int16_t down[] = {0, 0}; // delta 32767 at slot 2, after 32767 in slot 1
+      buffer->write(down, 2);
+      int16_t lowest[] = {0, -32768};
+      buffer->write(lowest, 2);
+      CHECK_EQUAL(buffer->readAt(1.5f), -32768); // -49151.5
+      buffer->setReadIndex(1.5f);
+      CHECK_EQUAL(buffer->read(), -32768);
       FractionalCircularShortBuffer::destroy(buffer);
     }
     {

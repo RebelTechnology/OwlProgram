@@ -51,6 +51,20 @@ protected:
   }
 
   /**
+   * readAt() for @param index in [0, 2*len), @param len being the size
+   */
+  inline T readAtUnsigned(float index, const size_t len) const {
+    size_t idx = (size_t)index;
+    float fraction = index-idx;
+    if(idx >= len)
+      idx -= len;
+    size_t next = idx+1;
+    if(next == len)
+      next = 0;
+    return fromFloat(data[idx] - fraction*delta[next]);
+  }
+
+  /**
    * Convert an interpolated value to T
    */
   static inline T fromFloat(float value){
@@ -164,17 +178,15 @@ public:
 
   /**
    * Read at @param index, interpolating towards the next sample; exact at whole
-   * indices even when the next sample is not written yet
+   * indices even when the next sample is not written yet.
+   * @param index is wrapped once, so it may lie anywhere in [-size, 2*size):
+   * a ramped delay that changes by more than a block per block reads before 0
+   * or past the end
    */
   T readAt(float index){
-    size_t idx = (size_t)index;
-    float fraction = index-idx;
-    if(idx >= size) // a ramped delay reads up to a block past the end
-      idx -= size;
-    size_t next = idx+1;
-    if(next == size)
-      next = 0;
-    return fromFloat(data[idx] - fraction*delta[next]);
+    if(index < 0)
+      index += size;
+    return readAtUnsigned(index, size);
   }
 
   size_t getWriteIndex(){
@@ -244,29 +256,37 @@ public:
     setDelay(beginDelay);
     float pos = readpos;
     float incr = (len-endDelay+beginDelay)/len;
-    T previous = data[(writepos-1+size) % size];
-    size_t rem = size-writepos;
+    // A falling read index can only cross 0 when the delay grows by more than
+    // a block, so move such a ramp up a lap here rather than test every read.
+    // Ending within a sample of 0 counts, for the rounding of pos += incr.
+    if(incr < 0 && pos + len*incr < 1)
+      pos += size;
+    // locals, as int32_t delta stores could alias the members in the loops
+    const size_t n = size;
+    size_t w = writepos;
+    T previous = data[(w-1+n) % n];
+    size_t rem = n-w;
     if(len > rem){
-      for(size_t i=writepos; i<size; ++i){
+      for(size_t i=w; i<n; ++i){
 	previous = update(previous, *in++, i);
-	*out++ = readAt(pos);
+	*out++ = readAtUnsigned(pos, n);
 	pos += incr;
       }
-      writepos = len-rem;
-      for(size_t i=0; i<writepos; ++i){
+      w = len-rem;
+      for(size_t i=0; i<w; ++i){
 	previous = update(previous, *in++, i);
-	*out++ = readAt(pos);
+	*out++ = readAtUnsigned(pos, n);
 	pos += incr;
       }
     }else{
-      size_t i = writepos;
-      writepos += len;
-      for(; i<writepos; ++i){
+      for(size_t i=w; i<w+len; ++i){
 	previous = update(previous, *in++, i);
-	*out++ = readAt(pos);
+	*out++ = readAtUnsigned(pos, n);
 	pos += incr;
       }
+      w += len;
     }
+    writepos = w;
     setDelay(endDelay);
   }
 
@@ -336,6 +356,32 @@ inline int32_t FractionalCircularBuffer<int32_t>::fromFloat(float value){
   if(value <= -2147483648.0f)
     return INT32_MIN;
   return roundToNearest(value);
+}
+
+/**
+ * Saturate: the slot after the newest sample holds the oldest one, whose delta
+ * is against the previous lap, so a read between them can leave the range
+ */
+template<>
+inline int16_t FractionalCircularBuffer<int16_t>::fromFloat(float value){
+  // rounded in int32_t, which holds any interpolation of int16_t samples, then
+  // clamped in an integer register (one ssat on a Cortex-M) instead of by two
+  // float compares, each a branch on the FPSCR flags
+  int32_t whole = (int32_t)value;
+  float rem = value - (float)whole;
+  if(rem >= 0.5f)
+    whole++;
+  else if(rem <= -0.5f)
+    whole--;
+#ifdef ARM_CORTEX
+  return __SSAT(whole, 16);
+#else
+  if(whole > INT16_MAX)
+    return INT16_MAX;
+  if(whole < INT16_MIN)
+    return INT16_MIN;
+  return whole;
+#endif
 }
 
 typedef FractionalCircularBuffer<float> FractionalCircularFloatBuffer;

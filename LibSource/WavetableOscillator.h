@@ -1,9 +1,16 @@
 #ifndef __WavetableOscillator_h__
 #define __WavetableOscillator_h__
 
+#include <string.h>
 #include "Oscillator.h"
 #include "InterpolatingCircularBuffer.h"
+#include "AntialiasedWavetableOscillator.h"
 
+/**
+ * Plays a wavetable without interpolation or band limiting: harmonics of the
+ * table above half the sample rate alias. AntialiasedWavetableOscillator
+ * band-limits the table.
+ */
 class WavetableOscillator : public OscillatorTemplate<WavetableOscillator> {
 private:
   FloatArray wave;
@@ -30,31 +37,10 @@ public:
 };
 
 
-class AntialiasedWavetableOscillator : public OscillatorTemplate<AntialiasedWavetableOscillator> {
-private:
-  FloatArray wave;
-public:
-  static constexpr float begin_phase = 0;
-  static constexpr float end_phase = 1;
-  AntialiasedWavetableOscillator(){}
-  AntialiasedWavetableOscillator(float sr){
-    setSampleRate(sr);
-  }  
-  AntialiasedWavetableOscillator(float sr, FloatArray wave):wave(wave){
-    setSampleRate(sr);
-  }  
-  float getSample(){
-    size_t size = wave.getSize();
-    size_t index = phase*size;
-    if(index >= size)
-      index = size-1;
-    float sample = wave[index];
-    sample -= polyblep(phase, incr);
-    return sample;
-  }
-  using OscillatorTemplate<AntialiasedWavetableOscillator>::generate;  
-};
-
+/**
+ * Plays a wavetable with interpolation but no band limiting: harmonics of
+ * the table above half the sample rate alias.
+ */
 template<InterpolationMethod im = LINEAR_INTERPOLATION>
 class InterpolatingWavetableOscillator : public OscillatorTemplate<InterpolatingWavetableOscillator<im>> {
 private:
