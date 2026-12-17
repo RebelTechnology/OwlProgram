@@ -30,7 +30,11 @@
  * - voice stealing with a short fade: a note given a voice that is still
  *   sounding (held, or released less than setRingTime() ago) fades the old
  *   note out over setFadeTime() (default 3 ms, raised cosine) and then starts,
- *   so the new note is late by the fade, rounded up to whole blocks;
+ *   so the new note is late by the fade, rounded up to whole blocks. A note
+ *   sounds at least the fade time before its fade begins, and notes given
+ *   to a voice while it fades replace the one waiting without restarting
+ *   the fade: under steals faster than the fade (a storm of retriggers on
+ *   few voices) the newest note still sounds, late by up to twice the fade;
  * - velocity curves (VelocityMap);
  * - an omni mode (setMpe(false)) that takes every channel as the Master
  *   Channel, for a keyboard that isn't MPE;
@@ -279,6 +283,9 @@ public:
   float glideFrom = 60;
   uint32_t age = 0; // samples since the gate went off
   size_t fadePos = 0;
+  size_t fadeDelay = 0; // samples the old note sounds on before its fade
+  size_t sounded = 0;   // samples rendered since the note began, up to the fade length
+  bool gateHeld = false; // a steal's note-off waits for the fade, which closes the gate
 
   // AbstractSynth's frequency and gain are rendered per block, not here
   void setFrequency(float){}
@@ -302,7 +309,7 @@ public:
     if(held)
       age = 0;
     held = false;
-    if(state == ACTIVE)
+    if(state == ACTIVE && !gateHeld)
       voice->gate(false);
   }
   void noteOn(MidiMessage msg){
@@ -372,6 +379,8 @@ protected:
   /** Start the slot's note now: controls at their targets, the key at glideFrom */
   void begin(Slot& s){
     s.state = Slot::ACTIVE;
+    s.sounded = 0;
+    s.gateHeld = false;
     s.key = s.glideFrom;
     s.bendNow = s.getPitchBend();
     s.pressureNow = s.pressure;
@@ -393,6 +402,7 @@ protected:
     if(s.state == Slot::FADING)
       return; // the fade in progress starts the latest note
     if(wasAudible){
+      s.fadeDelay = s.state == Slot::ACTIVE && s.sounded < fadeLength ? fadeLength - s.sounded : 0;
       s.state = Slot::FADING;
       s.fadePos = 0;
     }else{
@@ -531,14 +541,21 @@ protected:
 	continue;
       if(s.state == Slot::FADING){
 	// the old note's controls stay as they were
+	if(s.gateHeld && s.fadePos + len > s.fadeDelay){
+	  s.voice->gate(false);
+	  s.gateHeld = false;
+	}
 	mix.generate(s.voice);
 	for(size_t k=0; k<len; ++k){
 	  size_t p = s.fadePos + k;
-	  mix.scale(k, p < fadeLength ? 0.5f + 0.5f*cosf((float)M_PI*p/fadeLength) : 0);
+	  if(p >= s.fadeDelay){
+	    p -= s.fadeDelay;
+	    mix.scale(k, p < fadeLength ? 0.5f + 0.5f*cosf((float)M_PI*p/fadeLength) : 0);
+	  }
 	}
 	mix.add();
 	s.fadePos += len;
-	if(s.fadePos >= fadeLength)
+	if(s.fadePos >= s.fadeDelay + fadeLength)
 	  begin(s);
 	continue;
       }
@@ -549,6 +566,8 @@ protected:
       applyControls(s);
       mix.generate(s.voice);
       mix.add();
+      if(s.sounded < fadeLength)
+	s.sounded += len;
       if(!s.held){
 	s.age += len;
 	if(s.age >= ringSamples)
@@ -740,7 +759,12 @@ public:
     }
     bool legato = anyHeld();
     uint8_t idx = this->findFreeVoice(msg); // the voice Mpe::noteOn() takes
-    bool wasAudible = audible(slots[idx]);
+    Slot& s = slots[idx];
+    bool wasAudible = audible(s);
+    // a note stolen before it has sounded the fade length sounds on, gate
+    // open, until its fade: closed now, a voice not yet rendered never opens
+    if(s.state == Slot::ACTIVE)
+      s.gateHeld = wasAudible && s.sounded < fadeLength;
     Mpe::noteOn(msg);
     start(idx, wasAudible, legato);
   }
