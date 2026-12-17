@@ -213,6 +213,147 @@ public:
       FloatArray::destroy(table);
     }
     {
+      TEST("output at a fixed frequency as before the shared tables");
+      // every 509th sample of a 4096-sample render, from afc6df5 (the
+      // tables private to each oscillator, the mip level chosen each sample)
+      struct Case { size_t len; float hz; bool fm; float y[9]; } cases[] = {
+        {256, 110, false, {-0.996440113f, -0.670849025f, -0.331714362f, 0.00611318741f, 0.338362426f, 0.663220048f, -0.422599196f, -0.668780327f, -0.33702895f}},
+        {256, 160, false, {-0.74969244f, 0.402500033f, -0.213977262f, -0.808590174f, 0.577138245f, -0.0289317425f, -0.635470033f, 0.758975506f, 0.151631191f}},
+        {2048, 433, false, {-0.0313906521f, 0.18460612f, -0.615769744f, 0.555452943f, -0.257569611f, 0.955436885f, 0.106400967f, -0.736216962f, 0.472061396f}},
+        {256, 15000, false, {-0.00781286322f, -0.250841916f, -0.455682635f, -0.591149807f, -0.636619747f, -0.58517015f, -0.444633603f, -0.23640582f, 0.00781286322f}},
+        {2048, 1000, true, {-0.015698541f, 0.349583298f, -0.187172607f, -0.740382016f, 0.606403232f, -0.363325715f, 0.552474022f, -0.483920515f, 0.707238019f}},
+      };
+      FloatArray fm = FloatArray::create(N);
+      for(size_t i = 0; i < N; ++i)
+        fm[i] = 0.002f * sinf(2 * M_PI * 7 * i / N);
+      FloatArray single = FloatArray::create(N);
+      for(const Case& c : cases){
+        FloatArray table = saw(c.len);
+        AntialiasedWavetableOscillator osc(SR, table);
+        osc.setFrequency(c.hz);
+        if(c.fm)
+          osc.generate(render, fm);
+        else
+          osc.generate(render);
+        for(size_t k = 0; k < 9; ++k)
+          CHECK_CLOSE(render[509 * k], c.y[k], 1e-6f);
+        // a sample at a time plays the same as a block
+        osc.reset();
+        for(size_t i = 0; i < N; ++i)
+          single[i] = c.fm ? osc.generate(fm[i]) : osc.generate();
+        float diff = 0;
+        for(size_t i = 0; i < N; ++i)
+          diff = max(diff, fabsf(single[i] - render[i]));
+        CHECK_EQUAL(diff, 0.0f);
+        FloatArray::destroy(table);
+      }
+      FloatArray::destroy(single);
+      FloatArray::destroy(fm);
+    }
+    {
+      TEST("voices share one table set");
+      FloatArray table = saw(2048);
+      AntialiasedWavetable* tables = AntialiasedWavetable::create(table);
+      CHECK_EQUAL(tables->getLevels(), (size_t)11);
+      const size_t VOICES = 4;
+      AntialiasedWavetableOscillator* voice[VOICES];
+      for(size_t v = 0; v < VOICES; ++v){
+        voice[v] = AntialiasedWavetableOscillator::create(SR, tables);
+        CHECK(voice[v]->getTables() == tables);
+        CHECK(voice[v]->getTable(0).getData() == tables->getTable(0).getData());
+        CHECK_EQUAL(voice[v]->getLevels(), (size_t)11);
+      }
+      // a shared voice plays as an oscillator with its own tables
+      AntialiasedWavetableOscillator own(SR, table);
+      CHECK(own.getTables() != tables);
+      FloatArray expected = FloatArray::create(N);
+      for(size_t v = 0; v < VOICES; ++v){
+        float f = hz(37) * (v + 1);
+        voice[v]->setFrequency(f);
+        voice[v]->generate(render);
+        own.setFrequency(f);
+        own.reset();
+        own.generate(expected);
+        float diff = 0;
+        for(size_t i = 0; i < N; ++i)
+          diff = max(diff, fabsf(render[i] - expected[i]));
+        CHECK_EQUAL(diff, 0.0f);
+      }
+      // the oscillator's own tables go when it shares a set
+      own.setTables(tables);
+      CHECK(own.getTables() == tables);
+      own.setTables(NULL);
+      CHECK_EQUAL(own.getLevels(), (size_t)0);
+      CHECK_EQUAL(own.generate(), 0.0f);
+      for(size_t v = 0; v < VOICES; ++v)
+        AntialiasedWavetableOscillator::destroy(voice[v]);
+      AntialiasedWavetable::destroy(tables);
+      FloatArray::destroy(expected);
+      FloatArray::destroy(table);
+    }
+    {
+      TEST("rebuild is heard by every voice");
+      // a saw rewritten in place as a sine: not heard until rebuild()
+      FloatArray table = saw(256);
+      AntialiasedWavetable tables(table);
+      AntialiasedWavetableOscillator a(SR, &tables), b(SR, &tables);
+      a.setFrequency(hz(37));
+      b.setFrequency(hz(74));
+      a.generate(render);
+      CHECK_CLOSE(amplitude(render, 2 * 37), 1 / float(M_PI), 0.002f);
+      for(size_t i = 0; i < table.getSize(); ++i)
+        table[i] = sinf(2 * M_PI * i / table.getSize());
+      a.reset();
+      a.generate(render);
+      CHECK_CLOSE(amplitude(render, 2 * 37), 1 / float(M_PI), 0.002f);
+      CHECK(tables.rebuild());
+      a.reset();
+      a.generate(render);
+      CHECK_CLOSE(amplitude(render, 37), 1.0f, 0.002f);
+      CHECK(amplitude(render, 2 * 37) < 1e-4f);
+      b.reset();
+      b.generate(render);
+      CHECK_CLOSE(amplitude(render, 74), 1.0f, 0.002f);
+      CHECK(amplitude(render, 2 * 74) < 1e-4f);
+      FloatArray::destroy(table);
+    }
+    {
+      TEST("shared set rebuilt to a new length while voices play");
+      FloatArray table = saw(256);
+      AntialiasedWavetable tables(table);
+      AntialiasedWavetableOscillator osc(SR, &tables);
+      osc.setFrequency(hz(213));
+      osc.generate(render);
+      CHECK(aliasDb(render, 213) < -60);
+      // the same increment, new levels: the mip choice is made again
+      FloatArray longer = saw(2048);
+      CHECK(tables.setWavetable(longer));
+      CHECK_EQUAL(osc.getLevels(), (size_t)11);
+      osc.reset();
+      osc.generate(render);
+      CHECK(aliasDb(render, 213) < -60);
+      AntialiasedWavetableOscillator fresh(SR, longer);
+      fresh.setFrequency(hz(213));
+      FloatArray expected = FloatArray::create(N);
+      fresh.generate(expected);
+      float diff = 0;
+      for(size_t i = 0; i < N; ++i)
+        diff = max(diff, fabsf(render[i] - expected[i]));
+      CHECK_EQUAL(diff, 0.0f);
+      // emptied: silence, then playing again once rebuilt
+      FloatArray tiny = FloatArray::create(1);
+      CHECK(!tables.setWavetable(tiny));
+      osc.generate(render);
+      CHECK_EQUAL(render.getRms(), 0.0f);
+      CHECK(tables.setWavetable(table));
+      osc.generate(render);
+      CHECK(render.getRms() > 0.1f);
+      FloatArray::destroy(tiny);
+      FloatArray::destroy(expected);
+      FloatArray::destroy(longer);
+      FloatArray::destroy(table);
+    }
+    {
       TEST("empty and rebuilt");
       AntialiasedWavetableOscillator* osc = AntialiasedWavetableOscillator::create(SR);
       osc->setFrequency(440);
