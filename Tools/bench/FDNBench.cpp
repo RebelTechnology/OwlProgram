@@ -2,7 +2,9 @@
  * Host micro-benchmark: FDN<N> at N = 4, 8, 16 with each attenuation design
  * (two-stage, shelf, one-pole), mono and stereo out, block size 32, and the
  * lossless, TVMatrix, static circulant and dense-matrix (N^2 MAC)
- * variants of the two-stage (and lossless dense), and the two-stage while
+ * variants of the two-stage (and lossless dense), the TVMatrix with its
+ * band split at 400 Hz (setCrossover; also lossless, and on a circulant,
+ * which takes a second Hadamard and the static matrix), and the two-stage while
  * its delays crossfade without a break (setDelays() at every fade's end;
  * the filter redesigns are in it) and fading with the design kept
  * (setDelays(d, false)), every line or half of them moving;
@@ -96,7 +98,8 @@ static void print(const char* name, int n, Cost c){
 // (Lagrange-3), 10 lossless modulated, 12 depth 0; 13 held (processHeld,
 // hold gains 0.5), 14 decay scale 0.7, 15 velvet K = 1, 16 velvet K = 2,
 // 17 lossless velvet K = 2, 18 fading with half the lines moving (the
-// longer half; the design kept); grouped (G > 1)
+// longer half; the design kept), 19 TVMatrix split at 400 Hz, 20 lossless
+// split, 21 split on a circulant; grouped (G > 1)
 // FDNs have their groups coupled, at T60 and T60B
 template<size_t N, class A, size_t G = 1, bool MOD = false>
 static Cost run(int mode){
@@ -124,7 +127,7 @@ static Cost run(int mode){
         m[i * M + j] = c.getCirculantRow()[(j + M - i) % M];
     f->setMatrix(m);
   }
-  if(mode == 7)
+  if(mode == 7 || mode == 21)
     f->setMatrix(MIXER_CIRCULANT);
   if constexpr(MOD){
     if(mode != 12)
@@ -134,11 +137,15 @@ static Cost run(int mode){
   }
   if(mode == 10)
     f->setLossless(true);
-  if(mode == 3){
+  if(mode == 3 || (mode >= 19 && mode <= 21)){
     f->setTimeVarying(true);
     f->getTVMatrix().setRate(1.0f);
     f->getTVMatrix().setDepth(0.5f);
   }
+  if(mode >= 19 && mode <= 21)
+    f->setCrossover(400);
+  if(mode == 20)
+    f->setLossless(true);
   if(mode == 14)
     f->setDecayScale(0.7f);
   if(mode == 15)
@@ -308,6 +315,9 @@ static void rows(){
   print("two-stage, mono", N, run<N, TwoStageT60Filter>(0));
   print("two-stage, stereo", N, run<N, TwoStageT60Filter>(1));
   print("two-stage, TVMatrix", N, run<N, TwoStageT60Filter>(3));
+  print("two-stage, TVMatrix split", N, run<N, TwoStageT60Filter>(19));
+  print("lossless split", N, run<N, TwoStageT60Filter>(20));
+  print("two-stage, circulant split", N, run<N, TwoStageT60Filter>(21));
   print("lossless", N, run<N, TwoStageT60Filter>(2));
   print("two-stage, circulant", N, run<N, TwoStageT60Filter>(7));
   print("two-stage, dense", N, run<N, TwoStageT60Filter>(5));

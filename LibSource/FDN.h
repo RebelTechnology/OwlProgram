@@ -14,6 +14,7 @@
 #include "FDNToneCorrector.h"
 #include "FDNCoupling.h"
 #include "FDNModulation.h"
+#include "FDNBandSplit.h"
 
 /**
  * A feedback delay network of N lines (Jot & Chaigne 1991): line i delays
@@ -39,7 +40,8 @@
  * float rounding (an infinite reverb). The matrix is a Mixer (Hadamard by
  * default; any MixerType, a circulant with phases set by setCirculantPhases,
  * or a dense matrix loaded with setMatrix(const float*)) or, with
- * setTimeVarying(true), the TVMatrix around it.
+ * setTimeVarying(true), the TVMatrix around it; setCrossover() then
+ * spins only the band above a crossover, still lossless (FDNBandSplit.h).
  *
  * Freeze and hold (processHeld; Freeze.h): a hold gain s per sample, in
  * [0, 1], blends each line's filtered output y with its input x, and the
@@ -141,7 +143,8 @@
  * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them),
  * 1.3 kB of design state with setSlicedDesign(),
  * and the scratch (N + 1) * CHUNK floats; the object holds GROUP_SIZE^2
- * floats for a dense matrix (1 kB at N = 16) and, in a ModulatedFDN, a
+ * floats for a dense matrix (1 kB at N = 16), the band split's state (14
+ * floats per line pair and BANDS more: 0.5 kB at N = 16) and, in a ModulatedFDN, a
  * RandomLFO and three floats per line and 2 BANDS floats of loss (under 1 kB
  * at N = 16); velvet stages, the next power of two above each stage delay
  * plus CHUNK floats per line and stage (K = 2 at 1/8: 3 kB at N = 4, 14 kB
@@ -299,6 +302,37 @@ private:
     v->process(x, len);
   }
 
+  /**
+   * The time-varying mode's band split (setCrossover(); FDNBandSplit.h):
+   * the crossover, 0 while off, each group's pair filters, and how they
+   * run, set with them, so that an FDN that never takes them links none of
+   * their processing
+   */
+  float crossover = 0;
+  float splitDelay[BANDS];
+  FDNBandSplit<GROUP_SIZE> split[G];
+  void (*runSplit)(FDN*, size_t, float* const*, size_t) = NULL;
+
+  /** Group g's lines, len samples, through B H F H (FDNBandSplit) */
+  static void splitProcess(FDN* f, size_t g, float* const* group, size_t len){
+    FDNBandSplit<GROUP_SIZE>& sp = f->split[g];
+    const TVMatrix<GROUP_SIZE>& tv = f->tv[g];
+    const bool hadamard = f->mixer.getType() == MIXER_HADAMARD;
+    float x[GROUP_SIZE];
+    for(size_t n = 0; n < len; ++n){
+      for(size_t i = 0; i < GROUP_SIZE; ++i)
+        x[i] = group[i][n];
+      Mixer<GROUP_SIZE>::hadamard(x);
+      sp.process(x, tv);
+      if(!hadamard){
+        Mixer<GROUP_SIZE>::hadamard(x);
+        f->mixer.process(x, x);
+      }
+      for(size_t i = 0; i < GROUP_SIZE; ++i)
+        group[i][n] = x[i];
+    }
+  }
+
   /** Line i's loop delay for the design: its delay set, plus the velvet stages' mean */
   float loopDelay(size_t i) const {
     const VelvetMatrix<GROUP_SIZE>* v = velvet[i / GROUP_SIZE];
@@ -384,7 +418,9 @@ private:
   /**
    * Line i's design T60s: its group's, or in a ModulatedFDN the T60s whose
    * per-pass gain, less the interpolation loss being made up, gives them
-   * (into c); infinite where that would take a gain above 0 dB
+   * (into c); infinite where that would take a gain above 0 dB. With the
+   * band split on, scaled so that the gain per pass over the line's delay
+   * gives them over that delay plus the split's group delay at each band.
    */
   const float* lineT60s(size_t i, float* c) const {
     const float* t = t60s[i / GROUP_SIZE];
@@ -398,9 +434,19 @@ private:
         const float db = T60Filter::gainDb(t[k], delay, sr) + mod.loss[k];
         c[k] = db < 0 ? T60Filter::t60(db, delay, sr) : INFINITY;
       }
-      return c;
+      t = c;
     }
+    if(timeVarying && crossover > 0)
+      return splitT60s(i, t, c);
     return t;
+  }
+
+  /** t made up for the split's allpasses, which lengthen line i's loop by their group delay, into c */
+  __attribute__((noinline)) const float* splitT60s(size_t i, const float* t, float* c) const {
+    const float delay = loopDelay(i);
+    for(size_t k = 0; k < BANDS; ++k)
+      c[k] = t[k] * delay / (delay + splitDelay[k]);
+    return c;
   }
 
   /**
@@ -782,7 +828,9 @@ private:
     }
     for(size_t g = 0; g < G; ++g){
       float* const* group = bufs + g * GROUP_SIZE;
-      if(timeVarying)
+      if(timeVarying && crossover > 0)
+        runSplit(this, g, group, len);
+      else if(timeVarying)
         tv[g].process(group, group, len);
       else
         mixer.process(group, group, len);
@@ -1077,7 +1125,10 @@ public:
   }
   /** Mix through getTVMatrix() (rate and depth set there) instead of the static Mixer */
   void setTimeVarying(bool value){
+    const bool redesigns = crossover > 0 && value != timeVarying;
     timeVarying = value;
+    if(redesigns)
+      redesign(false);
   }
   bool isTimeVarying() const {
     return timeVarying;
@@ -1085,6 +1136,43 @@ public:
   /** Group group's time-varying matrix (the whole matrix at G = 1) */
   TVMatrix<GROUP_SIZE>& getTVMatrix(size_t group = 0){
     return tv[group];
+  }
+  /**
+   * The time-varying mode's crossover in Hz (0, the default: none): set,
+   * the spin turns the band above hz alone, the band below mixed by the
+   * static matrix (Schlecht & Habets 2015's 400 Hz split), in a matrix
+   * that stays lossless at every frequency and sample (FDNBandSplit.h);
+   * what turns falls as a third-order Butterworth high-pass at hz. The
+   * lines also pass the split's allpasses, whose group delay (about
+   * 2 sr / (pi hz) samples at DC: 76 at 400 Hz and 48 kHz) the line
+   * filters make up: they are redesigned (as for setT60()) when the split
+   * changes while time-varying, and when the mode changes while it is
+   * set (a value already set does nothing). The static mode ignores it;
+   * values at or below 0 turn it off,
+   * above 0.45 sr are 0.45 sr. The spin's angles come from the TVMatrix's
+   * rate, spread and depth, from angle 0 at reset(): turning the split on
+   * or off while spinning steps the matrix. It costs, per frame, a
+   * Hadamard (two off the Hadamard type, and the static matrix), and per
+   * line pair two first- and two second-order allpasses, two rotations
+   * and the angle's step, in place of the TVMatrix.
+   */
+  void setCrossover(float hz){
+    const float to = hz > 0 ? min(hz, 0.45f * sr) : 0.0f;
+    if(to == crossover)
+      return;
+    crossover = to;
+    if(crossover > 0){
+      for(size_t g = 0; g < G; ++g)
+        split[g].setCrossover(crossover, sr);
+      for(size_t k = 0; k < BANDS; ++k)
+        splitDelay[k] = split[0].getGroupDelay(T60Filter::getBandFrequency(k), sr);
+      runSplit = splitProcess;
+    }
+    if(timeVarying)
+      redesign(false);
+  }
+  float getCrossover() const {
+    return crossover;
   }
 
   /**
@@ -1384,6 +1472,7 @@ public:
     corrector[1]->reset();
     for(size_t g = 0; g < G; ++g){
       tv[g].reset();
+      split[g].reset();
       if(velvet[g])
         velvet[g]->clear();
     }
