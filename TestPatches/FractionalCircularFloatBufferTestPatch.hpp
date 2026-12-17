@@ -155,6 +155,56 @@ public:
       FractionalCircularFloatBuffer::destroy(buffer);
     }
     {
+      TEST("ramped delay ending within a sample of index 0");
+      FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(64);
+      float input[8], output[8];
+      float v = 0;
+      for(int k=0; k<8; ++k){
+	for(size_t i=0; i<8; ++i)
+	  input[i] = ++v;
+	buffer->delay(input, output, 8, 2, 2);
+      }
+      for(size_t i=0; i<4; ++i)
+	input[i] = ++v;
+      buffer->write(input, 4);
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 2, 11.5f); // read position from 2 down to 0.5
+      for(size_t i=0; i<8; ++i)
+	CHECK_CLOSE(output[i], input[i] - (2 + 1.1875f*i), 1e-3);
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 11.5f, 12.0f); // from 0.5 down to 0
+      for(size_t i=0; i<8; ++i)
+	CHECK_CLOSE(output[i], input[i] - (11.5f + 0.0625f*i), 1e-3);
+      FractionalCircularFloatBuffer::destroy(buffer);
+    }
+    {
+      TEST("int16_t ramped delay changing by more than a block");
+      FractionalCircularShortBuffer* buffer = FractionalCircularShortBuffer::create(64);
+      int16_t input[8], output[8];
+      int16_t v = 0;
+      for(int k=0; k<8; ++k){
+	for(size_t i=0; i<8; ++i)
+	  input[i] = ++v;
+	buffer->delay(input, output, 8, 2, 2);
+      }
+      for(size_t i=0; i<4; ++i)
+	input[i] = ++v;
+      buffer->write(input, 4);
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 2, 26); // read position from 2 down to -12
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (2 + 3*(int)i));
+      for(size_t i=0; i<8; ++i)
+	input[i] = ++v;
+      buffer->delay(input, output, 8, 26, 2); // from 50 up to 70
+      for(size_t i=0; i<8; ++i)
+	CHECK_EQUAL(output[i], input[i] - (26 - 3*(int)i));
+      FractionalCircularShortBuffer::destroy(buffer);
+    }
+    {
       TEST("zero delay returns the input");
       FractionalCircularFloatBuffer* buffer = FractionalCircularFloatBuffer::create(16);
       FloatArray input = FloatArray::create(8);
