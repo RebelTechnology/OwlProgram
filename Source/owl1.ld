@@ -8,7 +8,7 @@ _Min_Heap_Size  = 0x000; /* required amount of heap  */
 MEMORY
 {
   CCMHEAP (rw)     : ORIGIN = 0x10004000, LENGTH = 32K
-  PATCHRAM (rwx)   : ORIGIN = 0x2000c000, LENGTH = 64K    /* total RAM is 112kb */
+  PATCHRAM (rwx)   : ORIGIN = 0x2000c000, LENGTH = 80K    /* total RAM is 128kb: SRAM1 and SRAM2 */
   EXTRAM (rx)      : ORIGIN = 0x68000000, LENGTH = 1M
 }
 
