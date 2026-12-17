@@ -1,6 +1,7 @@
 #ifndef __VoiceAllocator_h__
 #define __VoiceAllocator_h__
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -32,18 +33,37 @@ public:
           return true;
     return false;
   }
-  /** The first channels and samples of another buffer */
+  /**
+   * The first channels, and a range of samples, of another buffer. The arrays
+   * of up to CACHED channels are looked up once, when the view is made, so
+   * that the chunk loops below build their views once a block and reading a
+   * view makes no call to the other buffer.
+   */
   class View : public AudioBuffer {
+    static constexpr int CACHED = 4;
     AudioBuffer* buffer;
+    FloatArray cached[CACHED];
     int channels;
+    int offset;
     int size;
   public:
     View(AudioBuffer* buffer, int channels, int size) :
-      buffer(buffer), channels(channels), size(size) {
-      ASSERT(channels <= buffer->getChannels() && size <= buffer->getSize(), "Buffer too small");
+      View(buffer, channels, 0, size) {}
+    View(AudioBuffer* buffer, int channels, int offset, int size) :
+      buffer(buffer), channels(channels), offset(offset), size(size) {
+      ASSERT(channels <= buffer->getChannels() && offset + size <= buffer->getSize(), "Buffer too small");
+      for(int i=0; i<channels && i<CACHED; ++i)
+        cached[i] = buffer->getSamples(i);
+    }
+    /** Move the view to another range of samples of the same buffer */
+    void setRange(int offset, int size){
+      ASSERT(offset + size <= buffer->getSize(), "Buffer too small");
+      this->offset = offset;
+      this->size = size;
     }
     FloatArray getSamples(int channel){
-      return buffer->getSamples(channel).subArray(0, size);
+      FloatArray samples = channel < CACHED ? cached[channel] : buffer->getSamples(channel);
+      return samples.subArray(offset, size);
     }
     int getChannels(){
       return channels;
@@ -216,6 +236,8 @@ public:
   template <typename... Args>
   VoiceAllocatorSignalGenerator(FloatArray buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
+  VoiceAllocatorSignalGenerator(const VoiceAllocatorSignalGenerator&) = delete;
+  VoiceAllocatorSignalGenerator& operator=(const VoiceAllocatorSignalGenerator&) = delete;
   virtual ~VoiceAllocatorSignalGenerator(){};
   float generate(){
     float sample = this->voice[0]->generate();
@@ -223,12 +245,20 @@ public:
       sample += this->voice[i]->generate();
     return sample;
   }
+  /**
+   * Voices after the first run in chunks of the scratch buffer's size, so a
+   * block larger than the buffer passed to the constructor is still summed.
+   */
   void generate(FloatArray output){
-    FloatArray scratch = buffer.subArray(0, output.getSize());
     this->voice[0]->generate(output);
-    for(int i=1; i<VOICES; ++i){
-      this->voice[i]->generate(scratch);
-      output.add(scratch);
+    size_t step = buffer.getSize();
+    for(size_t pos=0; step > 0 && pos < output.getSize(); pos += step){
+      FloatArray out = output.subArray(pos, std::min(step, output.getSize() - pos));
+      FloatArray scratch = buffer.subArray(0, out.getSize());
+      for(int i=1; i<VOICES; ++i){
+        this->voice[i]->generate(scratch);
+        out.add(scratch);
+      }
     }
   }
   static MyClass* create(size_t blocksize){
@@ -256,6 +286,8 @@ public:
   template <typename... Args>
   VoiceAllocatorSignalProcessor(FloatArray buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
+  VoiceAllocatorSignalProcessor(const VoiceAllocatorSignalProcessor&) = delete;
+  VoiceAllocatorSignalProcessor& operator=(const VoiceAllocatorSignalProcessor&) = delete;
   virtual ~VoiceAllocatorSignalProcessor(){
     FloatArray::destroy(input_copy);
   }
@@ -277,11 +309,19 @@ public:
       copy.copyFrom(input);
       input = copy;
     }
-    FloatArray scratch = buffer.subArray(0, output.getSize());
     this->voice[0]->process(input, output);
-    for(int i=1; i<VOICES; ++i){
-      this->voice[i]->process(input, scratch);
-      output.add(scratch);
+    // voices after the first run in chunks of the scratch buffer's size
+    size_t size = std::min(input.getSize(), output.getSize());
+    size_t step = buffer.getSize();
+    for(size_t pos=0; step > 0 && pos < size; pos += step){
+      size_t len = std::min(step, size - pos);
+      FloatArray in = input.subArray(pos, len);
+      FloatArray out = output.subArray(pos, len);
+      FloatArray scratch = buffer.subArray(0, len);
+      for(int i=1; i<VOICES; ++i){
+        this->voice[i]->process(in, scratch);
+        out.add(scratch);
+      }
     }
   }
   static MyClass* create(size_t blocksize){
@@ -306,15 +346,33 @@ public:
   template <typename... Args>
   VoiceAllocatorMultiSignalGenerator(AudioBuffer* buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
+  VoiceAllocatorMultiSignalGenerator(const VoiceAllocatorMultiSignalGenerator&) = delete;
+  VoiceAllocatorMultiSignalGenerator& operator=(const VoiceAllocatorMultiSignalGenerator&) = delete;
   virtual ~VoiceAllocatorMultiSignalGenerator(){};
+  /**
+   * Voices after the first run in chunks of the scratch buffer's size, on as
+   * many channels as both the scratch buffer and the output have: further
+   * output channels, and every channel with an empty scratch buffer, get the
+   * first voice only.
+   */
   void generate(AudioBuffer& output){
-    VoiceAllocatorBuffers::View scratch(buffer, buffer->getChannels(), output.getSize());
     this->voice[0]->generate(output);
-    for(int i=1; i<VOICES; ++i){
-      this->voice[i]->generate(scratch);
-      output.add(scratch);
+    int channels = std::min(output.getChannels(), buffer->getChannels());
+    int size = output.getSize();
+    int step = buffer->getSize();
+    int len = std::min(step, size);
+    VoiceAllocatorBuffers::View out(&output, channels, 0, len);
+    VoiceAllocatorBuffers::View scratch(buffer, channels, len);
+    for(int pos=0; step > 0 && pos < size; pos += step){
+      len = std::min(step, size - pos);
+      out.setRange(pos, len);
+      scratch.setRange(0, len);
+      for(int i=1; i<VOICES; ++i){
+        this->voice[i]->generate(scratch);
+        out.add(scratch);
+      }
     }
-  }  
+  }
   static MyClass* create(size_t channels, size_t blocksize){
     AudioBuffer* buffer = AudioBuffer::create(channels, blocksize);
     return new MyClass(buffer);
@@ -341,12 +399,13 @@ public:
   template <typename... Args>
   VoiceAllocatorMultiSignalProcessor(AudioBuffer* buffer, Args&&... args) :
     Allocator(std::forward<Args>(args)...), buffer(buffer) {}
+  VoiceAllocatorMultiSignalProcessor(const VoiceAllocatorMultiSignalProcessor&) = delete;
+  VoiceAllocatorMultiSignalProcessor& operator=(const VoiceAllocatorMultiSignalProcessor&) = delete;
   virtual ~VoiceAllocatorMultiSignalProcessor(){
     AudioBuffer::destroy(input_copy);
   }
   using MidiProcessor::process;
   void process(AudioBuffer& input, AudioBuffer& output){
-    VoiceAllocatorBuffers::View scratch(buffer, buffer->getChannels(), output.getSize());
     if(VoiceAllocatorBuffers::overlaps(input, output)){
       // the first voice overwrites the input that the others still read
       if(input_copy == NULL || input_copy->getChannels() < input.getChannels() ||
@@ -356,17 +415,35 @@ public:
       }
       VoiceAllocatorBuffers::View copy(input_copy, input.getChannels(), input.getSize());
       copy.copyFrom(input);
-      process(copy, output, scratch);
+      sum(copy, input_copy, output);
     }else{
-      process(input, output, scratch);
+      sum(input, &input, output);
     }
   }
 protected:
-  void process(AudioBuffer& input, AudioBuffer& output, AudioBuffer& scratch){
+  /**
+   * Voices after the first run in chunks of the scratch buffer's size. The
+   * chunks read source, which holds input's samples from its first sample on,
+   * rather than input, which may be a view of it.
+   */
+  void sum(AudioBuffer& input, AudioBuffer* source, AudioBuffer& output){
     this->voice[0]->process(input, output);
-    for(int i=1; i<VOICES; ++i){
-      this->voice[i]->process(input, scratch);
-      output.add(scratch);
+    int channels = std::min(output.getChannels(), buffer->getChannels());
+    int size = std::min(input.getSize(), output.getSize());
+    int step = buffer->getSize();
+    int len = std::min(step, size);
+    VoiceAllocatorBuffers::View in(source, input.getChannels(), 0, len);
+    VoiceAllocatorBuffers::View out(&output, channels, 0, len);
+    VoiceAllocatorBuffers::View scratch(buffer, channels, len);
+    for(int pos=0; step > 0 && pos < size; pos += step){
+      len = std::min(step, size - pos);
+      in.setRange(pos, len);
+      out.setRange(pos, len);
+      scratch.setRange(0, len);
+      for(int i=1; i<VOICES; ++i){
+        this->voice[i]->process(in, scratch);
+        out.add(scratch);
+      }
     }
   }
 public:
