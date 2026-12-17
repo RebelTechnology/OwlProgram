@@ -33,9 +33,16 @@ public:
           return true;
     return false;
   }
-  /** The first channels, and a range of samples, of another buffer */
+  /**
+   * The first channels, and a range of samples, of another buffer. The arrays
+   * of up to CACHED channels are looked up once, when the view is made, so
+   * that the chunk loops below build their views once a block and reading a
+   * view makes no call to the other buffer.
+   */
   class View : public AudioBuffer {
+    static constexpr int CACHED = 4;
     AudioBuffer* buffer;
+    FloatArray cached[CACHED];
     int channels;
     int offset;
     int size;
@@ -45,9 +52,18 @@ public:
     View(AudioBuffer* buffer, int channels, int offset, int size) :
       buffer(buffer), channels(channels), offset(offset), size(size) {
       ASSERT(channels <= buffer->getChannels() && offset + size <= buffer->getSize(), "Buffer too small");
+      for(int i=0; i<channels && i<CACHED; ++i)
+        cached[i] = buffer->getSamples(i);
+    }
+    /** Move the view to another range of samples of the same buffer */
+    void setRange(int offset, int size){
+      ASSERT(offset + size <= buffer->getSize(), "Buffer too small");
+      this->offset = offset;
+      this->size = size;
     }
     FloatArray getSamples(int channel){
-      return buffer->getSamples(channel).subArray(offset, size);
+      FloatArray samples = channel < CACHED ? cached[channel] : buffer->getSamples(channel);
+      return samples.subArray(offset, size);
     }
     int getChannels(){
       return channels;
@@ -344,10 +360,13 @@ public:
     int channels = std::min(output.getChannels(), buffer->getChannels());
     int size = output.getSize();
     int step = buffer->getSize();
+    int len = std::min(step, size);
+    VoiceAllocatorBuffers::View out(&output, channels, 0, len);
+    VoiceAllocatorBuffers::View scratch(buffer, channels, len);
     for(int pos=0; step > 0 && pos < size; pos += step){
-      int len = std::min(step, size - pos);
-      VoiceAllocatorBuffers::View out(&output, channels, pos, len);
-      VoiceAllocatorBuffers::View scratch(buffer, channels, len);
+      len = std::min(step, size - pos);
+      out.setRange(pos, len);
+      scratch.setRange(0, len);
       for(int i=1; i<VOICES; ++i){
         this->voice[i]->generate(scratch);
         out.add(scratch);
@@ -400,23 +419,31 @@ public:
       }
       VoiceAllocatorBuffers::View copy(input_copy, input.getChannels(), input.getSize());
       copy.copyFrom(input);
-      sum(copy, output);
+      sum(copy, input_copy, output);
     }else{
-      sum(input, output);
+      sum(input, &input, output);
     }
   }
 protected:
-  /** Voices after the first run in chunks of the scratch buffer's size */
-  void sum(AudioBuffer& input, AudioBuffer& output){
+  /**
+   * Voices after the first run in chunks of the scratch buffer's size. The
+   * chunks read source, which holds input's samples from its first sample on,
+   * rather than input, which may be a view of it.
+   */
+  void sum(AudioBuffer& input, AudioBuffer* source, AudioBuffer& output){
     this->voice[0]->process(input, output);
     int channels = std::min(output.getChannels(), buffer->getChannels());
     int size = std::min(input.getSize(), output.getSize());
     int step = buffer->getSize();
+    int len = std::min(step, size);
+    VoiceAllocatorBuffers::View in(source, input.getChannels(), 0, len);
+    VoiceAllocatorBuffers::View out(&output, channels, 0, len);
+    VoiceAllocatorBuffers::View scratch(buffer, channels, len);
     for(int pos=0; step > 0 && pos < size; pos += step){
-      int len = std::min(step, size - pos);
-      VoiceAllocatorBuffers::View in(&input, input.getChannels(), pos, len);
-      VoiceAllocatorBuffers::View out(&output, channels, pos, len);
-      VoiceAllocatorBuffers::View scratch(buffer, channels, len);
+      len = std::min(step, size - pos);
+      in.setRange(pos, len);
+      out.setRange(pos, len);
+      scratch.setRange(0, len);
       for(int i=1; i<VOICES; ++i){
         this->voice[i]->process(in, scratch);
         out.add(scratch);
