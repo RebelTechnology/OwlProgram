@@ -35,6 +35,9 @@
  *   to a voice while it fades replace the one waiting without restarting
  *   the fade: under steals faster than the fade (a storm of retriggers on
  *   few voices) the newest note still sounds, late by up to twice the fade;
+ * - a runtime voice limit (setVoiceLimit()): notes are given to, and steal
+ *   from, the first n voices only; voices past n that sound when n drops
+ *   fade out with the steal fade, and are free again when it rises;
  * - velocity curves (VelocityMap);
  * - an omni mode (setMpe(false)) that takes every channel as the Master
  *   Channel, for a keyboard that isn't MPE;
@@ -286,6 +289,7 @@ public:
   size_t fadeDelay = 0; // samples the old note sounds on before its fade
   size_t sounded = 0;   // samples rendered since the note began, up to the fade length
   bool gateHeld = false; // a steal's note-off waits for the fade, which closes the gate
+  bool retiring = false; // past the voice limit: the fade ends in silence, not a new note
 
   // AbstractSynth's frequency and gain are rendered per block, not here
   void setFrequency(float){}
@@ -354,6 +358,7 @@ protected:
   uint8_t stackNote[STACK];
   uint8_t stackChannel[STACK];
   int stackSize = 0;
+  int voiceLimit = VOICES;
 
   bool audible(const Slot& s) const {
     return s.state != Slot::IDLE && (s.held || s.age < ringSamples);
@@ -378,6 +383,13 @@ protected:
   }
   /** Start the slot's note now: controls at their targets, the key at glideFrom */
   void begin(Slot& s){
+    if(s.retiring){
+      // the fade of a voice past the limit ends in silence
+      s.retiring = false;
+      s.state = Slot::IDLE;
+      s.voice->gate(false);
+      return;
+    }
     s.state = Slot::ACTIVE;
     s.sounded = 0;
     s.gateHeld = false;
@@ -399,14 +411,54 @@ protected:
     Slot& s = slots[idx];
     s.glideFrom = glides(legato) ? lastKey : s.getNote();
     lastKey = s.getNote();
-    if(s.state == Slot::FADING)
+    if(s.state == Slot::FADING){
+      s.retiring = false;
       return; // the fade in progress starts the latest note
+    }
     if(wasAudible){
       s.fadeDelay = s.state == Slot::ACTIVE && s.sounded < fadeLength ? fadeLength - s.sounded : 0;
       s.state = Slot::FADING;
       s.fadePos = 0;
     }else{
       begin(s);
+    }
+  }
+  /** findFreeVoice(), within the first voiceLimit voices */
+  uint8_t findVoice(MidiMessage msg){
+    if(voiceLimit == VOICES)
+      return this->findFreeVoice(msg);
+    bool zone = this->isMasterChannel(msg);
+    uint8_t note = msg.getNote();
+    int free_idx = -1, held_idx = 0;
+    for(int i=0; i<voiceLimit; ++i){
+      if(zone && this->notes[i] == note && this->voice_channel[i] == Mpe::NO_CHANNEL)
+	return i;
+      if(this->held[i]){
+	if(this->allocation[i] < this->allocation[held_idx] || !this->held[held_idx])
+	  held_idx = i;
+      }else if(free_idx < 0 || this->allocation[i] < this->allocation[free_idx]){
+	free_idx = i;
+      }
+    }
+    return free_idx < 0 ? held_idx : free_idx;
+  }
+  /** Voice idx is past the limit: drop its note from the allocator and fade it out */
+  void retire(int idx){
+    uint8_t ch = this->voice_channel[idx];
+    if(ch != Mpe::NO_CHANNEL && this->channel_voice[ch] == idx)
+      this->channel_voice[ch] = Mpe::NO_VOICE;
+    this->voice_channel[idx] = Mpe::NO_CHANNEL;
+    this->notes[idx] = Mpe::NO_NOTE;
+    this->held[idx] = false;
+    Slot& s = slots[idx];
+    s.held = false;
+    if(s.state == Slot::IDLE)
+      return;
+    s.retiring = true;
+    if(s.state == Slot::ACTIVE){
+      s.fadeDelay = s.sounded < fadeLength ? fadeLength - s.sounded : 0;
+      s.state = Slot::FADING;
+      s.fadePos = 0;
     }
   }
   void resetChannel(uint8_t ch){
@@ -606,6 +658,20 @@ public:
   VelocityMap& getVelocityMap(){
     return velocityMap;
   }
+  /**
+   * Polyphony, 1..VOICES (clamped; default VOICES): notes take and steal
+   * only the first n voices. Voices past n that are sounding when n drops
+   * fade out over the fade time; cheap to call every block.
+   */
+  void setVoiceLimit(int n){
+    n = n < 1 ? 1 : (n > VOICES ? VOICES : n);
+    for(int i=n; i<voiceLimit; ++i)
+      retire(i);
+    voiceLimit = n;
+  }
+  int getVoiceLimit() const {
+    return voiceLimit;
+  }
   void setVelocityCurve(VelocityCurveType c){
     velocityMap.setCurve(c);
   }
@@ -758,14 +824,14 @@ public:
       return;
     }
     bool legato = anyHeld();
-    uint8_t idx = this->findFreeVoice(msg); // the voice Mpe::noteOn() takes
+    uint8_t idx = findVoice(msg);
     Slot& s = slots[idx];
     bool wasAudible = audible(s);
     // a note stolen before it has sounded the fade length sounds on, gate
     // open, until its fade: closed now, a voice not yet rendered never opens
     if(s.state == Slot::ACTIVE)
       s.gateHeld = wasAudible && s.sounded < fadeLength;
-    Mpe::noteOn(msg);
+    this->take(idx, this->isMasterChannel(msg) ? Mpe::NO_CHANNEL : msg.getChannel(), msg);
     start(idx, wasAudible, legato);
   }
   void noteOff(MidiMessage msg){

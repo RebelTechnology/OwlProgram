@@ -5,7 +5,7 @@
  * Unit tests for VoiceFramework (VoiceFramework.h): MPE routing of per-note
  * bend, pressure and slide with their smoothing, initial values, release
  * freeze, more member channels than voices, stealing with a fade (mono and
- * stereo, and steals faster than the fade), glide, mono and legato play, velocity curves, omni mode, and
+ * stereo, and steals faster than the fade), the voice limit, glide, mono and legato play, velocity curves, omni mode, and
  * VoiceMacros' macros, morph and takeover. Channels in comments are 1-based; the MidiMessage
  * constructors take 0-based channels.
  */
@@ -394,6 +394,176 @@ public:
       CHECK(gates);
       CHECK_EQUAL(starts, 16); // each voice every third block, from block 2
       CHECK_EQUAL(stale, 0);
+    }
+    {
+      TEST("voice limit 2 of 4: the newest two of four held notes play, on voices 0 and 1");
+      Rig<4> r;
+      CHECK_EQUAL(r.vf->getVoiceLimit(), 4);
+      r.vf->setVoiceLimit(2);
+      CHECK_EQUAL(r.vf->getVoiceLimit(), 2);
+      const int notes[4] = { 60, 64, 67, 71 };
+      for(int k=0; k<4; ++k){
+	r.send(MidiMessage::note(0, notes[k], 100));
+	r.run(4); // past the steal fade
+      }
+      CHECK_EQUAL(r.held(), 2);
+      CHECK(r.find(keyHz(60)) < 0);
+      CHECK(r.find(keyHz(64)) < 0);
+      int a = r.find(keyHz(67)), b = r.find(keyHz(71));
+      CHECK(a >= 0 && a < 2 && b >= 0 && b < 2 && a != b);
+      CHECK(!r.vf->isActive(2) && !r.vf->isActive(3));
+      CHECK_EQUAL(r.voice[2].resets + r.voice[3].resets, 0);
+      CHECK_CLOSE(r.out[0], 2.0f, 1e-6);
+      // clamped to 1..VOICES
+      r.vf->setVoiceLimit(9);
+      CHECK_EQUAL(r.vf->getVoiceLimit(), 4);
+      r.vf->setVoiceLimit(0);
+      CHECK_EQUAL(r.vf->getVoiceLimit(), 1);
+    }
+    {
+      TEST("voice limit raised: new notes take the freed voices without a steal");
+      Rig<4> r;
+      r.vf->setVoiceLimit(2);
+      r.send(MidiMessage::note(0, 60, 100));
+      r.send(MidiMessage::note(0, 64, 100));
+      r.run();
+      r.vf->setVoiceLimit(4);
+      r.send(MidiMessage::note(0, 67, 100));
+      r.send(MidiMessage::note(0, 71, 100));
+      bool fading = false;
+      for(int i=0; i<4; ++i)
+	fading |= r.vf->getSlot(i).state == Rig<4>::Framework::Slot::FADING;
+      CHECK(!fading);
+      r.run();
+      CHECK_EQUAL(r.held(), 4);
+      int c = r.find(keyHz(67)), d = r.find(keyHz(71));
+      CHECK(c >= 2 && d >= 2 && c != d);
+      CHECK(r.find(keyHz(60)) >= 0 && r.find(keyHz(64)) >= 0);
+      CHECK_CLOSE(r.out[0], 4.0f, 1e-6);
+    }
+    {
+      TEST("voice limit dropped: the voices past it fade out with the steal fade, no click");
+      Rig<4> r;
+      const int FADE = r.vf->getFadeLength();
+      for(int k=0; k<4; ++k)
+	r.send(MidiMessage::note(0, 60 + 2*k, 100));
+      r.run(4); // every note past the fade length: their fades start at once
+      CHECK_CLOSE(r.out[0], 4.0f, 1e-6);
+      float last = r.out[Rig<4>::BLOCK-1];
+      r.vf->setVoiceLimit(2);
+      CHECK_EQUAL(r.held(), 2);
+      float step = 0;
+      for(int b=0; b<6; ++b){
+	r.run();
+	for(int k=0; k<Rig<4>::BLOCK; ++k){
+	  step = fmaxf(step, fabsf(r.out[k] - last));
+	  last = r.out[k];
+	}
+      }
+      // two raised-cosine fades together: at most 2 sin(pi/(2 FADE)) a sample
+      CHECK(step > 0);
+      CHECK(step <= 2*sinf(M_PI/(2*FADE)) + 1e-5f);
+      CHECK_CLOSE(r.out[0], 2.0f, 1e-6);
+      CHECK(!r.vf->isActive(2) && !r.vf->isActive(3));
+      CHECK(!r.voice[2].gated && !r.voice[3].gated);
+      CHECK(r.vf->isActive(0) && r.vf->isActive(1));
+      CHECK(r.voice[0].gated && r.voice[1].gated);
+      // the retired notes' note-offs change nothing; the kept ones still end
+      r.send(MidiMessage::note(0, 64, 0));
+      r.send(MidiMessage::note(0, 66, 0));
+      CHECK_EQUAL(r.held(), 2);
+      r.send(MidiMessage::note(0, 60, 0));
+      r.send(MidiMessage::note(0, 62, 0));
+      CHECK_EQUAL(r.held(), 0);
+      // and new notes stay within the limit
+      r.vf->setRingTime(0);
+      r.run();
+      r.send(MidiMessage::note(0, 72, 100));
+      r.send(MidiMessage::note(0, 74, 100));
+      r.send(MidiMessage::note(0, 76, 100));
+      r.run(4);
+      CHECK(!r.vf->isActive(2) && !r.vf->isActive(3));
+      CHECK_EQUAL(r.held(), 2);
+    }
+    {
+      TEST("voice limit dropped during a steal's fade: the voice fades to silence, then is free");
+      Rig<4> r;
+      for(int k=0; k<4; ++k)
+	r.send(MidiMessage::note(0, 60 + 2*k, 100));
+      r.run(4);
+      r.send(MidiMessage::note(0, 72, 100)); // steals voice 0's 60
+      r.vf->setVoiceLimit(4);
+      r.send(MidiMessage::note(0, 74, 100)); // steals voice 1's 62
+      CHECK(r.vf->getSlot(1).state == Rig<4>::Framework::Slot::FADING);
+      r.vf->setVoiceLimit(1);
+      r.run(4);
+      CHECK(!r.vf->isActive(1) && !r.vf->isActive(2) && !r.vf->isActive(3));
+      CHECK_EQUAL(r.voice[1].resets, 1); // 74 never started
+      CHECK_CLOSE(r.voice[0].frequency, keyHz(72), 0.01);
+      CHECK_EQUAL(r.held(), 1);
+      // raised mid-fade, a retiring voice given a note starts it at the fade's end
+      r.vf->setVoiceLimit(2);
+      r.send(MidiMessage::note(0, 76, 100));
+      r.vf->setVoiceLimit(1);
+      r.vf->setVoiceLimit(2);
+      r.send(MidiMessage::note(0, 77, 100));
+      r.run(6); // 76 sounds the fade length, then fades
+      CHECK_EQUAL(r.held(), 2);
+      CHECK(r.find(keyHz(77)) >= 0 && r.find(keyHz(77)) < 2);
+    }
+    {
+      TEST("voice limit with MPE: per-note bend, pressure and slide stay with their notes");
+      Rig<4> r;
+      r.mpeZone();
+      r.vf->setSmoothingTime(0);
+      r.vf->setVoiceLimit(2);
+      for(int k=0; k<4; ++k){
+	r.send(MidiMessage::note(1+k, 60 + 4*k, 100)); // channels 2 to 5
+	r.run(4);
+      }
+      int a = r.find(keyHz(68)), b = r.find(keyHz(72)); // channels 4 and 5
+      CHECK(a >= 0 && a < 2 && b >= 0 && b < 2 && a != b);
+      if(a >= 0 && b >= 0){
+	// a stolen note's channel reaches no voice
+	r.send(MidiMessage::pb(1, 2048));
+	r.send(MidiMessage::cp(1, 127));
+	r.run();
+	CHECK_CLOSE(r.voice[a].frequency, keyHz(68), 0.01);
+	CHECK_CLOSE(r.voice[b].frequency, keyHz(72), 0.01);
+	CHECK_EQUAL(r.voice[a].pressure + r.voice[b].pressure, 0);
+	r.send(MidiMessage::pb(3, 2048)); // channel 4, +12
+	r.send(MidiMessage::cp(3, 64));
+	r.send(MidiMessage::cc(3, MIDI_CC_FREQ_CUTOFF, 127));
+	r.run();
+	CHECK_CLOSE(r.voice[a].frequency, keyHz(80), 0.01);
+	CHECK_CLOSE(r.voice[a].pressure, 0.5f, 1e-6);
+	CHECK_CLOSE(r.voice[a].modulation, 1.0f, 1e-6);
+	CHECK_CLOSE(r.voice[b].frequency, keyHz(72), 0.01);
+	// raised: a new note on a free voice takes its own channel's values
+	r.vf->setVoiceLimit(4);
+	r.send(MidiMessage::pb(5, 2048)); // channel 6
+	r.send(MidiMessage::note(5, 50, 100));
+	r.run();
+	int c = r.find(keyHz(62));
+	CHECK(c >= 2);
+	CHECK_CLOSE(r.voice[a].frequency, keyHz(80), 0.01);
+	// dropped to 2: c fades with the controls it had; a and b keep their channels
+	r.vf->setVoiceLimit(2);
+	r.send(MidiMessage::pb(5, 0));
+	r.send(MidiMessage::pb(4, -8192)); // channel 5, -48
+	r.run();
+	if(c >= 0){
+	  CHECK_CLOSE(r.voice[c].frequency, keyHz(62), 0.01);
+	}
+	CHECK_CLOSE(r.voice[b].frequency, keyHz(24), 0.01);
+	CHECK_CLOSE(r.voice[a].frequency, keyHz(80), 0.01);
+	r.run(4);
+	CHECK(!r.vf->isActive(2) && !r.vf->isActive(3));
+	// the zone's bend still reaches the kept notes
+	r.send(MidiMessage::pb(0, 8191));
+	r.run();
+	CHECK_CLOSE(r.voice[a].frequency, keyHz(80 + 2*8191/8192.0f), 0.01);
+      }
     }
     {
       TEST("a voice released past its ring time starts at once and stops rendering");
