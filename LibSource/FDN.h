@@ -9,353 +9,11 @@
 #include "Mixer.h"
 #include "T60Filter.h"
 #include "DspHelpers.h"
-#include "RandomLFO.h"
 #include "VelvetMatrix.h"
-
-// Code that FDN types share, out of line so that one copy serves them all
-// (OWL2's PATCHRAM holds several), and not cloned per call site either:
-// the modulated reads, for every N, and the delay search, per N
-#if defined(__clang__)
-#define FDN_SHARED __attribute__((noinline)) inline
-#else
-#define FDN_SHARED __attribute__((noinline, noclone)) inline
-#endif
-
-/** The weights of a read at fraction f: Hermite or, if lagrange, Lagrange-3 (as DelayLine's) */
-static inline __attribute__((always_inline)) void fdnInterpolationWeights(float f, bool lagrange, float* w){
-  if(lagrange)
-    lagrange3Weights(f, w);
-  else
-    hermiteWeights(f, w);
-}
-
-/**
- * One line, data[mask + 1] with the next write at w: out[n] is the sample
- * at delay centre + o[n] (integer and fraction) from chunk sample n, whose
- * input is written at w + n, through Hermite or, if lagrange, Lagrange-3
- * weights
- */
-FDN_SHARED void fdnFractionalRead(const float* data, size_t mask, size_t w, float* out,
-                                                        int centre, const float* o, size_t len, bool lagrange){
-  for(size_t n = 0; n < len; ++n){
-    const float fl = floorf(o[n]);
-    const float f = o[n] - fl;
-    float k[4];
-    fdnInterpolationWeights(f, lagrange, k);
-    // the sample at delay base
-    const size_t b = w + n - (size_t)(centre + (int)fl);
-    out[n] = k[0] * data[(b + 1) & mask] + k[1] * data[b & mask]
-      + k[2] * data[(b - 1) & mask] + k[3] * data[(b - 2) & mask];
-  }
-}
-
-/**
- * One line's chunk of len <= 32 samples, control samples past the control
- * point whose offset was from, the next one's to, period samples apart:
- * the read at delay into out and, if fadeOut, the one at target into it
- */
-FDN_SHARED void fdnModulatedRead(DelayLine<NO_INTERPOLATION>* line, float* out, float* fadeOut,
-                                                       int delay, int target, float from, float to, size_t control,
-                                                       size_t period, size_t len, bool lagrange){
-  float o[32];
-  const float slope = (to - from) / (float)period;
-  for(size_t n = 0; n < len; ++n)
-    o[n] = from + slope * (float)(control + n);
-  const float* data = line->getData();
-  const size_t mask = line->getSize() - 1, w = line->getWriteIndex();
-  fdnFractionalRead(data, mask, w, out, delay, o, len, lagrange);
-  if(fadeOut)
-    fdnFractionalRead(data, mask, w, fadeOut, target, o, len, lagrange);
-}
-
-/**
- * The spans of n lines' offsets (the depth, or the offset already reached,
- * as far as the line holds: lo - 2 below and the line's size above the
- * delays lo .. hi, old and new) and their offsets clamped to them; returns
- * the chunk limit, bound less each span and the newer tap, at least 1
- */
-FDN_SHARED int fdnModulationSpans(size_t n, DelayLine<NO_INTERPOLATION>* const* lines,
-                                                        const int* delays, const int* target, float depth,
-                                                        float* span, float* from, float* to, int bound){
-  int limit = bound;
-  for(size_t i = 0; i < n; ++i){
-    const int lo = min(delays[i], target[i]), hi = max(delays[i], target[i]);
-    const float room = (float)max(0, min(lo - 2, (int)lines[i]->getSize() - 3 - hi));
-    const float reach = max(depth, max(fabsf(from[i]), fabsf(to[i])));
-    span[i] = min(reach, room);
-    from[i] = max(-span[i], min(span[i], from[i]));
-    to[i] = max(-span[i], min(span[i], to[i]));
-    limit = min(limit, lo - (int)ceilf(span[i]) - 1);
-  }
-  return max(limit, 1);
-}
-
-/**
- * The next control point of n lines: each offset moves towards depth
- * times its LFO, within its span, by at most step; true if depth is 0 and
- * every offset is 0 and was at the last point
- */
-FDN_SHARED bool fdnModulationStep(size_t n, RandomLFO* wander, const float* span,
-                                                        float* from, float* to, float depth, float step){
-  bool still = depth == 0;
-  for(size_t i = 0; i < n; ++i){
-    const float aim = max(-span[i], min(span[i], depth * wander[i].generate()));
-    from[i] = to[i];
-    to[i] += max(-step, min(step, aim - to[i]));
-    still = still && from[i] == 0 && to[i] == 0;
-  }
-  return still;
-}
-
-/**
- * Where, as a fraction of each octave band centre, fdnInterpolationLoss
- * takes the loss the line filters make up. The loss climbs steeply through
- * the top octaves (Hermite: 0.44 dB at 11 kHz, 1.5 at 16, 5.1 at 22), and
- * the filters' make-up follows the band centres smoothly, so made up at
- * the centres it overshoots in the lower half of each octave, whose slower
- * decay the octave's T60 follows: for T60s from 3 s at 31.25 Hz to 0.5 s at
- * 16 kHz the 16 kHz octave then decays 11-15% long. At 0.9 times the centre
- * the 8 and 16 kHz octaves land within 2.1% (calibrated at 0.3 ms, 2.5 Hz).
- */
-constexpr float FDN_LOSS_FREQUENCY = 0.9f;
-
-/**
- * The modulated reads' mean loss in dB per pass (positive) for each octave
- * band, at FDN_LOSS_FREQUENCY times its centre, into
- * loss[T60Filter::BANDS]: -20 log10 |H_f| averaged over the fractions f
- * that offsets spread evenly over [-depth, depth] samples pass through
- * (every fraction alike from a sample's depth up; near 0 and 1 only below
- * that). Above 0.45 sr, the loss at 0.45 sr.
- */
-FDN_SHARED void fdnInterpolationLoss(float sr, float depth, bool lagrange, float* loss){
-  constexpr size_t B = T60Filter::BANDS;
-  constexpr size_t K = 32;
-  float c1[B], s1[B], c2[B], s2[B];
-  for(size_t k = 0; k < B; ++k){
-    const float w = 2 * (float)M_PI * min(T60Filter::getBandFrequency(k) * FDN_LOSS_FREQUENCY, 0.45f * sr) / sr;
-    c1[k] = cosf(w);
-    s1[k] = sinf(w);
-    c2[k] = cosf(2 * w);
-    s2[k] = sinf(2 * w);
-    loss[k] = 0;
-  }
-  float total = 0;
-  for(size_t j = 0; j < K; ++j){
-    const float f = ((float)j + 0.5f) * (1.0f / K);
-    // how many whole-sample shifts of f lie in [-d, d]: 2 for every f at d = 1
-    const float d = min(depth, 1.0f);
-    const float count = max(0.0f, floorf(d - f) - ceilf(-d - f) + 1);
-    if(count == 0)
-      continue;
-    total += count;
-    float w[4];
-    fdnInterpolationWeights(f, lagrange, w);
-    for(size_t k = 0; k < B; ++k){
-      // H = w0 z + w1 + w2 / z + w3 / z^2 at z = e^jw
-      const float re = (w[0] + w[2]) * c1[k] + w[1] + w[3] * c2[k];
-      const float im = (w[0] - w[2]) * s1[k] - w[3] * s2[k];
-      loss[k] -= count * 10 * log10f(max(re * re + im * im, 1e-12f));
-    }
-  }
-  if(total > 0)
-    for(size_t k = 0; k < B; ++k)
-      loss[k] /= total;
-}
-
-/** The state of ModulatedFDN's reads; nothing for FDN's */
-template<size_t N, bool on>
-struct FDNModulation {
-  RandomLFO wander[N];
-  // each line's offset at the last control point and the next
-  float offsetFrom[N], offsetTo[N];
-  /** How far each line's offset may go: the depth, or what the line holds */
-  float span[N];
-  float depth = 0;
-  float maxStep = 0;
-  uint32_t seed = 0;
-  /** Samples since the last control point */
-  size_t control = 32;
-  bool active = false;
-  InterpolationMethod interpolation = HERMITE_INTERPOLATION;
-  /** Whether the line filters make up the interpolation's loss */
-  bool compensate = true;
-  /** The loss per pass the line filters make up, dB per band: 0 while the reads are integer */
-  float loss[T60Filter::BANDS] = {};
-  /**
-   * fdnInterpolationLoss() at the depth, capped at 1 sample (on which
-   * alone it depends; -1 for none yet) and interpolation it was last
-   * taken at: a depth that moves above 1 sample computes no loss
-   */
-  float lossDepth = -1;
-  InterpolationMethod lossInterpolation = HERMITE_INTERPOLATION;
-  float lossAt[T60Filter::BANDS];
-};
-template<size_t N>
-struct FDNModulation<N, false> {};
-
-/**
- * FDN's default delays and their search, which depend on N only: a template
- * of N alone, so that the FDNs of one N, whatever their filter, groups or
- * modulation, link one copy (see FDN for the delays and the rule)
- */
-template<size_t N>
-class FDNDelays {
-  static_assert(N == 4 || N == 8 || N == 16, "FDNDelays: N must be 4, 8 or 16");
-public:
-  /** The highest order of dependency the default delays avoid */
-  static constexpr int DEPENDENCY_ORDER = N == 4 ? 4 : N == 8 ? 3 : 2;
-  /** The most dependency tests getDefaultDelays(sr) makes before it settles for co-prime */
-  static constexpr int SEARCH_LIMIT = 4096;
-
-  /** The default delays at 48 kHz */
-  static const int* getDefaultDelays(){
-    static const int d4[] = {1231, 1627, 2243, 2909};
-    static const int d8[] = {1063, 1217, 1361, 1543, 1747, 1973, 2269, 2543};
-    static const int d16[] = {757, 769, 911, 1033, 1049, 1151, 1181, 1237,
-                              1277, 1291, 1447, 1523, 1637, 1721, 1801, 1973};
-    return N == 4 ? d4 : N == 8 ? d8 : d16;
-  }
-
-  /**
-   * The default delays at sr, N values: for each line, a prime within 5% of
-   * the 48 kHz delay times sr / 48000, nearest first, with the lines free of
-   * dependencies of order up to DEPENDENCY_ORDER (a depth-first search over
-   * the lines, of at most SEARCH_LIMIT tests); if the search fails, the
-   * nearest primes not yet taken. The 48 kHz table at 48 kHz. Other rates
-   * allocate (and free) scratch: for create(), not for the audio thread.
-   * Out of line, so that create() calls the one copy rather than inlining
-   * the search into every FDN instance.
-   */
-  static FDN_SHARED void getDefaultDelays(float sr, int* out){
-    const int* ref = getDefaultDelays();
-    if(sr == 48000.0f){
-      memcpy(out, ref, N * sizeof(int));
-      return;
-    }
-    const float ratio = sr / 48000.0f;
-    // every candidate is below the longest target + 5% + a prime gap
-    const size_t size = (size_t)(DEPENDENCY_ORDER * (ref[N - 1] * ratio * 1.05f + 512)) + 1;
-    uint16_t* ways = new uint16_t[size];
-    memset(ways, 0, size * sizeof(uint16_t));
-    ways[0] = 1;
-    // rank[i]: which of line i's candidates, nearest first, it tries
-    int rank[N] = {};
-    size_t i = 0;
-    int tests = 0;
-    while(i < N && tests < SEARCH_LIMIT){
-      const float t = ref[i] * ratio;
-      const int p = nearestPrime(t, max(2, (int)(0.05f * t)), rank[i]);
-      if(p == 0){
-        // line i is out of candidates: the line before takes its next one
-        if(i == 0)
-          break;
-        rank[i] = 0;
-        --i;
-        removeDelay(ways, size, out[i]);
-        continue;
-      }
-      ++rank[i];
-      if(taken(out, i, p))
-        continue;
-      out[i] = p;
-      addDelay(ways, size, p);
-      ++tests;
-      if(noDependency(out, i + 1, ways)){
-        if(++i < N)
-          rank[i] = 0;
-      }else{
-        removeDelay(ways, size, p);
-      }
-    }
-    if(i < N)
-      for(size_t j = 0; j < N; ++j){
-        int k = 0;
-        do
-          out[j] = nearestPrime(ref[j] * ratio, INT32_MAX, k++);
-        while(taken(out, j, out[j]));
-      }
-    delete[] ways;
-  }
-
-  /**
-   * Whether the delays m[0..n) have no dependency of order up to
-   * DEPENDENCY_ORDER: no sum of at most that many of them (repeats allowed)
-   * is a sum of any other multiset of them. ways: scratch of size values, at
-   * least DEPENDENCY_ORDER * max(m) + 1 (false if it is not).
-   */
-  static bool independent(const int* m, size_t n, uint16_t* ways, size_t size){
-    int top = 0;
-    for(size_t i = 0; i < n; ++i)
-      top = max(top, m[i]);
-    if((size_t)DEPENDENCY_ORDER * top >= size)
-      return false;
-    memset(ways, 0, size * sizeof(uint16_t));
-    ways[0] = 1;
-    for(size_t i = 0; i < n; ++i)
-      addDelay(ways, size, m[i]);
-    return noDependency(m, n, ways);
-  }
-
-private:
-  /** The rank-th prime nearest to t (0 the nearest; ties go down) within span of it, or 0 */
-  static int nearestPrime(float t, int span, int rank){
-    const int c = (int)(t + 0.5f);
-    for(int d = 0; d <= span; ++d){
-      int cand[2] = {c - d, c + d};
-      if(fabsf(cand[1] - t) < fabsf(cand[0] - t)){
-        cand[0] = c + d;
-        cand[1] = c - d;
-      }
-      for(int k = 0; k < (d ? 2 : 1); ++k)
-        if(isPrime(cand[k]) && rank-- == 0)
-          return cand[k];
-    }
-    return 0;
-  }
-  /*
-   * ways[s]: how many multisets of the delays added sum to s. Counts wrap
-   * at 2^16, but a sum of at most DEPENDENCY_ORDER delays is made of at most
-   * DEPENDENCY_ORDER * max / min of them, and with these spreads no count
-   * comes near it; the wrap keeps removeDelay() exact anyway.
-   */
-  static void addDelay(uint16_t* ways, size_t size, int m){
-    for(size_t s = m; s < size; ++s)
-      ways[s] += ways[s - m];
-  }
-  static void removeDelay(uint16_t* ways, size_t size, int m){
-    for(size_t s = size - 1; s >= (size_t)m; --s)
-      ways[s] -= ways[s - m];
-  }
-  /** No multiset of 1..DEPENDENCY_ORDER of m[0..n) has a sum with another multiset in ways */
-  static bool noDependency(const int* m, size_t n, const uint16_t* ways){
-    for(int k = 1; k <= DEPENDENCY_ORDER; ++k){
-      // non-decreasing indices
-      size_t idx[DEPENDENCY_ORDER] = {};
-      while(true){
-        int sum = 0;
-        for(int j = 0; j < k; ++j)
-          sum += m[idx[j]];
-        if(ways[sum] > 1)
-          return false;
-        int j = k - 1;
-        while(j >= 0 && idx[j] == n - 1)
-          --j;
-        if(j < 0)
-          break;
-        ++idx[j];
-        for(int l = j + 1; l < k; ++l)
-          idx[l] = idx[j];
-      }
-    }
-    return true;
-  }
-  static bool taken(const int* m, size_t n, int p){
-    for(size_t i = 0; i < n; ++i)
-      if(m[i] == p)
-        return true;
-    return false;
-  }
-};
+#include "FDNDelays.h"
+#include "FDNToneCorrector.h"
+#include "FDNCoupling.h"
+#include "FDNModulation.h"
 
 /**
  * A feedback delay network of N lines (Jot & Chaigne 1991): line i delays
@@ -371,16 +29,10 @@ private:
  * ShelfT60Filter, ThreeBandT60Filter or TwoStageT60Filter; the default is
  * the two-stage, the one accurate at every band).
  *
- * The tone corrector T (Jot 1992) undoes the colour the attenuation gives:
- * the energy the loop returns at f is the sum of its per-pass energies,
- * E(f) = mean over lines of g_i^2 / (1 - g_i^2) with g_i line i's gain at f,
- * which Jot approximates as proportional to T60(f). T has
- * |T(f)|^2 = E(1 kHz) / E(f) at the octave band centres, built from the
- * same filter design as the lines (a T60Filter with gains of
- * -10 log10(E(f) / Emin) dB, and a scalar make-up), so the energy of every
- * octave matches that of the 1 kHz octave. For the corrector, T60s are
- * clamped to MIN_T60 .. CORRECTOR_MAX_T60. setToneCorrection(false) leaves
- * it out (and saves two filters' cost).
+ * The tone corrector T (FDNToneCorrector.h) undoes the colour the
+ * attenuation gives, so that the energy of every octave matches that of
+ * the 1 kHz octave. setToneCorrection(false) leaves it out (and saves two
+ * filters' cost).
  *
  * Lossless mode bypasses the attenuation filters and the tone corrector:
  * with an orthogonal matrix the energy stored in the lines then holds to
@@ -403,29 +55,8 @@ private:
  * extra broadband gain per line, ramped, for a ducked or level-dependent
  * decay; at 1 (the default) the lines take no extra multiply.
  *
- * Default delays are primes (so pairwise co-prime) spread log-uniformly, with
- * a geometric standard deviation of 1.32-1.39 and no dependency of order up
- * to DEPENDENCY_ORDER (Schlecht & Habets 2017; Schlecht's thesis, eq. 5.33):
- * no q1 != q2 counts of line visits with q1.m = q2.m and sum(q1) <= order,
- * whatever sum(q2). Two echo paths then never land on the same sample
- * unless one of them visits more than `order` lines. The thesis asks for
- * order 2 at every N and 4 for N <= 8; 4 is out of reach at N = 8 with this
- * spread, so N = 8 avoids order 3. At 48 kHz they are:
- *
- * | N  | Delays (samples)                                                         | Mean    | Order |
- * |----|--------------------------------------------------------------------------|---------|-------|
- * | 4  | 1231 1627 2243 2909                                                      | 41.7 ms | 4 |
- * | 8  | 1063 1217 1361 1543 1747 1973 2269 2543                                  | 35.7 ms | 3 |
- * | 16 | 757 769 911 1033 1049 1151 1181 1237 1277 1291 1447 1523 1637 1721 1801 1973 | 27.0 ms | 2 |
- *
- * At other sample rates each delay is scaled by sr / 48 kHz and moved to a
- * prime within 5%, the nearest that keeps the set free of those
- * dependencies (getDefaultDelays(sr, out)): the same times in ms, and the
- * same rule, at 44.1-192 kHz. Below 44.1 kHz the shorter delays leave no
- * such set within 5%, and the delays are the nearest primes (co-prime,
- * the order not kept). The search costs nothing at 48 kHz; on the host,
- * 0.1 ms at 96 kHz, up to 17 ms at 44.1 kHz (N = 16) and up to 30 ms where
- * it fails (FDNBench).
+ * Default delays (FDNDelays.h): primes free of low-order dependencies,
+ * the same times in ms at 44.1-192 kHz.
  *
  * Default gains are +-1/sqrt(N) sign patterns with flat Hadamard spectra, so
  * the Hadamard matrix spreads the input over every line on the first pass;
@@ -469,58 +100,10 @@ private:
  * or setDelays(samples), which design for the delays then set.
  *
  * Modulated reads (ModulatedFDN<N, A, G>, that is FDN<N, A, G, true>;
- * setModulation(depth, rate), off at depth 0, the default): line i is read at m_i + o_i(n) with a fractional offset o_i that follows
- * depth times a RandomLFO of its own (smoothed random knots at rate Hz,
- * in [-1, 1]; each line seeded apart, setModulationSeed()), through a rate
- * limit of r samples per sample (setModulationRateLimit, or
- * setModulationMaxCents; 100 cents by default, as ModulatedDelay), so
- * every echo's pitch moves by at most |1200 log2(1 - r)| cents. Unlike a
- * crossfaded move, the read passes every sample at gain one, so the
- * modulation takes no energy from the loop; only the interpolation's
- * lowpass does (Hermite, the default, or Lagrange-3: both passive, |H| <=
- * 1). Over the fractions the offsets pass through, Hermite loses a mean
- * 0.008 dB per pass at 4 kHz, 0.12 dB at 8 kHz and 1.5 dB at 16 kHz
- * (Lagrange-3 0.010, 0.14, 1.9), against the 2-5 dB per pass of a 0.5-1 s
- * T60: left alone, the 16 kHz octave's T60 would fall 13-21% short. So the
- * line filters make up that mean loss (setModulationCompensation, on by
- * default): each band's per-pass gain is the T60's plus the loss just
- * below its centre (FDN_LOSS_FREQUENCY), at most 0 dB (a band the loss
- * would need gain for, a frozen one say, keeps 0 dB and decays by the
- * loss alone). The loss is the mean of -20 log10 |H| over the fractions of
- * offsets spread evenly over [-depth, depth] (fdnInterpolationLoss); for
- * T60s from 3 s at 31.25 Hz to 0.5 s at 16 kHz the 8 and 16 kHz octaves'
- * T60s then come within 2.1% of their targets. That holds for the
- * two-stage filters only, which set each band's gain: a one-pole, shelf
- * or three-band filter sets only DC, Nyquist (and the three-band's mid),
- * and its slope above 1 kHz is too gentle for the loss's rise through the
- * top octaves. Such filters make up the 8 kHz octave's loss alone
- * (MAKEUP_BAND), raising the Nyquist gain until the gain at 8 kHz is the
- * T60's plus the loss: for the T60s above, at 0.3 ms and 2.5 Hz, the 4
- * and 8 kHz octaves land within 2% of the unmodulated FDN's (three-band
- * at N = 8 and 16, one-pole and shelf at N = 16; 0.7-5.8% short with the
- * loss left alone), and the 16 kHz octave stays 14-23% short, near the
- * loss left alone (made up at Nyquist instead, 16 kHz lands but 4 and 8
- * kHz decay 12-47% long). Making it up costs nothing per sample (a
- * redesign takes up to five designs of an end-band line filter); a change
- * of depth or interpolation redesigns the filters, as setT60() does, only if it moves the loss by more than LOSS_TOLERANCE,
- * and once the reads are integer again the filters return to the T60s'
- * design. The loop stays passive (filter gains at most 0 dB, |H| <= 1 at
- * every fraction); a fraction's loss differs from the mean (at 16 kHz, 0
- * to 3.3 dB), which the passes average out. The attenuation filters are
- * designed for the centre delays m_i: the offsets, a fraction of a
- * millisecond, move a line's T60 by depth / m_i at most. Control points
- * fall every CONTROL samples of the stream, whatever the block size; the
- * offset ramps linearly between them, so the pitch is constant within a
- * control period. The offsets are clamped to what the line holds (at most
- * m_i - 2 below the centre, and the line's size above), and a chunk is
- * then at most m_i - ceil(depth) - 1 samples, as the read needs. A delay
- * fade reads both delays with the same offset. Depth 0 glides the offsets
- * back to 0 at the rate limit, then the integer reads take over: at depth
- * 0 a ModulatedFDN renders as the FDN, to the bit. It costs, per line and
- * sample, a 4-tap read and the offset ramp in place of the block copy, and
- * a RandomLFO step per CONTROL samples. FDN itself (Modulated false) holds
- * none of it, neither code nor state: OWL2's PATCHRAM fits several FDN
- * types, and every one would grow by about 1.4 kB.
+ * setModulation(depth, rate), off at depth 0, the default): FDNModulation.h.
+ * FDN itself (Modulated false) holds none of it, neither code nor state:
+ * OWL2's PATCHRAM fits several FDN types, and every one would grow by
+ * about 1.4 kB.
  *
  * Velvet feedback matrix (setVelvetMatrix(K, density); off by default;
  * Schlecht & Habets 2020): K VelvetMatrix stages of short delays and
@@ -544,27 +127,9 @@ private:
  * shortest delay (old or new while fading), so a delay of one sample works
  * (at one sample per chunk). Nothing is allocated outside create().
  *
- * Grouped FDN (G > 1, GroupedFDN; Das & Abel 2021, Das, Schlecht & De Sena
- * 2023): the lines split into G groups of M = N / G consecutive lines, each
- * a room with its own octave T60s (setGroupT60), so the response of coupled
- * rooms decays with G slopes ("chamber into hall"). The matrix is
- *
- *   A = (Phi (x) I_M) diag(M_1 .. M_G)
- *
- * each group mixed by its own M x M Mixer (or TVMatrix), then line j of
- * every group mixed with line j of the others by the G x G coupling matrix
- * Phi: A is orthogonal when Phi is, so lossless mode stays lossless.
- * setCoupling(angle) builds Phi as a cascade of rotations by angle between
- * neighbouring groups (0, the default, leaves the rooms apart; pi/4 at
- * G = 2 mixes them evenly); setCouplingMatrix() takes any Phi. A per-group
- * input gain and output gain scale the b and c of that group's lines:
- * input into the chamber only, say, and a listener position that moves
- * through the group output gains. Each line's filter is designed from its
- * group's T60s; the corrector sums every line's energy at its group's
- * T60s, which holds for equally fed, uncoupled groups and is an estimate
- * otherwise. The default delays are FDN<N>'s, so group 0 has the shortest
- * lines (the small room). The coupling costs G multiplies per line per
- * sample; G = 1 is FDN<N> as above.
+ * Grouped FDN (G > 1, GroupedFDN): the lines split into G groups of
+ * GROUP_SIZE, each a room with its own octave T60s, coupled by a G x G
+ * matrix (FDNCoupling.h). G = 1 is FDN<N> as above.
  *
  * Memory: line i takes the next power of two above m_i floats (the default
  * delays at 48 kHz: 48, 80 and 116 kB at N = 4, 8, 16, which land in SDRAM;
@@ -595,9 +160,9 @@ public:
   static constexpr size_t CHUNK = 32;
   /** The corrector's reference band, 1 kHz, whose level it keeps */
   static constexpr size_t REFERENCE_BAND = 5;
-  /** The T60 range the corrector designs for: a frozen band would need infinite correction */
-  static constexpr float CORRECTOR_MAX_T60 = 60.0f;
-  static constexpr float MIN_T60 = 1e-3f;
+  /** The T60 range the corrector designs for (FDNToneCorrector) */
+  static constexpr float CORRECTOR_MAX_T60 = FDNToneCorrector::MAX_T60;
+  static constexpr float MIN_T60 = FDNToneCorrector::MIN_T60;
   /** The highest order of dependency the default delays avoid */
   static constexpr int DEPENDENCY_ORDER = FDNDelays<N>::DEPENDENCY_ORDER;
   static constexpr size_t DEFAULT_FADE = 1024;
@@ -676,9 +241,8 @@ private:
   float* bufs[N];
   /** The incoming read while fading */
   float* fadeBuf;
-  // corrector make-up gain, ramped linearly over `gainLeft` samples
-  float gain, gainTarget, gainStep;
-  size_t gainLeft = 0;
+  /** The corrector's make-up gain */
+  FDNToneCorrector tone;
   size_t ramp = T60Filter::DEFAULT_RAMP;
   /** Whether the pending change redesigns the filters */
   bool pendingRedesign = true;
@@ -783,40 +347,18 @@ private:
   }
 
   /**
-   * Energy of one octave band of the response, relative across bands: line
-   * i returns g_i^2 + g_i^4 + ... = g_i^2 / (1 - g_i^2) of an echo's energy,
-   * g_i its per-pass gain there, averaged over the lines. For small losses
-   * this is proportional to T60 (Jot); at short T60s, the first pass's loss
-   * counts as well. Each line at band k's T60 of its group.
-   */
-  float bandEnergy(size_t k) const {
-    float e = 0;
-    for(size_t i = 0; i < N; ++i){
-      const float t60 = t60s[i / GROUP_SIZE][k];
-      const float t = t60 > MIN_T60 ? min(t60, CORRECTOR_MAX_T60) : MIN_T60;
-      float g2 = exp10f(T60Filter::gainDb(t, loopDelay(i), sr) / 10.0f);
-      e += g2 / max(1.0f - g2, 1e-9f);
-    }
-    return e;
-  }
-
-  /**
-   * The corrector's octave T60s for a T60Filter over a delay of sr samples
-   * (gain -60 / t60 dB), giving -10 log10(E(f) / Emin) dB; returns the
-   * make-up amplitude sqrt(E(1 kHz) / Emin).
+   * The corrector's octave T60s into t (FDNToneCorrector::design), from the
+   * energy of every line, each at its group's T60s; returns the make-up
+   * amplitude
    */
   float correctorDesign(float* t) const {
     float e[BANDS];
-    float bottom = 0;
     for(size_t k = 0; k < BANDS; ++k){
-      e[k] = bandEnergy(k);
-      bottom = k == 0 ? e[k] : min(bottom, e[k]);
+      e[k] = 0;
+      for(size_t i = 0; i < N; ++i)
+        e[k] += FDNToneCorrector::lineEnergy(t60s[i / GROUP_SIZE][k], loopDelay(i), sr);
     }
-    for(size_t k = 0; k < BANDS; ++k){
-      float db = 10.0f * log10f(e[k] / bottom);
-      t[k] = db > 0 ? 60.0f / db : INFINITY;
-    }
-    return sqrtf(e[REFERENCE_BAND] / bottom);
+    return FDNToneCorrector::design(e, REFERENCE_BAND, t);
   }
 
   /**
@@ -938,15 +480,8 @@ private:
   /** The decay gains, the corrector's T60s and its make-up gain, for the parameters now */
   void designCorrectorGains(bool snap){
     updateDecay(snap);
-    gainTarget = correctorDesign(correctorT60);
+    tone.setGain(correctorDesign(correctorT60), ramp, snap);
     correctorFresh = true;
-    if(snap || ramp == 0){
-      gain = gainTarget;
-      gainLeft = 0;
-    }else{
-      gainStep = (gainTarget - gain) / ramp;
-      gainLeft = ramp;
-    }
   }
 
   /**
@@ -1019,24 +554,6 @@ private:
   void finishStages(){
     while(stageLeft > 0 || slicing)
       stageStep(SIZE_MAX);
-  }
-
-  /** Scale by the make-up gain, ramping it; right may be NULL */
-  void applyGain(float* left, float* right, size_t len){
-    size_t n = 0;
-    for(; n < len && gainLeft > 0; ++n, --gainLeft){
-      gain += gainStep;
-      left[n] *= gain;
-      if(right)
-        right[n] *= gain;
-    }
-    if(gainLeft == 0)
-      gain = gainTarget;
-    for(size_t i = n; i < len; ++i)
-      left[i] *= gain;
-    if(right)
-      for(size_t i = n; i < len; ++i)
-        right[i] *= gain;
   }
 
   /**
@@ -1142,43 +659,6 @@ private:
   }
 
 
-  /** (Phi (x) I_M): line j of every group through Phi */
-  void couple(size_t len){
-    float m[G * G];
-    memcpy(m, phi, sizeof(m));
-    for(size_t j = 0; j < GROUP_SIZE; ++j){
-      float* p[G];
-      for(size_t h = 0; h < G; ++h)
-        p[h] = bufs[h * GROUP_SIZE + j];
-      if constexpr(G == 2){
-        float* __restrict a = p[0];
-        float* __restrict b = p[1];
-        for(size_t n = 0; n < len; ++n){
-          const float x = a[n], y = b[n];
-          a[n] = m[0] * x + m[1] * y;
-          b[n] = m[2] * x + m[3] * y;
-        }
-        continue;
-      }
-      float y[G][CHUNK];
-      for(size_t g = 0; g < G; ++g){
-        float* __restrict out = y[g];
-        const float* __restrict in = p[0];
-        const float k = m[g * G];
-        for(size_t n = 0; n < len; ++n)
-          out[n] = k * in[n];
-        for(size_t h = 1; h < G; ++h){
-          const float* __restrict x = p[h];
-          const float kh = m[g * G + h];
-          for(size_t n = 0; n < len; ++n)
-            out[n] += kh * x[n];
-        }
-      }
-      for(size_t g = 0; g < G; ++g)
-        memcpy(p[g], y[g], len * sizeof(float));
-    }
-  }
-
   void updateGains(){
     for(size_t i = 0; i < N; ++i){
       be[i] = b[i] * groupIn[i / GROUP_SIZE];
@@ -1251,7 +731,7 @@ private:
     }
     if constexpr(G > 1)
       if(coupled)
-        couple(len);
+        fdnCouple<G, GROUP_SIZE, CHUNK>(bufs, phi, len);
     for(size_t i = 0; i < N; ++i){
       float* s = bufs[i];
       const float bi = be[i];
@@ -1303,7 +783,7 @@ private:
             memcpy(dr, right + n, k * sizeof(float));
             corrector[1]->process(right + n, right + n, k);
           }
-          applyGain(left + n, stereo ? right + n : NULL, k);
+          tone.applyGain(left + n, stereo ? right + n : NULL, k);
           hold(left + n, dl, s + n, k);
           if(stereo)
             hold(right + n, dr, s + n, k);
@@ -1312,7 +792,7 @@ private:
         corrector[0]->process(left, left, len);
         if(stereo)
           corrector[1]->process(right, right, len);
-        applyGain(left, stereo ? right : NULL, len);
+        tone.applyGain(left, stereo ? right : NULL, len);
       }
     }
   }
@@ -1338,8 +818,6 @@ private:
       cr[i] = pr[i] == '+' ? g : -g;
     }
     updateGains();
-    gain = gainTarget = 1;
-    gainStep = 0;
     for(size_t i = 0; i < N; ++i){
       decayGain[i] = decayTarget[i] = 1;
       decayStep[i] = 0;
@@ -1410,17 +888,7 @@ public:
    */
   void setCoupling(float angle){
     float m[G * G];
-    for(size_t g = 0; g < G; ++g)
-      for(size_t h = 0; h < G; ++h)
-        m[g * G + h] = g == h ? 1 : 0;
-    const float c = cosf(angle), s = sinf(angle);
-    for(size_t g = 0; g + 1 < G; ++g)
-      for(size_t h = 0; h < G; ++h){
-        // rows g and g + 1 of R m
-        const float u = m[g * G + h], v = m[(g + 1) * G + h];
-        m[g * G + h] = c * u + s * v;
-        m[(g + 1) * G + h] = c * v - s * u;
-      }
+    fdnCouplingRotations<G>(angle, m);
     setCouplingMatrix(m);
   }
   const float* getCouplingMatrix() const {
@@ -1793,7 +1261,7 @@ public:
   }
   /** The corrector's make-up gain (target) */
   float getCorrectorGain() const {
-    return gainTarget;
+    return tone.getGain();
   }
   DelayLine<NO_INTERPOLATION>* getDelayLine(size_t i){
     return lines[i];
