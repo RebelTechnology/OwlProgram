@@ -3,8 +3,8 @@
 #include "WavFile.h"
 #include <string.h>
 #include "pdlang.h" // pdlang's ctx ABI, from the pdlang checkout's include/ (docs/STATE-ABI.md)
-#if PDLANG_CTX_ABI != 2
-#error "PdlangPatch is written for pdlang ctx ABI 2"
+#if PDLANG_CTX_ABI != 3
+#error "PdlangPatch is written for pdlang ctx ABI 3"
 #endif
 
 // Every pdlang object defines every entry point of pdlang.h, a stub for the ones its patch does not use
@@ -134,7 +134,9 @@ static void* align16(uint8_t* p){
 // Allocate the ctx and initialise it. The OWL heap is first fit, fastest memory first (on the Genius: ITCM, DTCM,
 // D1, then SDRAM), so allocating in STATE-ABI's order puts the hot state in fast memory and lets only large,
 // rarely touched buffers spill to SDRAM: the hot block first, then the control blocks, then the per-sample blocks
-// smallest first. -DPDLANG_FLAT_CTX, or a block count out of range, gets one flat allocation of pdlang_ctx_size() bytes.
+// smallest first, then the C externals heap (pdlang_heap_size() bytes, none for a patch without C externals).
+// -DPDLANG_FLAT_CTX, or a block count out of range, gets one flat allocation of pdlang_ctx_size() bytes (the blocks
+// and the heap after them).
 void PdlangPatch::allocateContext(){
 #ifdef PDLANG_FLAT_CTX
   int n = 0; // -DPDLANG_FLAT_CTX: one allocation, for comparison
@@ -175,8 +177,14 @@ void PdlangPatch::allocateContext(){
     bases[i] = align16(blockmem[k]);
   }
   nblocks = n;
+  uint32_t heapBytes = pdlang_heap_size();
+  void* heap = NULL;
+  if(heapBytes > 0){
+    blockmem[nblocks++] = new uint8_t[heapBytes + 15];
+    heap = align16(blockmem[nblocks - 1]);
+  }
   ctx = bases[0];
-  pdlang_init_blocks(bases, getSampleRate());
+  pdlang_init_blocks(bases, getSampleRate(), heap, heapBytes);
 }
 
 // the @owl parameters and buttons the patch declares, and its Channel-* host receives (pdlang_param_info)

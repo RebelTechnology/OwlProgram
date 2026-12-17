@@ -5,7 +5,7 @@
 //  - [s X @owl A..H/...]     : parameter out (name + ">"), (v-min)/(max-min)
 //  - [s X @owl B1..B8/Push]  : button out, on when normalised value > 0.5
 //  - [notein], [ctlin], [bendin], [touchin], [polytouchin], [pgmin]: MIDI input, hvcc's values
-// The pdlang ABI is pdlang's include/pdlang.h (docs/STATE-ABI.md), ctx ABI 2: messages address an entry by its
+// The pdlang ABI is pdlang's include/pdlang.h (docs/STATE-ABI.md), ctx ABI 3: messages address an entry by its
 // pdlang_param_info index. No generated header is needed.
 #ifndef __PdlangPatch_hpp__
 #define __PdlangPatch_hpp__
@@ -24,7 +24,7 @@ class PdlangPatch : public Patch {
   Map map[PDLANG_MAX_PARAMS];
   int nmap;
   char outnames[PDLANG_MAX_PARAMS][24];
-  uint8_t* blockmem[PDLANG_MAX_BLOCKS]; // the ctx blocks as allocated (unaligned)
+  uint8_t* blockmem[PDLANG_MAX_BLOCKS + 1]; // the ctx blocks and the C externals heap as allocated (unaligned)
   int nblocks;
   void* ctx;                            // the hot block, blocks[0]
   float* zeros;                         // the inputs beyond the device's channels
