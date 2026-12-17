@@ -185,9 +185,12 @@ public:
  * lowpass at fc removes it. The phases are exact: no table interpolation.
  *
  * down() then up() delays by 2 HALF internal samples (getLatency()), linear
- * phase. Cost per fs sample: about 2 HALF (1 + q / p) multiply-adds.
- * Memory: 2 HALF maxP + 1 floats of kernel, about 2 HALF maxP / MAX_Q fs
- * samples of input history and HISTORY internal samples.
+ * phase. Cost per fs sample: about 2 HALF (1 + q / p) multiply-adds; at an
+ * integer ratio (q = 1) down() folds the symmetric kernel, HALF (1 + 2 / p)
+ * multiplies. Each sum runs in two halves, so the adds don't wait on each
+ * other. Memory: 2 HALF maxP + 1 floats of kernel, about 4 HALF maxP / MAX_Q
+ * fs samples of input history and 2 HISTORY internal samples (each history
+ * written twice, so that a read never wraps).
  */
 class SpringTankResampler {
 public:
@@ -197,8 +200,8 @@ public:
 
 private:
   float* kernel;   // 2 H + 1 points, H = HALF p, unit sum
-  float* input;
-  float* internal;
+  float* input;    // input[i] = input[i + inputMask + 1]
+  float* internal; // internal[i] = internal[i + HISTORY]
   size_t inputMask;
   size_t inputPos;
   uint32_t written;  // internal samples given to up()
@@ -237,8 +240,8 @@ private:
   SpringTankResampler(int32_t maxP, size_t inputSize):
     maxP(maxP), p(1), q(1) {
     kernel = new float[2 * HALF * maxP + 1];
-    input = new float[inputSize];
-    internal = new float[HISTORY];
+    input = new float[2 * inputSize];
+    internal = new float[2 * HISTORY];
     inputMask = inputSize - 1;
     design();
     reset();
@@ -290,8 +293,8 @@ public:
   }
 
   void reset(){
-    memset(input, 0, (inputMask + 1) * sizeof(float));
-    memset(internal, 0, HISTORY * sizeof(float));
+    memset(input, 0, 2 * (inputMask + 1) * sizeof(float));
+    memset(internal, 0, 2 * HISTORY * sizeof(float));
     inputPos = 0;
     written = 0;
     newest = (uint32_t)-1;
@@ -301,18 +304,38 @@ public:
 
   /** n fs samples in, the internal samples out (at most n): their count */
   size_t down(const float* in, float* out, size_t n){
-    const int32_t h2 = 2 * HALF * p;
+    const int32_t h = HALF * p, h2 = 2 * h;
+    const size_t size = inputMask + 1;
     const float gain = (float)q;
     size_t m = 0;
     for(size_t i = 0; i < n; ++i){
       inputPos = (inputPos + 1) & inputMask;
-      input[inputPos] = in[i];
+      input[inputPos] = input[inputPos + size] = in[i];
       if(downPhase < q){
-        float s = 0;
-        size_t j = inputPos;
-        for(int32_t k = downPhase; k <= h2; k += q, --j)
-          s += input[j & inputMask] * kernel[k];
-        out[m++] = gain * s;
+        // x[-j]: the input j samples before the newest
+        const float* x = input + inputPos + size;
+        float s0 = 0, s1 = 0;
+        if(q == 1){
+          // the phase is always 0, and taps k and 2 h - k weigh alike
+          const float* y = x - h2;
+          int32_t k = 0;
+          for(; k + 1 < h; k += 2){
+            s0 += kernel[k] * (x[-k] + y[k]);
+            s1 += kernel[k + 1] * (x[-k - 1] + y[k + 1]);
+          }
+          if(k < h)
+            s0 += kernel[k] * (x[-k] + y[k]);
+          s0 += kernel[h] * x[-h];
+        }else{
+          int32_t k = downPhase;
+          for(; k + q <= h2; k += 2 * q, x -= 2){
+            s0 += x[0] * kernel[k];
+            s1 += x[-1] * kernel[k + q];
+          }
+          if(k <= h2)
+            s0 += x[0] * kernel[k];
+        }
+        out[m++] = gain * (s0 + s1);
         downPhase += p;
       }
       downPhase -= q;
@@ -324,19 +347,26 @@ public:
   void up(const float* in, size_t m, float* out, size_t n){
     const int32_t h2 = 2 * HALF * p;
     const float gain = (float)p;
-    for(size_t j = 0; j < m; ++j)
-      internal[(written++) & (HISTORY - 1)] = in[j];
+    for(size_t j = 0; j < m; ++j){
+      size_t w = (written++) & (HISTORY - 1);
+      internal[w] = internal[w + HISTORY] = in[j];
+    }
     for(size_t i = 0; i < n; ++i){
       upPhase += q;
       while(upPhase >= p){
         upPhase -= p;
         newest++;
       }
-      float s = 0;
-      uint32_t j = newest;
-      for(int32_t k = upPhase; k <= h2; k += p, --j)
-        s += internal[j & (HISTORY - 1)] * kernel[k];
-      out[i] = gain * s;
+      const float* x = internal + (newest & (HISTORY - 1)) + HISTORY;
+      float s0 = 0, s1 = 0;
+      int32_t k = upPhase;
+      for(; k + p <= h2; k += 2 * p, x -= 2){
+        s0 += x[0] * kernel[k];
+        s1 += x[-1] * kernel[k + p];
+      }
+      if(k <= h2)
+        s0 += x[0] * kernel[k];
+      out[i] = gain * (s0 + s1);
     }
   }
 
@@ -369,8 +399,9 @@ public:
  * and lengthens a modulated loop's decay by about 10%.
  *
  * The taps reach 3 samples newer than the delay: delays from 4 up.
- * Memory: 8 PHASES + 2 floats. Cost per output: 8 multiply-adds and 8
- * weight interpolations.
+ * Memory: 16 PHASES floats, each phase's 8 weights and their 8 steps to
+ * the next phase. Cost per output: 16 multiply-adds (8 to interpolate the
+ * weights); a second tap read with the same weights, 8 more.
  */
 class SpringTankSincRead {
 public:
@@ -379,15 +410,18 @@ public:
   static constexpr float MIN_DELAY = TAPS / 2;
 
 private:
-  float* table; // h((j - TAPS / 2 PHASES) / PHASES), j in [0, TAPS PHASES + 1]
+  // phase j: table[2 TAPS j + k] = h(t), t = TAPS / 2 - 1 - k + j / PHASES,
+  // and table[2 TAPS j + TAPS + k] its step to phase j + 1
+  float* table;
 
   SpringTankSincRead(){
     const int32_t n = TAPS * PHASES;
-    table = new float[n + 2];
+    // h((i - TAPS / 2 PHASES) / PHASES), i in [0, TAPS PHASES]
+    float* h = new float[n + 1];
     const float beta = 0.1102f * (60 - 8.7f);
-    float i0 = 1, term = 1, h = 0.25f * beta * beta;
+    float i0 = 1, term = 1, b = 0.25f * beta * beta;
     for(int k = 1; k < 50 && term > 1e-9f * i0; ++k){
-      term *= h / ((float)k * k);
+      term *= b / ((float)k * k);
       i0 += term;
     }
     for(int32_t j = 0; j <= n; ++j){
@@ -399,9 +433,27 @@ private:
         e *= q / ((float)k * k);
         w += e;
       }
-      table[j] = (j == n / 2 ? 1 : sinf((float)M_PI * t) / ((float)M_PI * t)) * w / i0;
+      h[j] = (j == n / 2 ? 1 : sinf((float)M_PI * t) / ((float)M_PI * t)) * w / i0;
     }
-    table[n + 1] = 0;
+    table = new float[2 * TAPS * PHASES];
+    for(int32_t j = 0; j < PHASES; ++j){
+      for(int32_t k = 0; k < TAPS; ++k){
+        const float* t = h + j + (TAPS - 1 - k) * PHASES;
+        table[2 * TAPS * j + k] = t[0];
+        table[2 * TAPS * j + TAPS + k] = t[1] - t[0];
+      }
+    }
+    delete[] h;
+  }
+
+  /** sum of w[k] data[b - k]: two halves, so the adds don't wait on each other */
+  static float dot(const float* w, const float* data, size_t b, size_t mask){
+    float s0 = 0, s1 = 0;
+    for(int32_t k = 0; k < TAPS; k += 2){
+      s0 += w[k] * data[(b - k) & mask];
+      s1 += w[k + 1] * data[(b - k - 1) & mask];
+    }
+    return s0 + s1;
   }
 
 public:
@@ -412,6 +464,16 @@ public:
    */
   void read(const DelayLine<NO_INTERPOLATION>& line, float* out, size_t len,
             DelayTime begin, DelayTime end) const {
+    read(line, out, NULL, 0, len, begin, end);
+  }
+
+  /**
+   * read(), and also into near the same ramp nearer by offset samples
+   * (offset whole samples less delay, from MIN_DELAY up): the two share
+   * their weights, so the second costs 8 multiply-adds
+   */
+  void read(const DelayLine<NO_INTERPOLATION>& line, float* out, float* near, size_t offset,
+            size_t len, DelayTime begin, DelayTime end) const {
     const float* data = const_cast<DelayLine<NO_INTERPOLATION>&>(line).getData();
     const size_t mask = line.getSize() - 1;
     const float step = end.difference(begin) / len;
@@ -422,13 +484,15 @@ public:
       float position = d.fraction * PHASES;
       int32_t j = (int32_t)position;
       float frac = position - j;
-      size_t b = index + i - d.samples;
-      float s = 0;
-      for(int32_t k = 1 - TAPS / 2; k <= TAPS / 2; ++k){
-        const float* t = table + j + (TAPS / 2 - k) * PHASES;
-        s += (t[0] + frac * (t[1] - t[0])) * data[(b - k) & mask];
-      }
-      out[i] = s;
+      const float* t = table + 2 * TAPS * j;
+      float w[TAPS];
+      for(int32_t k = 0; k < TAPS; ++k)
+        w[k] = t[k] + frac * t[TAPS + k];
+      // w[k] weighs the sample at delay D + k + 1 - TAPS / 2
+      size_t b = index + i - d.samples + TAPS / 2 - 1;
+      out[i] = dot(w, data, b, mask);
+      if(near)
+        near[i] = dot(w, data, b + offset, mask);
       d.fraction += step;
       d.normalise();
     }
@@ -682,7 +746,9 @@ public:
  * fs q / p, the ratio nearest fs / (4 fc) with q <= 16, so setFc() lands
  * within about 1% of the request (4307.7 Hz for 4300; 3000 and 5000 Hz
  * exact). A SpringTankResampler takes the drip's output down to fi and the
- * loop's output back up; the lowpass at fc stays at fs. The chirp is the
+ * loop's output back up; the lowpass at fc stays at fs, or runs at fi
+ * before the resampler (setInternalLowpass(), a third of its cost at
+ * 4000 Hz, a slightly different response near fc). The chirp is the
  * full-rate formula's for the fc in use, without the fractional stretch's
  * error. The loop's delay line is read through a SpringTankSincRead, flat
  * up to fc while the delay moves, so the loop stays allpass: no crossover
@@ -690,9 +756,11 @@ public:
  * 0.35 dB at fc, 0.2 dB at a 56 ms period, so the octave at fc rings
  * shorter); setReadLoss() puts that loss back. The output reads a second
  * tap of the line, nearer by the resampler's latency, so the first arrival
- * still comes one period after the input. Per fs sample the 100-section cascade costs 100 fi / fs
- * multiplies (36 at 4300 Hz) instead of 200, the resampler about 24
- * multiply-adds and the two sinc reads about 12. Its line holds
+ * still comes one period after the input; the two reads share their
+ * weights. Per fs sample the 100-section cascade costs 100 fi / fs
+ * multiplies (36 at 4300 Hz) instead of 200, the resampler about 25
+ * multiply-adds (19 at an integer ratio, 4000 Hz at 48 kHz) and the two
+ * sinc reads about 9. Its line holds
  * maxPeriod fs / 2 samples: fc runs from minFc to fs / 8.
  *
  * Wide-band crossover form (create()'s or createDownsampled()'s crossover
@@ -714,9 +782,9 @@ public:
  * two at or above ceil(fs / (2 minFc)) + 1, and 12 (M_hf + 1) bytes; then
  * 4 maxPeriod fs and 4 maxPeriod fs / 2.3 bytes, rounded up to powers of
  * two. Downsampled: 20 (M_lf + 1) bytes of low cascade, the resampler's
- * kernel (192 fs / minFc + 4 bytes, 4.6 KB at 2000 Hz) and the sinc
- * reader's table (2 KB), and a low line of 2 maxPeriod fs bytes (rounded
- * up to a power of two). The crossover form: 20 (M_hf / 2 + 1) bytes of
+ * kernel (192 fs / minFc + 4 bytes, 4.6 KB at 2000 Hz) and histories
+ * (1.5 KB at 2000 Hz), the sinc reader's table (4 KB), and a low line of
+ * 2 maxPeriod fs bytes (rounded up to a power of two). The crossover form: 20 (M_hf / 2 + 1) bytes of
  * cascade and 4 bytes per sample of its delay (the power of two above
  * M_hf + 8), for the 12 (M_hf + 1) of the stretch-1 cascade.
  */
@@ -771,6 +839,8 @@ private:
   float loss1, loss2;
   // the wide-band branch's crossover form, or NULL
   SpringTankCrossover* crossover;
+  // the downsampled branch's lowpass runs at fi (setInternalLowpass())
+  bool internalLowpass;
 
   float shortestDelay() const {
     return CHUNK + depth + Line::min_delay + 1;
@@ -822,6 +892,15 @@ private:
     b.target = min(max(d, shortestDelay()), maximum);
   }
 
+  void configureLowpass(){
+    const float rate = internalLowpass ? sr * ratio : sr;
+    for(size_t i = 0; i < LOWPASS_STAGES; ++i){
+      // Butterworth: Q = 1 / (2 sin((2i + 1) pi / 16)) for the 8th order
+      float q = 1 / (2 * sinf((2 * i + 1) * (float)M_PI / (4 * LOWPASS_STAGES)));
+      lowpass->getFilterStage(i).setLowPass(fc, q, rate);
+    }
+  }
+
   void configure(){
     if(resampler)
       configureDownsampled();
@@ -865,9 +944,7 @@ private:
       DelayTime begin(b.delay.samples - (int32_t)m, b.delay.fraction);
       DelayTime next(end.samples - (int32_t)m, end.fraction);
       float v[CHUNK];
-      sinc->read(*fine, v, m, begin, next);
-      sinc->read(*fine, y, m, DelayTime(begin.samples - tap, begin.fraction),
-                 DelayTime(next.samples - tap, next.fraction));
+      sinc->read(*fine, v, y, tap, m, begin, next);
       const float g = b.gain;
       for(size_t i = 0; i < m; ++i)
         v[i] = x[i] + g * v[i];
@@ -902,7 +979,7 @@ public:
     sr(sr), lowpass(lowpass), fc(4300), period(0.056f), decay(2), drip(0),
     highLevel(0.0316f), depth(8 * sr / 48000), rate(100), dripLp(0), lfoChunk(0),
     resampler(resampler), fine(fine), sinc(sinc), ratio(1), minFc(minFc),
-    readLoss(false), lossB(0), loss1(0), loss2(0), crossover(crossover) {
+    readLoss(false), lossB(0), loss1(0), loss2(0), crossover(crossover), internalLowpass(false) {
     if(crossover)
       highCascade = crossover->getCascade();
     if(resampler)
@@ -944,11 +1021,7 @@ public:
       low.cascade->setStretch(sr / (2 * hz));
       fc = sr / (2 * low.cascade->getStretch());
     }
-    for(size_t i = 0; i < LOWPASS_STAGES; ++i){
-      // Butterworth: Q = 1 / (2 sin((2i + 1) pi / 16)) for the 8th order
-      float q = 1 / (2 * sinf((2 * i + 1) * (float)M_PI / (4 * LOWPASS_STAGES)));
-      lowpass->getFilterStage(i).setLowPass(fc, q, sr);
-    }
+    configureLowpass();
     configure();
   }
 
@@ -1097,6 +1170,29 @@ public:
     return readLoss;
   }
 
+  /**
+   * The downsampled branch's lowpass at fi, on the loop's output tap
+   * before the resampler's up(), rather than at fs after it (off by
+   * default; no effect at full rate): q / p of its cost (a third at
+   * 4000 Hz). It is the bilinear Butterworth at fc = fi / 4 rather than at
+   * fc of fs: the same -3 dB at fc, less loss below (0.33 dB at 0.9 fc
+   * for 0.70 at fs = 12 fc), steeper above, with no response from fi / 2
+   * up, where the fs lowpass leaves -48 dB at 2 fc. A change clears the
+   * lowpass's state.
+   */
+  void setInternalLowpass(bool on){
+    if(resampler && on != internalLowpass){
+      internalLowpass = on;
+      configureLowpass();
+      FloatArray s = lowpass->getState();
+      memset(s.getData(), 0, s.getSize() * sizeof(float));
+    }
+  }
+
+  bool getInternalLowpass() const {
+    return internalLowpass;
+  }
+
   /** The loss filter's b (0 with the loss off) */
   float getReadLossCoefficient() const {
     return readLoss ? lossB : 0;
@@ -1142,23 +1238,29 @@ public:
       }
       const float emphasis = 3 * drip;
       const float drive = 0.25f + 3.75f * drip;
+      const float undrive = 1 / drive;
       const float c = dripCoefficient;
       for(size_t i = 0; i < n; ++i){
         dripLp += c * (in[i] - dripLp);
         float v = drive * (in[i] + emphasis * (in[i] - dripLp));
         // cubic soft clip: unity slope at 0, 1 from 1.5 up
-        v = v > 1.5f ? 1.0f : v < -1.5f ? -1.0f : v - (4.0f / 27) * v * v * v;
-        x[i] = v / drive;
+        v = min(max(v, -1.5f), 1.5f);
+        v -= (4.0f / 27) * v * v * v;
+        x[i] = v * undrive;
       }
       if(resampler){
         float xi[CHUNK], yi[CHUNK];
         size_t m = resampler->down(x, xi, n);
         processDownsampled(xi, yi, m);
+        if(internalLowpass)
+          lowpass->process(yi, yi, m);
         resampler->up(yi, m, yl, n);
+        if(!internalLowpass)
+          lowpass->process(yl, yl, n);
       }else{
         processBranch(low, x, yl, n);
+        lowpass->process(yl, yl, n);
       }
-      lowpass->process(yl, yl, n);
       if(high.cascade){
         processBranch(high, x, yh, n, crossover);
         const float h = highLevel;

@@ -119,12 +119,12 @@ public:
     tankImpulse(t, h, n, 32, 0.01f);
   }
 
-  // The tank's 8th-order Butterworth at fc: its impulse response
-  static void lowpassImpulse(float fc, float* h, size_t n){
-    BiquadFilter* lp = BiquadFilter::create(SR, SpringTank::LOWPASS_STAGES);
+  // The tank's 8th-order Butterworth at fc, at rate sr: its impulse response
+  static void lowpassImpulse(float fc, float* h, size_t n, float sr = SR){
+    BiquadFilter* lp = BiquadFilter::create(sr, SpringTank::LOWPASS_STAGES);
     for(size_t i = 0; i < SpringTank::LOWPASS_STAGES; ++i){
       float q = 1 / (2 * sinf((2 * i + 1) * (float)M_PI / (4 * SpringTank::LOWPASS_STAGES)));
-      lp->getFilterStage(i).setLowPass(fc, q, SR);
+      lp->getFilterStage(i).setLowPass(fc, q, sr);
     }
     memset(h, 0, n * sizeof(float));
     h[0] = 1;
@@ -162,16 +162,25 @@ public:
     SpringTankResampler::destroy(r);
   }
 
-  /** The downsampled tank's one pass against the formula and the lowpass, and the full-rate tank's */
-  void checkDownsampled(float request, float gdTol, double fullTol){
+  /**
+   * The downsampled tank's one pass against the formula and the lowpass, and
+   * the full-rate tank's; internal: its lowpass at fi (setInternalLowpass())
+   */
+  void checkDownsampled(float request, float gdTol, double fullTol, bool internal = false){
     const size_t n = 1 << 15;
     float* h = new float[n];
     float* lp = new float[n];
+    float* lpi = new float[n];
     float* full = new float[n];
     SpringTank* t = SpringTank::createDownsampled(SR, 100, 0);
+    t->setInternalLowpass(internal);
+    CHECK_EQUAL(t->getInternalLowpass(), internal);
     onePass(t, request, h, n);
     float fc = t->getFc();
     lowpassImpulse(fc, lp, n);
+    // the tank's own lowpass: at fs, or at fi, where w is w / ratio
+    const double r = internal ? t->getRatio() : 1;
+    lowpassImpulse(fc, lpi, n, SR * r);
     SpringTank* f = SpringTank::create(SR, 100, 0);
     onePass(f, fc, full, n);
     StretchedAllpassCascade* c = t->getCascade();
@@ -181,9 +190,9 @@ public:
     double worstDb = 0, worstGd = 0, worstFull = 0;
     for(int j = 1; j <= 18; ++j){
       double w = 2 * M_PI * fc * j / 20 / SR;
-      worstDb = max(worstDb, fabs(magnitudeDb(h, n, w) + 40 - magnitudeDb(lp, n, w)));
+      worstDb = max(worstDb, fabs(magnitudeDb(h, n, w) + 40 - magnitudeDb(lpi, n, w / r)));
       double lpd = groupDelay(lp, n, w);
-      double measured = groupDelay(h, n, w) - lpd - line;
+      double measured = groupDelay(h, n, w) - groupDelay(lpi, n, w / r) / r - line;
       double expected = 100 * k * (1 - a * a) / (1 + 2 * a * cos(w * k) + a * a);
       worstGd = max(worstGd, fabs(measured / expected - 1));
       double reference = groupDelay(full, n, w) - lpd - line;
@@ -198,6 +207,7 @@ public:
     SpringTank::destroy(f);
     delete[] h;
     delete[] lp;
+    delete[] lpi;
     delete[] full;
   }
 
@@ -570,6 +580,31 @@ public:
       checkResampler(2000, 6, 1);
     }
     {
+      TEST("SpringTankSincRead: a paired read is the two reads");
+      DelayLine<NO_INTERPOLATION>* line = DelayLine<NO_INTERPOLATION>::create(1024);
+      SpringTankSincRead* s = SpringTankSincRead::create();
+      RandomSource rng(3);
+      float x[16], a[16], b[16], pa[16], pb[16];
+      bool same = true;
+      float d = 300.2f;
+      for(int k = 0; k < 200; ++k){
+        DelayTime begin(d), end(d + 0.77f);
+        s->read(*line, a, 16, begin, end);
+        s->read(*line, b, 16, DelayTime(begin.samples - 12, begin.fraction),
+                DelayTime(end.samples - 12, end.fraction));
+        s->read(*line, pa, pb, 12, 16, begin, end);
+        for(size_t i = 0; i < 16; ++i)
+          same = same && a[i] == pa[i] && b[i] == pb[i];
+        for(size_t i = 0; i < 16; ++i)
+          x[i] = rng.nextBipolar();
+        line->write(x, 16);
+        d += 0.77f;
+      }
+      CHECK(same);
+      SpringTankSincRead::destroy(s);
+      DelayLine<NO_INTERPOLATION>::destroy(line);
+    }
+    {
       TEST("SpringTank downsampled: rates, Fc and period settings");
       SpringTank* t = SpringTank::createDownsampled(SR, 100, 200);
       t->setFc(4300);
@@ -597,6 +632,67 @@ public:
       checkDownsampled(3000, 0.001f, 0.001);
       checkDownsampled(4300, 0.001f, 0.03);
       checkDownsampled(5000, 0.001f, 0.03);
+    }
+    {
+      TEST("SpringTank downsampled, internal lowpass: allpass below fc, the full-rate chirp");
+      checkDownsampled(3000, 0.001f, 0.001, true);
+      checkDownsampled(4000, 0.001f, 0.03, true);
+      checkDownsampled(4300, 0.001f, 0.03, true);
+    }
+    {
+      TEST("SpringTank internal lowpass: block lengths agree, first arrival one period after the input, the fs lowpass's response near");
+      const size_t n = 6000;
+      float* ref = new float[n];
+      float* y = new float[n];
+      SpringTank* t = SpringTank::createDownsampled(SR, 40, 60);
+      t->setInternalLowpass(true);
+      t->setReadLoss(true);
+      t->setModulation(0, 0);
+      t->setPeriod(0.03f);
+      t->setDrip(0.5f);
+      t->reset();
+      tankImpulse(t, ref, n, 32, 0.9f);
+      const size_t lens[] = {1, 7, 16, 33, 64, 128};
+      for(size_t len : lens){
+        t->reset();
+        tankImpulse(t, y, n, len, 0.9f);
+        float diff = 0;
+        for(size_t i = 0; i < n; ++i)
+          diff = max(diff, fabsf(y[i] - ref[i]));
+        CHECK(diff < 1e-5f);
+        if(diff >= 1e-5f)
+          debugMessage("block length, max difference", (float)len, diff);
+      }
+      SpringTank::destroy(t);
+      // the full-rate tank has no internal rate
+      t = SpringTank::create(SR, 10, 0);
+      t->setInternalLowpass(true);
+      CHECK(!t->getInternalLowpass());
+      SpringTank::destroy(t);
+      t = SpringTank::createDownsampled(SR, 100, 0);
+      const size_t m = 1 << 15;
+      float* h = new float[m];
+      float* hf = new float[m];
+      onePass(t, 4000, hf, m);
+      t->setInternalLowpass(true);
+      onePass(t, 4000, h, m);
+      CHECK_CLOSE(groupDelay(h, m, 0) / SR, 0.0502, 0.0003);
+      // up to 0.9 fc, within 0.4 dB of the fs lowpass (less loss: 0.33 dB for 0.70); above, steeper
+      double worst = 0;
+      for(int j = 1; j <= 18; ++j){
+        double w = 2 * M_PI * 4000 * j / 20 / SR;
+        worst = max(worst, fabs(magnitudeDb(h, m, w) - magnitudeDb(hf, m, w)));
+      }
+      CHECK(worst < 0.4);
+      double w2 = 2 * M_PI * 6000 / SR;
+      CHECK(magnitudeDb(h, m, w2) < magnitudeDb(hf, m, w2) - 3);
+      if(worst >= 0.4)
+        debugMessage("internal against the fs lowpass below 0.9 fc, dB", (float)worst);
+      SpringTank::destroy(t);
+      delete[] ref;
+      delete[] y;
+      delete[] h;
+      delete[] hf;
     }
     {
       TEST("SpringTank downsampled: first arrival one period after the input, at DC");
