@@ -1147,7 +1147,8 @@ public:
    * 2 sr / (pi hz) samples at DC: 76 at 400 Hz and 48 kHz) the line
    * filters make up: they are redesigned (as for setT60()) when the split
    * changes while time-varying, and when the mode changes while it is
-   * set. The static mode ignores it; values at or below 0 turn it off,
+   * set (a value already set does nothing). The static mode ignores it;
+   * values at or below 0 turn it off,
    * above 0.45 sr are 0.45 sr. The spin's angles come from the TVMatrix's
    * rate, spread and depth, from angle 0 at reset(): turning the split on
    * or off while spinning steps the matrix. It costs, per frame, a
@@ -1156,8 +1157,10 @@ public:
    * and the angle's step, in place of the TVMatrix.
    */
   void setCrossover(float hz){
-    const float was = crossover;
-    crossover = hz > 0 ? min(hz, 0.45f * sr) : 0.0f;
+    const float to = hz > 0 ? min(hz, 0.45f * sr) : 0.0f;
+    if(to == crossover)
+      return;
+    crossover = to;
     if(crossover > 0){
       for(size_t g = 0; g < G; ++g)
         split[g].setCrossover(crossover, sr);
@@ -1165,7 +1168,7 @@ public:
         splitDelay[k] = split[0].getGroupDelay(T60Filter::getBandFrequency(k), sr);
       runSplit = splitProcess;
     }
-    if(timeVarying && (crossover > 0 || was > 0))
+    if(timeVarying)
       redesign(false);
   }
   float getCrossover() const {
