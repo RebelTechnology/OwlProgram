@@ -5,7 +5,7 @@
  * Unit tests for VoiceFramework (VoiceFramework.h): MPE routing of per-note
  * bend, pressure and slide with their smoothing, initial values, release
  * freeze, more member channels than voices, stealing with a fade (mono and
- * stereo), glide, mono and legato play, velocity curves, omni mode, and
+ * stereo, and steals faster than the fade), glide, mono and legato play, velocity curves, omni mode, and
  * VoiceMacros' macros, morph and takeover. Channels in comments are 1-based; the MidiMessage
  * constructors take 0-based channels.
  */
@@ -46,10 +46,10 @@ static float keyHz(float note){
   return 440 * exp2f((note - 69) / 12);
 }
 
-template<int VOICES>
+template<int VOICES, int BLOCK_SIZE = 64>
 struct Rig {
   typedef VoiceFramework<FrameworkMockVoice, VOICES> Framework;
-  static const int BLOCK = 64;
+  static const int BLOCK = BLOCK_SIZE;
   Framework* vf;
   FrameworkMockVoice voice[VOICES];
   FloatArray out;
@@ -351,6 +351,49 @@ public:
       Stereo::destroy(vf);
       FloatArray::destroy(left);
       FloatArray::destroy(right);
+    }
+    {
+      TEST("steal storm: 2 voices, block 128, a steal every 48 samples: the newest note sounds");
+      // gen_midi_fixtures.py's storm at a voice's 96 samples a steal, less
+      // than the 144-sample fade: each note sounds the fade length before
+      // its fade, which no steal restarts, and then the newest note starts;
+      // the steal's note-off reaches the voice when its fade begins
+      Rig<2, 128> r;
+      r.mpeZone();
+      CHECK_EQUAL(r.vf->getFadeLength(), 144);
+      int given[2] = { -1, -1 }; // the last note each voice was given
+      int t = 0, n = 0, starts = 0, stale = 0;
+      bool tails = true, gates = true;
+      // at sample 127: both voices whole, then 111 samples into their fade
+      // (16 more of sounding first), then silent until the fade's end
+      const float tail[3] = { 2, 1 + cosf(M_PI*111/144), 0 };
+      for(int b=0; b<24; ++b){
+	for(; t < (b+1)*Rig<2, 128>::BLOCK; t += 48, ++n){
+	  int ch = 1 + n % 15;
+	  MidiMessage on = MidiMessage::note(ch, 36 + 3*ch, 100);
+	  r.send(MidiMessage::note(ch, 36 + 3*ch, 0));
+	  given[r.vf->findFreeVoice(on)] = 36 + 3*ch;
+	  r.send(on);
+	}
+	int resets[2] = { r.voice[0].resets, r.voice[1].resets };
+	r.run();
+	tails &= fabsf(r.out[127] - tail[b % 3]) < 1e-5f;
+	// gate open through the sounding block, closed in the fade, open again
+	// for the next note at the fade's end
+	if(b >= 3)
+	  gates &= r.voice[0].gated == (b % 3 != 1) && r.voice[1].gated == (b % 3 != 1);
+	for(int i=0; i<2; ++i){
+	  if(r.voice[i].resets != resets[i]){
+	    // a fade's end starts the newest note given to the voice
+	    starts++;
+	    stale += fabsf(r.voice[i].frequency - keyHz(given[i])) > 0.01f;
+	  }
+	}
+      }
+      CHECK(tails);
+      CHECK(gates);
+      CHECK_EQUAL(starts, 16); // each voice every third block, from block 2
+      CHECK_EQUAL(stale, 0);
     }
     {
       TEST("a voice released past its ring time starts at once and stops rendering");
