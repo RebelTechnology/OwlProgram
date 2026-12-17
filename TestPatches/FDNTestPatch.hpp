@@ -41,6 +41,14 @@
  *                call; still parameters render as unsliced, to the bit;
  *                turning slicing or staging off, a one-shot redesign or
  *                reset() mid-slice end at the design
+ *   corrector slices  with setCorrectorSlice, the corrector's T60s take a
+ *                call per slice (the make-up gain with the last) and the
+ *                stages end at the one-shot design, to the bit, also with
+ *                a change while a corrector's stage waits on its slices,
+ *                shelf filters, groups and sliced two-stage designs
+ *   partial fade  a fade that moves some lines leaves the others as with
+ *                no fade, and the moving ones as when every line moves,
+ *                to the bit (identity matrix; FDN and ModulatedFDN)
  *   stable      20 s T60 with TVMatrix, 10 s of noise: finite and bounded
  *   three-band   FDN<4> takes the three-band filter as its attenuation,
  *                designed before any audio
@@ -517,6 +525,203 @@ public:
     FDN<8>::destroy(f);
   }
 
+  // whether line i of a and b holds the same samples, to the bit
+  template<size_t N, bool M>
+  static bool sameLine(FDN<N, TwoStageT60Filter, 1, M>* a, FDN<N, TwoStageT60Filter, 1, M>* b, size_t i){
+    DelayLine<NO_INTERPOLATION>* p = a->getDelayLine(i);
+    DelayLine<NO_INTERPOLATION>* q = b->getDelayLine(i);
+    return p->getSize() == q->getSize() && p->getWriteIndex() == q->getWriteIndex() &&
+      memcmp(p->getData(), q->getData(), p->getSize() * sizeof(float)) == 0;
+  }
+
+  // a fade that moves some lines' delays: with the identity matrix each
+  // line runs on its own, so a line that moves holds what it does when
+  // every line moves, and one that keeps its delay what it does with no
+  // fade, to the bit. The lines that move lengthen, leaving the chunk
+  // limit (the shortest delay) as it is.
+  template<size_t N, bool M>
+  void testPartialFade(){
+    typedef FDN<N, TwoStageT60Filter, 1, M> F;
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    float identity[N * N] = {};
+    for(size_t i = 0; i < N; ++i)
+      identity[i * (N + 1)] = 1;
+    F* f[3];
+    for(size_t j = 0; j < 3; ++j){
+      f[j] = F::create(SR, t60, 2 * 2909 + 1);
+      f[j]->setMatrix(identity);
+      if constexpr(M)
+        f[j]->setModulation(14.4f, 2.5f);
+    }
+    // f[0] moves the longer half, f[1] every line, f[2] none
+    int some[N], every[N];
+    for(size_t i = 0; i < N; ++i){
+      const int d = F::getDefaultDelays()[i];
+      every[i] = (int)(d * 1.2f + 0.5f);
+      some[i] = i >= N / 2 ? every[i] : d;
+    }
+    const size_t len = 32 * 160;
+    float x[32], y[32];
+    Rng rng(N + 11);
+    for(size_t n = 0; n < len; n += 32){
+      for(size_t k = 0; k < 32; ++k)
+        x[k] = n < 2048 ? rng.uniform(-1, 1) : 0;
+      if(n == 1024){
+        // the design kept: only the reads differ
+        f[0]->setDelays(some, false);
+        f[1]->setDelays(every, false);
+        CHECK(f[0]->isFading());
+      }
+      for(size_t j = 0; j < 3; ++j)
+        f[j]->process(x, y, 32);
+    }
+    CHECK(!f[0]->isFading());
+    bool moved = true, kept = true;
+    for(size_t i = 0; i < N; ++i){
+      if(i >= N / 2)
+        moved = moved && sameLine(f[0], f[1], i);
+      else
+        kept = kept && sameLine(f[0], f[2], i);
+    }
+    CHECK(moved);
+    CHECK(kept);
+    // and the lines that move differ from those that do not
+    CHECK(!sameLine(f[0], f[2], N - 1));
+    for(size_t j = 0; j < 3; ++j)
+      F::destroy(f[j]);
+  }
+
+  // the corrector's T60s in slices (setCorrectorSlice): a staged redesign
+  // takes the slices' extra calls, its make-up gain arriving with the last
+  // slice, and ends at the one-shot design, to the bit; also for a change
+  // in every call, a change while a corrector's stage waits on its slices,
+  // with sliced two-stage designs, and when staging is turned off, a
+  // one-shot redesign or reset() comes mid-slice; still parameters render
+  // as unsliced, to the bit
+  template<size_t N, class A, size_t G>
+  void testCorrectorSlice(size_t bands, bool sliced){
+    typedef FDN<N, A, G> F;
+    constexpr size_t STAGES = F::STAGES;
+    const size_t slices = (BANDS + bands - 1) / bands;
+    const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
+    float other[BANDS];
+    for(size_t k = 0; k < BANDS; ++k)
+      other[k] = 0.6f * t60[k];
+    F* a = F::create(SR, t60, 2 * 2909 + 1);
+    F* b = F::create(SR, t60, 2 * 2909 + 1);
+    F* c = F::create(SR, t60, 2 * 2909 + 1);
+    CHECK_EQUAL(a->getCorrectorSlice(), BANDS);
+    a->setCorrectorSlice(bands);
+    CHECK_EQUAL(a->getCorrectorSlice(), bands);
+    a->setSlicedDesign(sliced);
+    b->setStagedUpdate(false);
+    if(G > 1){
+      a->setDecayScale(0.7f);
+      b->setDecayScale(0.7f);
+      c->setDecayScale(0.7f);
+    }
+
+    // still parameters: the same render as unsliced, to the bit
+    const size_t len = 4800;
+    float* x = new float[len];
+    float* ya = new float[len];
+    float* yc = new float[len];
+    Rng rng(N + 5 * G);
+    for(size_t i = 0; i < len; ++i)
+      x[i] = i < 2000 ? rng.uniform(-1, 1) : 0;
+    a->process(x, ya, len);
+    c->process(x, yc, len);
+    CHECK(memcmp(ya, yc, len * sizeof(float)) == 0);
+
+    // one change: the slices' extra calls, the gain with the last slice
+    const float gain = a->getCorrectorGain();
+    a->setT60(other);
+    b->setT60(other);
+    size_t calls = 0, gainCall = 0;
+    while(a->isStaging() && calls < 100000){
+      impulse(a, 32, NULL, false);
+      ++calls;
+      if(gainCall == 0 && a->getCorrectorGain() != gain)
+        gainCall = calls;
+    }
+    if(!sliced){
+      CHECK_EQUAL(calls, STAGES + slices - 1);
+      CHECK_EQUAL(gainCall, N + slices);
+    }
+    CHECK(calls >= STAGES + slices - 1);
+    CHECK(sameDesign(a, b));
+
+    // a change in every call, then still: done at the last change's design
+    for(size_t s = 0; s < 3 * STAGES; ++s){
+      float t[BANDS];
+      for(size_t k = 0; k < BANDS; ++k)
+        t[k] = t60[k] * (0.5f + 0.02f * (float)(s % 23));
+      a->setT60(t);
+      b->setT60(t);
+      impulse(a, 32, NULL, false);
+    }
+    while(a->isStaging())
+      impulse(a, 32, NULL, false);
+    CHECK(sameDesign(a, b));
+
+    // a change once the T60s are taken, so that a corrector's stage takes
+    // them again and waits on their slices, and another while it waits
+    for(int during = 0; during < 2; ++during){
+      a->setT60(t60);
+      b->setT60(t60);
+      // to the corrector stages, the line designs done
+      for(size_t s = 0; s < N + slices; ++s)
+        impulse(a, 32, NULL, false);
+      a->setT60(other);
+      b->setT60(other);
+      impulse(a, 32, NULL, false);
+      if(during){
+        a->setT60(t60);
+        b->setT60(t60);
+      }
+      while(a->isStaging())
+        impulse(a, 32, NULL, false);
+      CHECK(sameDesign(a, b));
+    }
+
+    // mid-slice, turning staging off, a one-shot redesign and reset() each
+    // finish at the design
+    for(int how = 0; how < 3; ++how){
+      a->setT60(how & 1 ? t60 : other);
+      b->setT60(how & 1 ? t60 : other);
+      // into the T60s' slices
+      for(size_t s = 0; s < N + 2; ++s)
+        impulse(a, 32, NULL, false);
+      CHECK(a->isStaging());
+      if(how == 0){
+        a->setStagedUpdate(false);
+        a->setStagedUpdate(true);
+      }else if(how == 1){
+        a->reset();
+        CHECK(!a->isStaging());
+        impulse(a, 32, NULL, false);
+      }else{
+        a->setStagedUpdate(false);
+        a->setT60(t60);
+        b->setT60(t60);
+        a->setStagedUpdate(true);
+      }
+      CHECK(!a->isStaging());
+      CHECK(sameDesign(a, b));
+    }
+    // a slice of 0 is 1, one past the bands is the whole stage
+    a->setCorrectorSlice(0);
+    CHECK_EQUAL(a->getCorrectorSlice(), (size_t)1);
+    a->setCorrectorSlice(BANDS + 1);
+    CHECK_EQUAL(a->getCorrectorSlice(), BANDS);
+    delete[] x;
+    delete[] ya;
+    delete[] yc;
+    F::destroy(a);
+    F::destroy(b);
+    F::destroy(c);
+  }
+
   // a staged FDN (the default) and a one-shot one, from the same changes:
   // the staged one designs a stage per process() call and ends at the
   // one-shot design, and renders still parameters to the bit as it does
@@ -781,6 +986,22 @@ public:
     {
       TEST("delay moves keeping the design");
       testKeepDesign();
+    }
+    {
+      TEST("a fade reads only the lines that move twice");
+      testPartialFade<4, false>();
+      testPartialFade<8, false>();
+      testPartialFade<16, false>();
+      testPartialFade<8, true>();
+    }
+    {
+      TEST("corrector T60s in slices end at the one-shot design");
+      testCorrectorSlice<4, TwoStageT60Filter, 1>(2, false);
+      testCorrectorSlice<8, TwoStageT60Filter, 1>(3, false);
+      testCorrectorSlice<16, TwoStageT60Filter, 1>(1, false);
+      testCorrectorSlice<8, ShelfT60Filter, 1>(2, false);
+      testCorrectorSlice<8, TwoStageT60Filter, 2>(2, false);
+      testCorrectorSlice<8, TwoStageT60Filter, 1>(2, true);
     }
     {
       TEST("delay changes crossfade");

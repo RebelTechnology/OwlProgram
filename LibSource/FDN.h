@@ -80,7 +80,9 @@
  * blocks; setSlicedDesign() slices each design over calls instead, so
  * that no block's stage costs more than about a third of a plain block
  * (FDNBench: at most 1.5 times a plain block's worst at N = 4-16), the
- * design arriving later.
+ * design arriving later; setCorrectorSlice() spreads the corrector's
+ * T60s stage (N x 10 exp10f) over calls a band range each, for any
+ * attenuation.
  * setDelays() crossfades every line from its old
  * read to the new one over setFadeLength() samples (default DEFAULT_FADE),
  * as TimeChange's XFADE does, and redesigns the filters for the new delays
@@ -92,8 +94,11 @@
  * mode move the stored energy by at most 5%); on uncorrelated reads the
  * blend dips by up to 3 dB mid-fade. A change during a fade waits for it
  * to end (only the latest is kept). Fading costs a second read and a blend
- * per line, besides the redesign; a fade length of 0, or an FDN that has
- * not run since create() or reset(), takes the new delays at once.
+ * per line whose delay changes (one that keeps its delay reads once, as
+ * the blend of a read with itself would give), besides the redesign; so
+ * a change of some lines' delays costs those lines' reads alone. A fade
+ * length of 0, or an FDN that has not run since create() or reset(),
+ * takes the new delays at once.
  * setDelays(samples, false) fades the same way but keeps the filter and
  * corrector design: no redesign cost, and each line's T60 is then off by
  * the relative change of its delay (a 2% move, 2%) until the next setT60()
@@ -263,6 +268,16 @@ private:
    */
   TwoStageT60Filter::Design* sliceWork = NULL;
   Attenuation* slicing = NULL;
+  /**
+   * The corrector's T60s in slices (setCorrectorSlice()): the bands summed
+   * per call (BANDS: the whole stage in one call), the next band to sum
+   * (BANDS: none in progress), the band energies summed so far, and
+   * whether stageNext, a corrector's stage, has waited on them
+   */
+  size_t correctorSlice = BANDS;
+  size_t energyBand = BANDS;
+  float energy[BANDS];
+  bool energyWait = false;
   /** setDecayScale()'s scale, and each line's extra gain: as applied, its target and ramp step */
   float decayScale = 1;
   float decayGain[N], decayTarget[N], decayStep[N];
@@ -353,12 +368,17 @@ private:
    */
   float correctorDesign(float* t) const {
     float e[BANDS];
-    for(size_t k = 0; k < BANDS; ++k){
+    lineEnergies(e, 0, BANDS);
+    return FDNToneCorrector::design(e, REFERENCE_BAND, t);
+  }
+
+  /** The sum of every line's energy in bands from .. to - 1, into e */
+  void lineEnergies(float* e, size_t from, size_t to) const {
+    for(size_t k = from; k < to; ++k){
       e[k] = 0;
       for(size_t i = 0; i < N; ++i)
         e[k] += FDNToneCorrector::lineEnergy(t60s[i / GROUP_SIZE][k], loopDelay(i), sr);
     }
-    return FDNToneCorrector::design(e, REFERENCE_BAND, t);
   }
 
   /**
@@ -485,6 +505,20 @@ private:
   }
 
   /**
+   * The next slice of the corrector's band energies; after the last, its
+   * T60s and the gains from them, as designCorrectorGains(false) gives
+   */
+  void correctorStep(){
+    const size_t end = min(energyBand + correctorSlice, BANDS);
+    lineEnergies(energy, energyBand, end);
+    energyBand = end;
+    if(end < BANDS)
+      return;
+    updateDecay(false);
+    tone.setGain(FDNToneCorrector::design(energy, REFERENCE_BAND, correctorT60), ramp, false);
+  }
+
+  /**
    * Design every filter for the parameters now; staged once running, unless
    * snap: stageStep() then takes the stages over the next process() calls
    */
@@ -499,6 +533,8 @@ private:
     // every design here is at once, and drops any sliced one in progress
     stageLeft = 0;
     slicing = NULL;
+    energyBand = BANDS;
+    energyWait = false;
     for(size_t i = 0; i < N; ++i)
       designLine(i);
     designCorrectorGains(snap);
@@ -518,7 +554,10 @@ private:
    * takes budget units of each call until it is done (a corrector's starts
    * in the call after its T60s, if they were taken again); a change during
    * it leaves it to finish, and the stages that follow come round to its
-   * filter again.
+   * filter again. With the corrector's T60s in slices, they take a call
+   * per slice, a corrector's stage waiting for them when it takes them
+   * again; a change during them leaves them to finish, and that stage, if
+   * it waited, comes round again too.
    */
   void stageStep(size_t budget){
     if(slicing){
@@ -526,15 +565,34 @@ private:
         slicing = NULL;
       return;
     }
+    if(energyBand < BANDS){
+      correctorStep();
+      return;
+    }
     const size_t s = stageNext;
+    const bool waited = energyWait;
+    energyWait = false;
+    if(!waited && s >= N && !correctorFresh && correctorSlice < BANDS){
+      // the T60s for the parameters now, from this call on
+      correctorFresh = true;
+      energyBand = 0;
+      correctorStep();
+      if(s > N){
+        energyWait = true;
+        return;
+      }
+    }
     stageNext = s + 1 == STAGES ? 0 : s + 1;
     --stageLeft;
+    // a change while it waited: it takes the T60s again in the stages it restarted
+    if(waited && !correctorFresh)
+      ++stageLeft;
     Attenuation* f;
     if(s < N){
       designLine(s, sliceWork);
       f = filters[s];
     }else{
-      const bool fresh = correctorFresh;
+      const bool fresh = correctorFresh || waited;
       if(!fresh)
         designCorrectorGains(false);
       if(s == N)
@@ -552,7 +610,7 @@ private:
 
   /** The stages left, at once */
   void finishStages(){
-    while(stageLeft > 0 || slicing)
+    while(isStaging())
       stageStep(SIZE_MAX);
   }
 
@@ -678,17 +736,19 @@ private:
       }
     }
     for(size_t i = 0; i < N; ++i){
+      // a line whose delay stays reads the same samples twice: once, with no blend
+      const bool blend = fading && delays[i] != target[i];
       if(modulating()){
         if constexpr(Modulated)
-          fdnModulatedRead(lines[i], bufs[i], fading ? fadeBuf : NULL, delays[i], target[i], mod.offsetFrom[i],
+          fdnModulatedRead(lines[i], bufs[i], blend ? fadeBuf : NULL, delays[i], target[i], mod.offsetFrom[i],
                            mod.offsetTo[i], mod.control, CONTROL, len, mod.interpolation == LAGRANGE3_INTERPOLATION);
       }else{
         // read before write: the sample m_i back from the one this chunk's write starts at
         lines[i]->read(bufs[i], len, DelayTime((int32_t)(delays[i] - (int)len), 0.0f));
-        if(fading)
+        if(blend)
           lines[i]->read(fadeBuf, len, DelayTime((int32_t)(target[i] - (int)len), 0.0f));
       }
-      if(fading){
+      if(blend){
         float* __restrict a = bufs[i];
         for(size_t n = 0; n < len; ++n)
           a[n] += fade[n] * (fadeBuf[n] - a[n]);
@@ -753,7 +813,7 @@ private:
     // the output is written after the input is read: in may be left or right
     float x[CHUNK];
     silent = false;
-    if(stageLeft > 0 || slicing)
+    if(isStaging())
       stageStep(sliceBudget(len));
     for(size_t n = 0; n < len;){
       // a chunk ends at the next control point
@@ -1239,9 +1299,31 @@ public:
   bool isSlicedDesign() const {
     return sliceWork != NULL;
   }
+  /**
+   * Take the corrector's T60s stage in slices of bands octave bands, one
+   * slice per process() call (BANDS, the default: the whole stage in one
+   * call; 0 is 1), any attenuation: a slice sums every line's energy in
+   * its bands (N x bands exp10f), the last also takes the T60s and gains
+   * from the sums (BANDS log10f, N exp10f at a decay scale). With shelf
+   * line filters, whose designs are cheap, that stage is the costliest:
+   * at 2 bands the worst block of a shelf FDN<8> whose T60s move falls
+   * from about 2.1 to 1.3 times a plain block's worst (FDNBench); with
+   * two-stage filters their designs dominate, and slicing them
+   * (setSlicedDesign) is what counts. A corrector's stage that takes the
+   * T60s again (a change came
+   * after them) waits for their slices. The staged result is the one
+   * design at once gives; the stages take as many more calls as the
+   * slices add.
+   */
+  void setCorrectorSlice(size_t bands){
+    correctorSlice = bands == 0 ? 1 : min(bands, BANDS);
+  }
+  size_t getCorrectorSlice() const {
+    return correctorSlice;
+  }
   /** A staged redesign is still being worked through */
   bool isStaging() const {
-    return stageLeft > 0 || slicing;
+    return stageLeft > 0 || slicing || energyBand < BANDS;
   }
 
   /** Ramp length of later coefficient changes, in samples */
