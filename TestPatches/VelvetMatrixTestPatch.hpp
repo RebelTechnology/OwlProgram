@@ -47,7 +47,7 @@ public:
   static double stored(FDN<N, A, G, Mod>* f){
     double e = 0;
     for(size_t i = 0; i < N; ++i){
-      DelayLine<DELAY_INTEGER>* d = f->getDelayLine(i);
+      DelayLine<NO_INTERPOLATION>* d = f->getDelayLine(i);
       const float* p = d->getData();
       size_t mask = d->getSize() - 1, w = d->getWriteIndex();
       for(int j = 1; j <= f->getDelay(i); ++j){

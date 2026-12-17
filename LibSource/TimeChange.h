@@ -56,7 +56,7 @@ enum TimeChangeMode {
  * two, and a 9th-order polynomial per sample for the equal-power and
  * equal-gain laws.
  */
-template<DelayInterpolation im = DELAY_LINEAR>
+template<InterpolationMethod im = LINEAR_INTERPOLATION>
 class TimeChange {
 public:
   static constexpr float default_glide_rate = 0.125f;

@@ -121,7 +121,7 @@ public:
   static double stored(FDN<N, A, G, M>* f, size_t first = 0, size_t count = 0){
     double e = 0;
     for(size_t i = first; i < (count ? first + count : N); ++i){
-      DelayLine<DELAY_INTEGER>* d = f->getDelayLine(i);
+      DelayLine<NO_INTERPOLATION>* d = f->getDelayLine(i);
       const float* p = d->getData();
       size_t mask = d->getSize() - 1, w = d->getWriteIndex();
       for(int j = 1; j <= f->getDelay(i); ++j){
@@ -971,7 +971,7 @@ public:
     FDN<N>* f = FDN<N>::create(SR, t60, 2 * 2909 + 1);
     ModulatedFDN<N>* g = ModulatedFDN<N>::create(SR, t60, 2 * 2909 + 1);
     g->setModulation(0, 2.5f);
-    g->setModulationInterpolation(DELAY_LAGRANGE3);
+    g->setModulationInterpolation(LAGRANGE3_INTERPOLATION);
     CHECK(!g->isModulated());
     int big[N];
     scaled<N>(1.2f, big);
@@ -1091,7 +1091,7 @@ public:
         f->setT60(1.0f);
         g->setT60(1.0f);
         g->setModulation(14.4f, 2.5f);
-        g->setModulationInterpolation(im ? DELAY_LAGRANGE3 : DELAY_HERMITE);
+        g->setModulationInterpolation(im ? LAGRANGE3_INTERPOLATION : HERMITE_INTERPOLATION);
         const double still = burstT60(f, hz);
         const double moving = burstT60(g, hz);
         debugMessage("modulated decay N, Hz, T60 ratio", (float)N, hz, (float)(moving / still));
@@ -1111,7 +1111,7 @@ public:
       f->setLossless(true);
       f->setModulation(mode == 2 ? 48.0f : 14.4f, mode == 2 ? 8.0f : 2.5f);
       if(mode == 1)
-        f->setModulationInterpolation(DELAY_LAGRANGE3);
+        f->setModulationInterpolation(LAGRANGE3_INTERPOLATION);
       if(mode == 3){
         // delays shorter than a chunk: the spans keep to the lines
         int d[N];
@@ -1251,7 +1251,7 @@ public:
       FDN<N>* p = FDN<N>::create(SR, t60);
       f->setRampLength(0);
       p->setRampLength(0);
-      f->setModulationInterpolation(im ? DELAY_LAGRANGE3 : DELAY_HERMITE);
+      f->setModulationInterpolation(im ? LAGRANGE3_INTERPOLATION : HERMITE_INTERPOLATION);
       for(size_t k = 0; k < BANDS; ++k)
         CHECK(f->getModulationLoss(k) == 0);
       f->setModulation(14.4f, 2.5f);

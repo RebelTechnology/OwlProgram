@@ -15,7 +15,7 @@
  * negative g for the sign-flipped variants of Dattorro's tank.
  *
  * The loop element is a DelayLine read at delay M, so H is exactly allpass
- * with DELAY_INTEGER and DELAY_THIRAN reads (both allpass themselves). The
+ * with NO_INTERPOLATION and THIRAN_INTERPOLATION reads (both allpass themselves). The
  * linear, Hermite and Lagrange-3 reads attenuate the loop at high frequencies
  * at fractional delays and so ripple the magnitude; use them for modulated
  * delays, where Thiran rings.
@@ -30,7 +30,7 @@
  * The delay line is available through getDelayLine() for output taps (as in
  * Dattorro's tank): it holds v, the newest sample at delay 0.
  */
-template<DelayInterpolation im>
+template<InterpolationMethod im>
 class AllpassCore {
 public:
   static constexpr size_t CHUNK = 32;
@@ -150,7 +150,7 @@ protected:
  * Memory: one DelayLine of maxDelay + 3 samples, rounded up to a power of
  * two; create short allpasses first, so they land in fast memory.
  */
-template<DelayInterpolation im = DELAY_INTEGER>
+template<InterpolationMethod im = NO_INTERPOLATION>
 class Allpass : public AllpassCore<im> {
   typedef AllpassCore<im> Core;
 public:
@@ -193,7 +193,7 @@ public:
  * The nested allpass does not own the inner one: create and destroy it
  * separately (inner first, for fast memory, if it is shorter).
  */
-template<typename Inner, DelayInterpolation im = DELAY_INTEGER>
+template<typename Inner, InterpolationMethod im = NO_INTERPOLATION>
 class NestedAllpass : public AllpassCore<im> {
   typedef AllpassCore<im> Core;
   Inner* inner;
@@ -259,7 +259,7 @@ public:
  * Memory: one DelayLine of centre + depth + 3 samples (the maxDelay given to
  * create(), if longer), rounded up to a power of two.
  */
-template<DelayInterpolation im = DELAY_LINEAR>
+template<InterpolationMethod im = LINEAR_INTERPOLATION>
 class ModAllpass : public AllpassCore<im> {
   typedef AllpassCore<im> Core;
   float sr;

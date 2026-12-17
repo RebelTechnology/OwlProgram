@@ -12,7 +12,7 @@
  */
 class PitchShifterTestPatch : public TestPatch {
 public:
-  typedef PitchShifter<DELAY_LINEAR> Shifter;
+  typedef PitchShifter<LINEAR_INTERPOLATION> Shifter;
   static const size_t LEN = 96000;
 
   struct Noise {
@@ -113,7 +113,7 @@ public:
     }
     {
       TEST("Hermite in tune");
-      PitchShifter<DELAY_HERMITE>* s = PitchShifter<DELAY_HERMITE>::create(4800, 32);
+      PitchShifter<HERMITE_INTERPOLATION>* s = PitchShifter<HERMITE_INTERPOLATION>::create(4800, 32);
       s->setShift(-12);
       float w = 2*M_PI*500/48000;
       for(size_t n=0; n<LEN; n+=32){
@@ -122,7 +122,7 @@ public:
         s->process(buffer + n, buffer + n, 32);
       }
       CHECK_CLOSE(cents(frequency(buffer, 24000, LEN), 250), 0.0f, 0.05f);
-      PitchShifter<DELAY_HERMITE>::destroy(s);
+      PitchShifter<HERMITE_INTERPOLATION>::destroy(s);
     }
     {
       TEST("gains sum to one");
@@ -159,7 +159,7 @@ public:
       TEST("equal power keeps the level of noise");
       // integer reads, so that interpolation loses no HF (linear reads at moving
       // fractions lose 1.76 dB of white noise: 1 - 2/3 E[f(1-f)])
-      typedef PitchShifter<DELAY_INTEGER> IntegerShifter;
+      typedef PitchShifter<NO_INTERPOLATION> IntegerShifter;
       for(size_t heads : {(size_t)2, (size_t)3, (size_t)4}){
         IntegerShifter* s = IntegerShifter::create(2400, 32, heads);
         s->setShift(-5);

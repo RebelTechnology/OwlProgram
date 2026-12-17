@@ -5,32 +5,37 @@
 #include <string.h>
 #include "basicmaths.h"
 #include "DspHelpers.h"
+#include "Interpolator.h"
 
 // the per-sample helpers must inline at -Os (native Release) as at -O3
 #define DELAYLINE_INLINE inline __attribute__((always_inline))
 
-/**
- * Read interpolation of a DelayLine.
+/*
+ * Read interpolation of a DelayLine, an InterpolationMethod (Interpolator.h):
  *
- * | Method                    | Taps | min_delay | Notes |
- * |---------------------------|------|-----------|-------|
- * | DELAY_INTEGER             | 1    | 0         | rounds to the nearest sample |
- * | DELAY_LINEAR              | 2    | 0         | lowpass: -3.9 dB at fs/4 at half-sample fractions |
- * | DELAY_HERMITE             | 4    | 1         | 4-point, 3rd order (Catmull-Rom) |
- * | DELAY_LAGRANGE3           | 4    | 1         | 3rd-order Lagrange, nodes centred on the fraction |
- * | DELAY_THIRAN              | 2    | 0.5       | 1st-order Thiran allpass: flat magnitude, keeps state per read head |
+ * | Method                  | Taps | min_delay | Notes |
+ * |-------------------------|------|-----------|-------|
+ * | NO_INTERPOLATION        | 1    | 0         | rounds to the nearest sample |
+ * | LINEAR_INTERPOLATION    | 2    | 0         | lowpass: -3.9 dB at fs/4 at half-sample fractions |
+ * | HERMITE_INTERPOLATION   | 4    | 1         | 4-point, 3rd order (Catmull-Rom) |
+ * | LAGRANGE3_INTERPOLATION | 4    | 1         | 3rd-order Lagrange, nodes centred on the fraction |
+ * | THIRAN_INTERPOLATION    | 2    | 0.5       | 1st-order Thiran allpass: flat magnitude, keeps state per read head |
  *
- * Thiran reads are recursive: each read head needs its own DelayLineHead, and a
- * delay that jumps rings for a few samples. Use them for static or slowly
- * moving delays (allpass and FDN lines), not for fast modulation.
+ * The cosine and cubic methods are not supported. Thiran reads are recursive:
+ * each read head needs its own DelayLineHead, and a delay that jumps rings for
+ * a few samples. Use them for static or slowly moving delays (allpass and FDN
+ * lines), not for fast modulation.
+ *
+ * DelayLine is not an InterpolatingCircularFloatBuffer: that is a
+ * CircularBuffer of any size with read and write state, a `%` wrap and a float
+ * read position, which loses fractional resolution on long lines. DelayLine
+ * wraps with a power-of-two mask, reads at an integer + fraction DelayTime,
+ * keeps Thiran state per read head and has stateless reads otherwise, which a
+ * block read turns into contiguous runs: on the host, block 64 over 65 536
+ * samples, a Hermite read costs 2.2 against 15.2 ns/sample and a linear one 1.7
+ * against 7.8 (Tools/bench/DelayLineBench.cpp). Changing the buffer to work
+ * this way would break its callers (DelayProcessor, WavetableOscillator).
  */
-enum DelayInterpolation {
-  DELAY_INTEGER,
-  DELAY_LINEAR,
-  DELAY_HERMITE,
-  DELAY_LAGRANGE3,
-  DELAY_THIRAN
-};
 
 /**
  * A delay in samples, kept as an integer part and a fraction in [0, 1).
@@ -101,19 +106,22 @@ struct DelayLineHead {
  * Block reads at a fixed delay touch memory in contiguous runs, split only at
  * the wrap, which suits SDRAM; ramped reads go sample by sample.
  */
-template<DelayInterpolation im = DELAY_LINEAR>
+template<InterpolationMethod im = LINEAR_INTERPOLATION>
 class DelayLine {
+  static_assert(im == NO_INTERPOLATION || im == LINEAR_INTERPOLATION || im == HERMITE_INTERPOLATION ||
+                im == LAGRANGE3_INTERPOLATION || im == THIRAN_INTERPOLATION,
+                "DelayLine reads with no, linear, Hermite, Lagrange-3 or Thiran interpolation");
 public:
   /** Shortest delay the method reads without touching an unwritten sample */
   static constexpr float min_delay =
-    im == DELAY_HERMITE || im == DELAY_LAGRANGE3 ? 1.0f : im == DELAY_THIRAN ? 0.5f : 0.0f;
+    im == HERMITE_INTERPOLATION || im == LAGRANGE3_INTERPOLATION ? 1.0f : im == THIRAN_INTERPOLATION ? 0.5f : 0.0f;
 
 private:
   /** How far past the integer delay a read reaches; integer reads round up */
-  static constexpr size_t tail = im == DELAY_HERMITE || im == DELAY_LAGRANGE3 ? 2 : 1;
+  static constexpr size_t tail = im == HERMITE_INTERPOLATION || im == LAGRANGE3_INTERPOLATION ? 2 : 1;
   /** Older and newer neighbours of the sample at the read's base delay */
-  static constexpr size_t older = im == DELAY_INTEGER ? 0 : tail;
-  static constexpr size_t newer = im == DELAY_HERMITE || im == DELAY_LAGRANGE3 ? 1 : 0;
+  static constexpr size_t older = im == NO_INTERPOLATION ? 0 : tail;
+  static constexpr size_t newer = im == HERMITE_INTERPOLATION || im == LAGRANGE3_INTERPOLATION ? 1 : 0;
 
   float* data;
   size_t size;
@@ -131,14 +139,14 @@ private:
     Read r;
     r.base = d.samples;
     float f = d.fraction;
-    if constexpr(im == DELAY_INTEGER){
+    if constexpr(im == NO_INTERPOLATION){
       if(f >= 0.5f)
         r.base++;
-    }else if constexpr(im == DELAY_LINEAR){
+    }else if constexpr(im == LINEAR_INTERPOLATION){
       r.w[0] = f;
-    }else if constexpr(im == DELAY_HERMITE){
+    }else if constexpr(im == HERMITE_INTERPOLATION){
       hermiteWeights(f, r.w);
-    }else if constexpr(im == DELAY_LAGRANGE3){
+    }else if constexpr(im == LAGRANGE3_INTERPOLATION){
       lagrange3Weights(f, r.w);
     }else{
       // delay = base + D with D in [0.5, 1.5), where the allpass is accurate
@@ -155,12 +163,12 @@ private:
   /** One output from p[0] at delay base, p[-1] older, p[1] newer */
   template<typename Sample>
   DELAYLINE_INLINE static float kernel(Sample x, const Read& r, DelayLineHead& h){
-    if constexpr(im == DELAY_INTEGER){
+    if constexpr(im == NO_INTERPOLATION){
       return x(0);
-    }else if constexpr(im == DELAY_LINEAR){
+    }else if constexpr(im == LINEAR_INTERPOLATION){
       float x0 = x(0);
       return x0 + r.w[0]*(x(-1) - x0);
-    }else if constexpr(im == DELAY_HERMITE || im == DELAY_LAGRANGE3){
+    }else if constexpr(im == HERMITE_INTERPOLATION || im == LAGRANGE3_INTERPOLATION){
       return r.w[0]*x(1) + r.w[1]*x(0) + r.w[2]*x(-1) + r.w[3]*x(-2);
     }else{
       float y = r.w[0]*(x(0) - h.y1) + x(-1);
@@ -190,7 +198,7 @@ private:
       if(b >= older && b + newer < size){
         size_t n = min(len, size - newer - b);
         const float* p = data + b;
-        if constexpr(im == DELAY_INTEGER){
+        if constexpr(im == NO_INTERPOLATION){
           memcpy(out, p, n*sizeof(float));
           out += n;
         }else{

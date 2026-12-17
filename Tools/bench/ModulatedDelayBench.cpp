@@ -62,7 +62,7 @@ static void row(const char* name, Cost c){
   printf("%-40s %9.2f %9.1f\n", name, c.ns, c.cycles);
 }
 
-template<DelayInterpolation im>
+template<InterpolationMethod im>
 static void plain(const char* name){
   DelayLine<im>* line = DelayLine<im>::create(1024);
   row(name, measure([line](float* in, float* out, long k){
@@ -72,7 +72,7 @@ static void plain(const char* name){
   DelayLine<im>::destroy(line);
 }
 
-template<DelayInterpolation im>
+template<InterpolationMethod im>
 static void modulated(const char* name, ModulationShape shape){
   ModulatedDelay<im>* md = ModulatedDelay<im>::create(1024, SR, 1);
   md->reset(DelayTime(480.0f));
@@ -86,7 +86,7 @@ static void modulated(const char* name, ModulationShape shape){
 }
 
 /** Always moving: a new target, 200 samples away, at the end of every move */
-template<DelayInterpolation im>
+template<InterpolationMethod im>
 static void striding(const char* name){
   ModulatedDelay<im>* md = ModulatedDelay<im>::create(1024, SR, 1);
   md->reset(DelayTime(480.0f));
@@ -103,16 +103,16 @@ static void striding(const char* name){
 
 int main(){
   printf("%-40s %9s %9s\n", "block 32, 480 +- 24 samples at 2 Hz", "ns", "cycles");
-  plain<DELAY_LINEAR>("DelayLine ramped read, linear");
-  plain<DELAY_HERMITE>("DelayLine ramped read, Hermite");
-  modulated<DELAY_INTEGER>("ModulatedDelay integer, sine", MOD_SINE);
-  modulated<DELAY_LINEAR>("ModulatedDelay linear, sine", MOD_SINE);
-  modulated<DELAY_HERMITE>("ModulatedDelay Hermite, sine", MOD_SINE);
-  modulated<DELAY_LAGRANGE3>("ModulatedDelay Lagrange-3, sine", MOD_SINE);
-  modulated<DELAY_THIRAN>("ModulatedDelay Thiran, sine", MOD_SINE);
-  modulated<DELAY_HERMITE>("ModulatedDelay Hermite, triangle", MOD_TRIANGLE);
-  modulated<DELAY_HERMITE>("ModulatedDelay Hermite, random", MOD_RANDOM);
-  striding<DELAY_LINEAR>("ModulatedDelay linear, stride move");
-  striding<DELAY_HERMITE>("ModulatedDelay Hermite, stride move");
+  plain<LINEAR_INTERPOLATION>("DelayLine ramped read, linear");
+  plain<HERMITE_INTERPOLATION>("DelayLine ramped read, Hermite");
+  modulated<NO_INTERPOLATION>("ModulatedDelay integer, sine", MOD_SINE);
+  modulated<LINEAR_INTERPOLATION>("ModulatedDelay linear, sine", MOD_SINE);
+  modulated<HERMITE_INTERPOLATION>("ModulatedDelay Hermite, sine", MOD_SINE);
+  modulated<LAGRANGE3_INTERPOLATION>("ModulatedDelay Lagrange-3, sine", MOD_SINE);
+  modulated<THIRAN_INTERPOLATION>("ModulatedDelay Thiran, sine", MOD_SINE);
+  modulated<HERMITE_INTERPOLATION>("ModulatedDelay Hermite, triangle", MOD_TRIANGLE);
+  modulated<HERMITE_INTERPOLATION>("ModulatedDelay Hermite, random", MOD_RANDOM);
+  striding<LINEAR_INTERPOLATION>("ModulatedDelay linear, stride move");
+  striding<HERMITE_INTERPOLATION>("ModulatedDelay Hermite, stride move");
   return 0;
 }

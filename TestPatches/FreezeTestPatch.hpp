@@ -36,8 +36,8 @@ public:
     static constexpr size_t N = 4;
     static constexpr size_t CHUNK = 32;
     const int32_t delays[N] = {1031, 1327, 1523, 1871};
-    DelayLine<DELAY_INTEGER>* lines[N];
-    Allpass<DELAY_INTEGER>* allpasses[N];
+    DelayLine<NO_INTERPOLATION>* lines[N];
+    Allpass<NO_INTERPOLATION>* allpasses[N];
     Mixer<N>* mixer;
     Freeze* freeze;
     float base[N];
@@ -47,8 +47,8 @@ public:
     Loop(size_t fade){
       static const int32_t ap[N] = {113, 163, 211, 257};
       for(size_t i = 0; i < N; ++i){
-        lines[i] = DelayLine<DELAY_INTEGER>::create(2048);
-        allpasses[i] = Allpass<DELAY_INTEGER>::create(DelayTime(ap[i], 0.0f), 0.6f);
+        lines[i] = DelayLine<NO_INTERPOLATION>::create(2048);
+        allpasses[i] = Allpass<NO_INTERPOLATION>::create(DelayTime(ap[i], 0.0f), 0.6f);
         base[i] = powf(10.0f, T60Filter::gainDb(2.0f, delays[i] + ap[i], SR) / 20);
         bufs[i] = buf[i];
       }
@@ -57,8 +57,8 @@ public:
     }
     ~Loop(){
       for(size_t i = 0; i < N; ++i){
-        DelayLine<DELAY_INTEGER>::destroy(lines[i]);
-        Allpass<DELAY_INTEGER>::destroy(allpasses[i]);
+        DelayLine<NO_INTERPOLATION>::destroy(lines[i]);
+        Allpass<NO_INTERPOLATION>::destroy(allpasses[i]);
       }
       Mixer<N>::destroy(mixer);
       Freeze::destroy(freeze);

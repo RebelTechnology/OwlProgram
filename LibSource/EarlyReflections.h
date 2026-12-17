@@ -151,7 +151,7 @@ private:
     uint32_t active[MAX_OUTPUTS];
   };
 
-  DelayLine<DELAY_INTEGER>* line;
+  DelayLine<NO_INTERPOLATION>* line;
   size_t outputs;
   size_t capacity;  // taps per output
   float sr;
@@ -192,7 +192,7 @@ private:
       fadeLength(DEFAULT_FADE), fadeTotal(0), fadePosition(0), fading(false), pending(false), running(false),
       scatterNext(outputs) {
     maxOffset = (size_t)ceilf(maxLength * sr);
-    line = DelayLine<DELAY_INTEGER>::create(maxOffset + CHUNK + 1);
+    line = DelayLine<NO_INTERPOLATION>::create(maxOffset + CHUNK + 1);
     times = new float[outputs * capacity];
     amps = new float[outputs * capacity];
     groupOf = new uint8_t[outputs * capacity];
@@ -220,7 +220,7 @@ private:
     next = &tables[1];
   }
   ~EarlyReflections(){
-    DelayLine<DELAY_INTEGER>::destroy(line);
+    DelayLine<NO_INTERPOLATION>::destroy(line);
     delete[] times;
     delete[] amps;
     delete[] groupOf;

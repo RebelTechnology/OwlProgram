@@ -47,7 +47,7 @@ static void icfb(const char* name, size_t size, bool ramp){
   InterpolatingCircularFloatBuffer<im>::destroy(buf);
 }
 
-template<DelayInterpolation im>
+template<InterpolationMethod im>
 static void line(const char* name, size_t size, bool ramp){
   auto* dl = DelayLine<im>::create(size);
   if(ramp)
@@ -70,16 +70,16 @@ int main(){
   icfb<HERMITE_INTERPOLATION>("InterpolatingCircularFloatBuffer Hermite, 65536", 65536, false);
   icfb<LINEAR_INTERPOLATION>("InterpolatingCircularFloatBuffer linear ramp, 65536", 65536, true);
   icfb<HERMITE_INTERPOLATION>("InterpolatingCircularFloatBuffer Hermite ramp, 65536", 65536, true);
-  line<DELAY_INTEGER>("DelayLine integer, 65536", 65536, false);
-  line<DELAY_LINEAR>("DelayLine linear, 65536", 65536, false);
-  line<DELAY_HERMITE>("DelayLine Hermite, 65536", 65536, false);
-  line<DELAY_LAGRANGE3>("DelayLine Lagrange-3, 65536", 65536, false);
-  line<DELAY_THIRAN>("DelayLine Thiran, 65536", 65536, false);
-  line<DELAY_LINEAR>("DelayLine linear ramp, 65536", 65536, true);
-  line<DELAY_HERMITE>("DelayLine Hermite ramp, 65536", 65536, true);
-  line<DELAY_LAGRANGE3>("DelayLine Lagrange-3 ramp, 65536", 65536, true);
-  line<DELAY_THIRAN>("DelayLine Thiran ramp, 65536", 65536, true);
-  line<DELAY_HERMITE>("DelayLine Hermite, 2^21 (8 MB)", 1 << 21, false);
+  line<NO_INTERPOLATION>("DelayLine integer, 65536", 65536, false);
+  line<LINEAR_INTERPOLATION>("DelayLine linear, 65536", 65536, false);
+  line<HERMITE_INTERPOLATION>("DelayLine Hermite, 65536", 65536, false);
+  line<LAGRANGE3_INTERPOLATION>("DelayLine Lagrange-3, 65536", 65536, false);
+  line<THIRAN_INTERPOLATION>("DelayLine Thiran, 65536", 65536, false);
+  line<LINEAR_INTERPOLATION>("DelayLine linear ramp, 65536", 65536, true);
+  line<HERMITE_INTERPOLATION>("DelayLine Hermite ramp, 65536", 65536, true);
+  line<LAGRANGE3_INTERPOLATION>("DelayLine Lagrange-3 ramp, 65536", 65536, true);
+  line<THIRAN_INTERPOLATION>("DelayLine Thiran ramp, 65536", 65536, true);
+  line<HERMITE_INTERPOLATION>("DelayLine Hermite, 2^21 (8 MB)", 1 << 21, false);
   printf("(checksum %g)\n", sink);
   return 0;
 }

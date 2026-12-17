@@ -359,7 +359,7 @@ public:
 };
 
 /**
- * Fractional reads of a DelayLine<DELAY_INTEGER> through an 8-tap
+ * Fractional reads of a DelayLine<NO_INTERPOLATION> through an 8-tap
  * Kaiser-windowed sinc (60 dB), the weights interpolated linearly from a
  * table of PHASES per sample: flat within 0.01 dB up to 0.27 of the line's
  * rate, for any fraction and while the delay moves. SpringTank's
@@ -410,9 +410,9 @@ public:
    * the i-th of the next len samples to be written delayed by the delay
    * ramping from begin (at out[0]) towards end (out[len]), here plus len
    */
-  void read(const DelayLine<DELAY_INTEGER>& line, float* out, size_t len,
+  void read(const DelayLine<NO_INTERPOLATION>& line, float* out, size_t len,
             DelayTime begin, DelayTime end) const {
-    const float* data = const_cast<DelayLine<DELAY_INTEGER>&>(line).getData();
+    const float* data = const_cast<DelayLine<NO_INTERPOLATION>&>(line).getData();
     const size_t mask = line.getSize() - 1;
     const float step = end.difference(begin) / len;
     DelayTime d = begin;
@@ -732,8 +732,8 @@ public:
   static constexpr float MAX_RATIO = 0.5f; // the downsampled branch's highest fi / fs
 
 private:
-  typedef DelayLine<DELAY_LINEAR> Line;
-  typedef DelayLine<DELAY_INTEGER> FineLine;
+  typedef DelayLine<LINEAR_INTERPOLATION> Line;
+  typedef DelayLine<NO_INTERPOLATION> FineLine;
 
   struct Branch {
     StretchedAllpassCascade* cascade;

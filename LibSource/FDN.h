@@ -54,7 +54,7 @@ FDN_SHARED void fdnFractionalRead(const float* data, size_t mask, size_t w, floa
  * point whose offset was from, the next one's to, period samples apart:
  * the read at delay into out and, if fadeOut, the one at target into it
  */
-FDN_SHARED void fdnModulatedRead(DelayLine<DELAY_INTEGER>* line, float* out, float* fadeOut,
+FDN_SHARED void fdnModulatedRead(DelayLine<NO_INTERPOLATION>* line, float* out, float* fadeOut,
                                                        int delay, int target, float from, float to, size_t control,
                                                        size_t period, size_t len, bool lagrange){
   float o[32];
@@ -74,7 +74,7 @@ FDN_SHARED void fdnModulatedRead(DelayLine<DELAY_INTEGER>* line, float* out, flo
  * delays lo .. hi, old and new) and their offsets clamped to them; returns
  * the chunk limit, bound less each span and the newer tap, at least 1
  */
-FDN_SHARED int fdnModulationSpans(size_t n, DelayLine<DELAY_INTEGER>* const* lines,
+FDN_SHARED int fdnModulationSpans(size_t n, DelayLine<NO_INTERPOLATION>* const* lines,
                                                         const int* delays, const int* target, float depth,
                                                         float* span, float* from, float* to, int bound){
   int limit = bound;
@@ -176,7 +176,7 @@ struct FDNModulation {
   /** Samples since the last control point */
   size_t control = 32;
   bool active = false;
-  DelayInterpolation interpolation = DELAY_HERMITE;
+  InterpolationMethod interpolation = HERMITE_INTERPOLATION;
   /** Whether the line filters make up the interpolation's loss */
   bool compensate = true;
   /** The loss per pass the line filters make up, dB per band: 0 while the reads are integer */
@@ -187,7 +187,7 @@ struct FDNModulation {
    * taken at: a depth that moves above 1 sample computes no loss
    */
   float lossDepth = -1;
-  DelayInterpolation lossInterpolation = DELAY_HERMITE;
+  InterpolationMethod lossInterpolation = HERMITE_INTERPOLATION;
   float lossAt[T60Filter::BANDS];
 };
 template<size_t N>
@@ -639,7 +639,7 @@ public:
 
 private:
   float sr;
-  DelayLine<DELAY_INTEGER>* lines[N];
+  DelayLine<NO_INTERPOLATION>* lines[N];
   Attenuation* filters[N];
   Attenuation* corrector[2];
   /** The delays read, the outgoing ones while fading */
@@ -1099,7 +1099,7 @@ private:
   void interpolationLoss(float* loss){
     const float d = min(mod.depth, 1.0f);
     if(d != mod.lossDepth || mod.interpolation != mod.lossInterpolation){
-      fdnInterpolationLoss(sr, mod.depth, mod.interpolation == DELAY_LAGRANGE3, mod.lossAt);
+      fdnInterpolationLoss(sr, mod.depth, mod.interpolation == LAGRANGE3_INTERPOLATION, mod.lossAt);
       mod.lossDepth = d;
       mod.lossInterpolation = mod.interpolation;
     }
@@ -1201,7 +1201,7 @@ private:
       if(modulating()){
         if constexpr(Modulated)
           fdnModulatedRead(lines[i], bufs[i], fading ? fadeBuf : NULL, delays[i], target[i], mod.offsetFrom[i],
-                           mod.offsetTo[i], mod.control, CONTROL, len, mod.interpolation == DELAY_LAGRANGE3);
+                           mod.offsetTo[i], mod.control, CONTROL, len, mod.interpolation == LAGRANGE3_INTERPOLATION);
       }else{
         // read before write: the sample m_i back from the one this chunk's write starts at
         lines[i]->read(bufs[i], len, DelayTime((int32_t)(delays[i] - (int)len), 0.0f));
@@ -1668,13 +1668,13 @@ public:
   float getModulationMaxCents() const {
     return -1200.0f * logf(1.0f - getModulationRateLimit()) * (1.0f / 0.693147181f);
   }
-  /** DELAY_HERMITE (the default) or DELAY_LAGRANGE3; any other is Hermite */
-  void setModulationInterpolation(DelayInterpolation im){
+  /** HERMITE_INTERPOLATION (the default) or LAGRANGE3_INTERPOLATION; any other is Hermite */
+  void setModulationInterpolation(InterpolationMethod im){
     static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
-    mod.interpolation = im == DELAY_LAGRANGE3 ? DELAY_LAGRANGE3 : DELAY_HERMITE;
+    mod.interpolation = im == LAGRANGE3_INTERPOLATION ? LAGRANGE3_INTERPOLATION : HERMITE_INTERPOLATION;
     updateCompensation();
   }
-  DelayInterpolation getModulationInterpolation() const {
+  InterpolationMethod getModulationInterpolation() const {
     static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
     return mod.interpolation;
   }
@@ -1795,7 +1795,7 @@ public:
   float getCorrectorGain() const {
     return gainTarget;
   }
-  DelayLine<DELAY_INTEGER>* getDelayLine(size_t i){
+  DelayLine<NO_INTERPOLATION>* getDelayLine(size_t i){
     return lines[i];
   }
 
@@ -1896,7 +1896,7 @@ public:
     obj->fadeBuf = obj->scratch + N * CHUNK;
     for(size_t i = 0; i < N; ++i){
       obj->bufs[i] = obj->scratch + i * CHUNK;
-      obj->lines[i] = DelayLine<DELAY_INTEGER>::create(max((size_t)obj->delays[i], maxDelay) + 1);
+      obj->lines[i] = DelayLine<NO_INTERPOLATION>::create(max((size_t)obj->delays[i], maxDelay) + 1);
     }
     obj->redesign(true);
     obj->setRampLength(T60Filter::DEFAULT_RAMP);
@@ -1904,7 +1904,7 @@ public:
   }
   static void destroy(FDN<N, Attenuation, G, Modulated>* obj){
     for(size_t i = 0; i < N; ++i){
-      DelayLine<DELAY_INTEGER>::destroy(obj->lines[i]);
+      DelayLine<NO_INTERPOLATION>::destroy(obj->lines[i]);
       Attenuation::destroy(obj->filters[i]);
     }
     Attenuation::destroy(obj->corrector[0]);

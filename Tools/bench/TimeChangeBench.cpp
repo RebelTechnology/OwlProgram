@@ -49,7 +49,7 @@ static void bench(const char* name, F block){
 }
 
 /** A new target every `every` blocks, alternating between two delays ~30000 */
-template<DelayInterpolation im>
+template<InterpolationMethod im>
 static void change(const char* name, TimeChangeMode mode, CrossfadeLaw law, size_t every){
   auto* line = DelayLine<im>::create(LINE);
   auto* tc = TimeChange<im>::create(BLOCK, mode, 2400);
@@ -69,11 +69,11 @@ int main(){
   printf("block %zu, delay ~30000.25, line %zu, fade 2400, %zu samples per run, best of 5\n",
          BLOCK, LINE, SAMPLES);
   {
-    auto* line = DelayLine<DELAY_LINEAR>::create(LINE);
+    auto* line = DelayLine<LINEAR_INTERPOLATION>::create(LINE);
     bench("DelayLine linear (one read)", [line](float* in, float* out, size_t){
       line->process(in, out, BLOCK, DelayTime(30000, 0.25f));
     });
-    DelayLine<DELAY_LINEAR>::destroy(line);
+    DelayLine<LINEAR_INTERPOLATION>::destroy(line);
   }
   {
     auto* buf = CrossFadingCircularFloatBuffer::create(LINE, BLOCK);
@@ -82,15 +82,15 @@ int main(){
     });
     CrossFadingCircularFloatBuffer::destroy(buf);
   }
-  change<DELAY_LINEAR>("TimeChange XFADE linear, settled", TIMECHANGE_XFADE, XFADE_EQUAL_POWER, 0);
-  change<DELAY_LINEAR>("TimeChange XFADE linear, always fading, equal power", TIMECHANGE_XFADE, XFADE_EQUAL_POWER, 38);
-  change<DELAY_LINEAR>("TimeChange XFADE linear, always fading, equal gain", TIMECHANGE_XFADE, XFADE_EQUAL_GAIN, 38);
-  change<DELAY_LINEAR>("TimeChange XFADE linear, always fading, linear law", TIMECHANGE_XFADE, XFADE_LINEAR, 38);
-  change<DELAY_INTEGER>("TimeChange XFADE integer, always fading, equal power", TIMECHANGE_XFADE, XFADE_EQUAL_POWER, 38);
-  change<DELAY_HERMITE>("TimeChange XFADE Hermite, always fading, equal power", TIMECHANGE_XFADE, XFADE_EQUAL_POWER, 38);
-  change<DELAY_LINEAR>("TimeChange GLIDE linear, settled", TIMECHANGE_GLIDE, XFADE_EQUAL_POWER, 0);
-  change<DELAY_LINEAR>("TimeChange GLIDE linear, always moving", TIMECHANGE_GLIDE, XFADE_EQUAL_POWER, 125);
-  change<DELAY_HERMITE>("TimeChange GLIDE Hermite, always moving", TIMECHANGE_GLIDE, XFADE_EQUAL_POWER, 125);
+  change<LINEAR_INTERPOLATION>("TimeChange XFADE linear, settled", TIMECHANGE_XFADE, XFADE_EQUAL_POWER, 0);
+  change<LINEAR_INTERPOLATION>("TimeChange XFADE linear, always fading, equal power", TIMECHANGE_XFADE, XFADE_EQUAL_POWER, 38);
+  change<LINEAR_INTERPOLATION>("TimeChange XFADE linear, always fading, equal gain", TIMECHANGE_XFADE, XFADE_EQUAL_GAIN, 38);
+  change<LINEAR_INTERPOLATION>("TimeChange XFADE linear, always fading, linear law", TIMECHANGE_XFADE, XFADE_LINEAR, 38);
+  change<NO_INTERPOLATION>("TimeChange XFADE integer, always fading, equal power", TIMECHANGE_XFADE, XFADE_EQUAL_POWER, 38);
+  change<HERMITE_INTERPOLATION>("TimeChange XFADE Hermite, always fading, equal power", TIMECHANGE_XFADE, XFADE_EQUAL_POWER, 38);
+  change<LINEAR_INTERPOLATION>("TimeChange GLIDE linear, settled", TIMECHANGE_GLIDE, XFADE_EQUAL_POWER, 0);
+  change<LINEAR_INTERPOLATION>("TimeChange GLIDE linear, always moving", TIMECHANGE_GLIDE, XFADE_EQUAL_POWER, 125);
+  change<HERMITE_INTERPOLATION>("TimeChange GLIDE Hermite, always moving", TIMECHANGE_GLIDE, XFADE_EQUAL_POWER, 125);
   printf("(checksum %g)\n", sink);
   return 0;
 }

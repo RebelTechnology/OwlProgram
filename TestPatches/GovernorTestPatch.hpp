@@ -68,10 +68,10 @@ public:
                    bool& finite){
     const int N = 4;
     const int delays[N] = {1031, 1327, 1523, 1871};
-    DelayLine<DELAY_INTEGER>* lines[N];
+    DelayLine<NO_INTERPOLATION>* lines[N];
     Governor* gov[N];
     for(int i = 0; i < N; ++i){
-      lines[i] = DelayLine<DELAY_INTEGER>::create(2048);
+      lines[i] = DelayLine<NO_INTERPOLATION>::create(2048);
       gov[i] = Governor::create(SR);
       if(limiterLevel > 0)
         gov[i]->setLimiter(limiterLevel);
@@ -96,7 +96,7 @@ public:
       }
     }
     for(int i = 0; i < N; ++i){
-      DelayLine<DELAY_INTEGER>::destroy(lines[i]);
+      DelayLine<NO_INTERPOLATION>::destroy(lines[i]);
       Governor::destroy(gov[i]);
     }
   }
