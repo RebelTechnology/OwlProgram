@@ -12,8 +12,8 @@
  */
 class TimeChangeTestPatch : public TestPatch {
 public:
-  typedef DelayLine<DELAY_LINEAR> Line;
-  typedef TimeChange<DELAY_LINEAR> Change;
+  typedef DelayLine<LINEAR_INTERPOLATION> Line;
+  typedef TimeChange<LINEAR_INTERPOLATION> Change;
 
   struct Noise {
     uint32_t state = 12345;
@@ -472,8 +472,8 @@ public:
       const size_t block = 64;
       TapTempo tempo(48000, 1<<17);
       tempo.setBeatsPerMinute(120);
-      DelayLine<DELAY_INTEGER>* line = DelayLine<DELAY_INTEGER>::create(1<<15);
-      TimeChange<DELAY_INTEGER>* c = TimeChange<DELAY_INTEGER>::create(block, TIMECHANGE_QUANT, 480);
+      DelayLine<NO_INTERPOLATION>* line = DelayLine<NO_INTERPOLATION>::create(1<<15);
+      TimeChange<NO_INTERPOLATION>* c = TimeChange<NO_INTERPOLATION>::create(block, TIMECHANGE_QUANT, 480);
       c->setTempo(&tempo);
       c->setReadOffset(block);
       CHECK_EQUAL(c->getReadOffset(), (int32_t)block);
@@ -503,8 +503,8 @@ public:
       }
       CHECK(!c->isFading());
       CHECK_EQUAL(c->getDelay().toFloat(), 12000.0f);
-      TimeChange<DELAY_INTEGER>::destroy(c);
-      DelayLine<DELAY_INTEGER>::destroy(line);
+      TimeChange<NO_INTERPOLATION>::destroy(c);
+      DelayLine<NO_INTERPOLATION>::destroy(line);
     }
     {
       TEST("a read offset matches a read after the write");
@@ -568,9 +568,9 @@ public:
     {
       TEST("Thiran heads");
       // each head keeps its own allpass state: a settled XFADE matches a plain Thiran line
-      DelayLine<DELAY_THIRAN>* a = DelayLine<DELAY_THIRAN>::create(1024);
-      DelayLine<DELAY_THIRAN>* b = DelayLine<DELAY_THIRAN>::create(1024);
-      TimeChange<DELAY_THIRAN>* c = TimeChange<DELAY_THIRAN>::create(32, TIMECHANGE_XFADE, 64);
+      DelayLine<THIRAN_INTERPOLATION>* a = DelayLine<THIRAN_INTERPOLATION>::create(1024);
+      DelayLine<THIRAN_INTERPOLATION>* b = DelayLine<THIRAN_INTERPOLATION>::create(1024);
+      TimeChange<THIRAN_INTERPOLATION>* c = TimeChange<THIRAN_INTERPOLATION>::create(32, TIMECHANGE_XFADE, 64);
       c->reset(20.3f);
       float in[32], o1[32], o2[32];
       int n = 0;
@@ -585,9 +585,9 @@ public:
           for(size_t i=0; i<32; ++i)
             CHECK_CLOSE(o1[i], o2[i], 1e-3f);
       }
-      TimeChange<DELAY_THIRAN>::destroy(c);
-      DelayLine<DELAY_THIRAN>::destroy(a);
-      DelayLine<DELAY_THIRAN>::destroy(b);
+      TimeChange<THIRAN_INTERPOLATION>::destroy(c);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(a);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(b);
     }
   }
 };

@@ -126,7 +126,7 @@ static Cost run(int mode){
     if(mode != 12)
       f->setModulation(0.0003f * SR, 2.5f);
     if(mode == 9)
-      f->setModulationInterpolation(DELAY_LAGRANGE3);
+      f->setModulationInterpolation(LAGRANGE3_INTERPOLATION);
   }
   if(mode == 10)
     f->setLossless(true);

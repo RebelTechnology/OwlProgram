@@ -132,7 +132,7 @@
  * The method is DelayLine's interpolation; Thiran reads, which ring when the
  * delay moves, are not allowed.
  */
-template<DelayInterpolation im = DELAY_LINEAR>
+template<InterpolationMethod im = LINEAR_INTERPOLATION>
 class PitchShifter {
 public:
   static constexpr size_t max_heads = 4;
@@ -143,7 +143,7 @@ public:
   static constexpr int32_t min_grain = 16;
   /** How far ahead of a synchronous jump its search starts, at most, in samples */
   static constexpr int32_t sync_lead = 2048;
-  static_assert(im != DELAY_THIRAN, "PitchShifter's heads move: use a non-recursive DelayInterpolation");
+  static_assert(im != THIRAN_INTERPOLATION, "PitchShifter's heads move: use a non-recursive InterpolationMethod");
 
 private:
   /** Where every head's delay starts its sweep (the lowest delay it reads) */

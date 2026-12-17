@@ -8,7 +8,7 @@ public:
   // Every interpolating method reproduces a ramp exactly, so a read of
   // x[n] = n at delay d gives n - d. The ramp stays below 2^14, where float
   // holds it to 1e-3 sample.
-  template<DelayInterpolation im>
+  template<InterpolationMethod im>
   void checkStatic(float delay, float tol){
     ModulatedDelay<im>* md = ModulatedDelay<im>::create(256, SR);
     md->reset(DelayTime(delay));
@@ -47,11 +47,11 @@ public:
     }
     {
       TEST("static delay");
-      checkStatic<DELAY_INTEGER>(10, 0);
-      checkStatic<DELAY_LINEAR>(10.25f, 1e-3);
-      checkStatic<DELAY_HERMITE>(10.5f, 1e-3);
-      checkStatic<DELAY_LAGRANGE3>(10.75f, 1e-3);
-      checkStatic<DELAY_THIRAN>(100.5f, 1e-3);
+      checkStatic<NO_INTERPOLATION>(10, 0);
+      checkStatic<LINEAR_INTERPOLATION>(10.25f, 1e-3);
+      checkStatic<HERMITE_INTERPOLATION>(10.5f, 1e-3);
+      checkStatic<LAGRANGE3_INTERPOLATION>(10.75f, 1e-3);
+      checkStatic<THIRAN_INTERPOLATION>(100.5f, 1e-3);
     }
     {
       TEST("sine depth and rate");
@@ -283,13 +283,13 @@ public:
     }
     {
       TEST("max delay");
-      ModulatedDelay<DELAY_LINEAR>* md = ModulatedDelay<DELAY_LINEAR>::create(1000, SR);
+      ModulatedDelay<LINEAR_INTERPOLATION>* md = ModulatedDelay<LINEAR_INTERPOLATION>::create(1000, SR);
       CHECK(md->getMaxDelay() >= 1000);
       md->reset(DelayTime(5000.0f));
       float buf[32] = {};
       md->process(buf, buf, 32);
       CHECK_EQUAL(buf[0], 0.0f);
-      ModulatedDelay<DELAY_LINEAR>::destroy(md);
+      ModulatedDelay<LINEAR_INTERPOLATION>::destroy(md);
     }
   }
 };

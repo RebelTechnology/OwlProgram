@@ -42,11 +42,11 @@ int main(){
   // Dattorro's input diffusers and tank delays at 48 kHz (his 29.761 kHz lengths scaled)
   Allpass<>* fixed = Allpass<>::create(227, 0.75f);
   Allpass<>* shortAp = Allpass<>::create(5, 0.75f);
-  Allpass<DELAY_THIRAN>* thiran = Allpass<DELAY_THIRAN>::create(DelayTime(227.4f), 0.75f);
+  Allpass<THIRAN_INTERPOLATION>* thiran = Allpass<THIRAN_INTERPOLATION>::create(DelayTime(227.4f), 0.75f);
   Allpass<>* inner = Allpass<>::create(173, 0.6f);
   NestedAllpass<Allpass<>>* nested = NestedAllpass<Allpass<>>::create(1083, 0.5f, inner);
-  ModAllpass<DELAY_LINEAR>* modLinear = ModAllpass<DELAY_LINEAR>::create(SR, 1083, 26, -0.7f);
-  ModAllpass<DELAY_HERMITE>* modHermite = ModAllpass<DELAY_HERMITE>::create(SR, 1083, 26, -0.7f);
+  ModAllpass<LINEAR_INTERPOLATION>* modLinear = ModAllpass<LINEAR_INTERPOLATION>::create(SR, 1083, 26, -0.7f);
+  ModAllpass<HERMITE_INTERPOLATION>* modHermite = ModAllpass<HERMITE_INTERPOLATION>::create(SR, 1083, 26, -0.7f);
   modLinear->setRate(1);
   modHermite->setRate(1);
 
@@ -68,10 +68,10 @@ int main(){
 
   Allpass<>::destroy(fixed);
   Allpass<>::destroy(shortAp);
-  Allpass<DELAY_THIRAN>::destroy(thiran);
+  Allpass<THIRAN_INTERPOLATION>::destroy(thiran);
   NestedAllpass<Allpass<>>::destroy(nested);
   Allpass<>::destroy(inner);
-  ModAllpass<DELAY_LINEAR>::destroy(modLinear);
-  ModAllpass<DELAY_HERMITE>::destroy(modHermite);
+  ModAllpass<LINEAR_INTERPOLATION>::destroy(modLinear);
+  ModAllpass<HERMITE_INTERPOLATION>::destroy(modHermite);
   return 0;
 }

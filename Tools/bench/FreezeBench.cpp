@@ -109,14 +109,14 @@ static void loop(int mode){
   const size_t N = 4;
   static const int32_t delays[N] = {1031, 1327, 1523, 1871};
   static const int32_t ap[N] = {113, 163, 211, 257};
-  DelayLine<DELAY_INTEGER>* lines[N];
-  Allpass<DELAY_INTEGER>* allpasses[N];
+  DelayLine<NO_INTERPOLATION>* lines[N];
+  Allpass<NO_INTERPOLATION>* allpasses[N];
   float buf[N][BLOCK];
   float* bufs[N];
   float base[N];
   for(size_t i = 0; i < N; ++i){
-    lines[i] = DelayLine<DELAY_INTEGER>::create(2048);
-    allpasses[i] = Allpass<DELAY_INTEGER>::create(DelayTime(ap[i], 0.0f), 0.6f);
+    lines[i] = DelayLine<NO_INTERPOLATION>::create(2048);
+    allpasses[i] = Allpass<NO_INTERPOLATION>::create(DelayTime(ap[i], 0.0f), 0.6f);
     bufs[i] = buf[i];
     base[i] = 0.9f;
   }
@@ -152,8 +152,8 @@ static void loop(int mode){
   static const char* names[3] = {"4-line loop, fixed gains", "4-line loop, Freeze settled", "4-line loop, Freeze fading"};
   print(names[mode], cost);
   for(size_t i = 0; i < N; ++i){
-    DelayLine<DELAY_INTEGER>::destroy(lines[i]);
-    Allpass<DELAY_INTEGER>::destroy(allpasses[i]);
+    DelayLine<NO_INTERPOLATION>::destroy(lines[i]);
+    Allpass<NO_INTERPOLATION>::destroy(allpasses[i]);
   }
   Freeze::destroy(f);
 }

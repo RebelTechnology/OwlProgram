@@ -66,7 +66,7 @@ static void print(const char* name, Cost c){
   printf("%-44s %9.2f %9.1f\n", name, c.ns, c.cycles);
 }
 
-template<DelayInterpolation im>
+template<InterpolationMethod im>
 static Cost row(const char* name, size_t heads, float shift, float crossfade,
                 CrossfadeLaw law = XFADE_EQUAL_POWER, int32_t sync = 0){
   PitchShifter<im>* s = PitchShifter<im>::create(4800, BLOCK, heads, sync);
@@ -104,7 +104,7 @@ static Blocks perBlock(size_t heads, float shift, int32_t sync, int32_t grain, i
   for(int b = 0; b < blocks; ++b)
     best[b] = 1e30;
   for(int rep = 0; rep < REPS; ++rep){
-    PitchShifter<DELAY_LINEAR>* s = PitchShifter<DELAY_LINEAR>::create(4800, block, heads, sync);
+    PitchShifter<LINEAR_INTERPOLATION>* s = PitchShifter<LINEAR_INTERPOLATION>::create(4800, block, heads, sync);
     s->setGrainSize(grain);
     s->setSyncRange(sync);
     s->setShift(shift);
@@ -123,7 +123,7 @@ static Blocks perBlock(size_t heads, float shift, int32_t sync, int32_t grain, i
       if(dt.count() < best[b])
         best[b] = dt.count();
     }
-    PitchShifter<DELAY_LINEAR>::destroy(s);
+    PitchShifter<LINEAR_INTERPOLATION>::destroy(s);
   }
   Blocks r = {0, 0};
   for(int b = 0; b < blocks; ++b){
@@ -148,7 +148,7 @@ static void syncRow(const char* name, size_t heads, float shift, int32_t sync, i
          " (%.2f x the plain mean)\n", block, p.mean, p.worst, c.mean, c.worst, c.worst / p.mean);
 }
 
-template<DelayInterpolation im>
+template<InterpolationMethod im>
 static void ramp(const char* name){
   // one head sweeping at -1 sample per sample (an octave up), wrapping inside the line
   DelayLine<im>* line = DelayLine<im>::create(8192);
@@ -167,17 +167,17 @@ static void ramp(const char* name){
 
 int main(){
   printf("%-44s %9s %9s\n", "pitch shifter (block 32, grain 2400)", "ns", "cycles");
-  ramp<DELAY_LINEAR>("DelayLine ramped read, linear");
-  ramp<DELAY_HERMITE>("DelayLine ramped read, Hermite");
-  row<DELAY_LINEAR>("2 heads linear, +12, crossfade 1", 2, 12, 1);
-  row<DELAY_LINEAR>("2 heads linear, -12, crossfade 1", 2, -12, 1);
-  row<DELAY_LINEAR>("2 heads linear, +7, crossfade 1", 2, 7, 1);
-  row<DELAY_LINEAR>("2 heads linear, +12, crossfade 1, linear law", 2, 12, 1, XFADE_LINEAR);
-  row<DELAY_LINEAR>("2 heads linear, +12, crossfade 0.25", 2, 12, 0.25f);
-  row<DELAY_HERMITE>("2 heads Hermite, +12, crossfade 1", 2, 12, 1);
-  row<DELAY_LINEAR>("3 heads linear, +12", 3, 12, 1);
-  row<DELAY_LINEAR>("4 heads linear, +12", 4, 12, 1);
-  row<DELAY_HERMITE>("4 heads Hermite, +12", 4, 12, 1);
+  ramp<LINEAR_INTERPOLATION>("DelayLine ramped read, linear");
+  ramp<HERMITE_INTERPOLATION>("DelayLine ramped read, Hermite");
+  row<LINEAR_INTERPOLATION>("2 heads linear, +12, crossfade 1", 2, 12, 1);
+  row<LINEAR_INTERPOLATION>("2 heads linear, -12, crossfade 1", 2, -12, 1);
+  row<LINEAR_INTERPOLATION>("2 heads linear, +7, crossfade 1", 2, 7, 1);
+  row<LINEAR_INTERPOLATION>("2 heads linear, +12, crossfade 1, linear law", 2, 12, 1, XFADE_LINEAR);
+  row<LINEAR_INTERPOLATION>("2 heads linear, +12, crossfade 0.25", 2, 12, 0.25f);
+  row<HERMITE_INTERPOLATION>("2 heads Hermite, +12, crossfade 1", 2, 12, 1);
+  row<LINEAR_INTERPOLATION>("3 heads linear, +12", 3, 12, 1);
+  row<LINEAR_INTERPOLATION>("4 heads linear, +12", 4, 12, 1);
+  row<HERMITE_INTERPOLATION>("4 heads Hermite, +12", 4, 12, 1);
   syncRow("2 heads linear, +12, crossfade 1, sync 480", 2, 12, 480);
   syncRow("2 heads linear, -12, crossfade 1, sync 480", 2, -12, 480);
   syncRow("2 heads linear, +7, crossfade 1, sync 480", 2, 7, 480);

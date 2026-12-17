@@ -6,7 +6,7 @@ public:
   // A ramp is reproduced exactly by every interpolating method, so the
   // expected output of a fractional read of x[n] = n is n - delay.
 
-  template<DelayInterpolation im>
+  template<InterpolationMethod im>
   void checkRampPerSample(float delay, float expectedDelay, float tol){
     // size 16, so the 4-point taps straddle index 0 at every phase
     DelayLine<im>* line = DelayLine<im>::create(16);
@@ -18,7 +18,7 @@ public:
     DelayLine<im>::destroy(line);
   }
 
-  template<DelayInterpolation im>
+  template<InterpolationMethod im>
   void checkRampBlocks(float delay, float expectedDelay, float tol){
     // block 24 on a line of 64: the contiguous runs split at every phase of the wrap
     const size_t len = 24;
@@ -36,7 +36,7 @@ public:
     DelayLine<im>::destroy(line);
   }
 
-  template<DelayInterpolation im>
+  template<InterpolationMethod im>
   void checkRampedDelay(float begin, float end){
     const size_t len = 32;
     DelayLine<im>* line = DelayLine<im>::create(128);
@@ -57,7 +57,7 @@ public:
     DelayLine<im>::destroy(line);
   }
 
-  template<DelayInterpolation im>
+  template<InterpolationMethod im>
   void checkLongLine(float tol){
     // x[n] = n mod 1024 on a 2^21 line read at 2 000 000.3: a float absolute
     // read position near 2^21 resolves only 1/4 sample and would read .25
@@ -120,12 +120,12 @@ public:
     }
     {
       TEST("create");
-      CHECK_EQUAL(DelayLine<DELAY_INTEGER>::min_delay, 0.0f);
-      CHECK_EQUAL(DelayLine<DELAY_LINEAR>::min_delay, 0.0f);
-      CHECK_EQUAL(DelayLine<DELAY_HERMITE>::min_delay, 1.0f);
-      CHECK_EQUAL(DelayLine<DELAY_LAGRANGE3>::min_delay, 1.0f);
-      CHECK_EQUAL(DelayLine<DELAY_THIRAN>::min_delay, 0.5f);
-      DelayLine<DELAY_LINEAR>* line = DelayLine<DELAY_LINEAR>::create(100);
+      CHECK_EQUAL(DelayLine<NO_INTERPOLATION>::min_delay, 0.0f);
+      CHECK_EQUAL(DelayLine<LINEAR_INTERPOLATION>::min_delay, 0.0f);
+      CHECK_EQUAL(DelayLine<HERMITE_INTERPOLATION>::min_delay, 1.0f);
+      CHECK_EQUAL(DelayLine<LAGRANGE3_INTERPOLATION>::min_delay, 1.0f);
+      CHECK_EQUAL(DelayLine<THIRAN_INTERPOLATION>::min_delay, 0.5f);
+      DelayLine<LINEAR_INTERPOLATION>* line = DelayLine<LINEAR_INTERPOLATION>::create(100);
       CHECK_EQUAL((int)line->getSize(), 128);
       CHECK_EQUAL((int)line->getWriteIndex(), 0);
       for(size_t i=0; i<line->getSize(); ++i)
@@ -134,14 +134,14 @@ public:
       line->clear();
       CHECK_EQUAL(line->getData()[0], 0.0f);
       CHECK_EQUAL((int)line->getWriteIndex(), 0);
-      DelayLine<DELAY_LINEAR>::destroy(line);
-      line = DelayLine<DELAY_LINEAR>::create(64);
+      DelayLine<LINEAR_INTERPOLATION>::destroy(line);
+      line = DelayLine<LINEAR_INTERPOLATION>::create(64);
       CHECK_EQUAL((int)line->getSize(), 64);
-      DelayLine<DELAY_LINEAR>::destroy(line);
+      DelayLine<LINEAR_INTERPOLATION>::destroy(line);
     }
     {
       TEST("block write wraps");
-      DelayLine<DELAY_INTEGER>* line = DelayLine<DELAY_INTEGER>::create(8);
+      DelayLine<NO_INTERPOLATION>* line = DelayLine<NO_INTERPOLATION>::create(8);
       float in[5] = {1, 2, 3, 4, 5};
       line->write(in, 5);
       line->write(in, 5);
@@ -151,63 +151,63 @@ public:
         CHECK_EQUAL(line->getData()[i], expect[i]);
       CHECK_EQUAL(line->read(0.0f), 5.0f);
       CHECK_EQUAL(line->read(6.0f), 4.0f);
-      DelayLine<DELAY_INTEGER>::destroy(line);
+      DelayLine<NO_INTERPOLATION>::destroy(line);
     }
     {
       TEST("integer delay");
-      checkRampBlocks<DELAY_INTEGER>(0, 0, 0);
-      checkRampBlocks<DELAY_INTEGER>(7, 7, 0);
-      checkRampBlocks<DELAY_INTEGER>(7.4f, 7, 0);
-      checkRampBlocks<DELAY_INTEGER>(7.5f, 8, 0);
-      checkRampPerSample<DELAY_INTEGER>(3.6f, 4, 0);
+      checkRampBlocks<NO_INTERPOLATION>(0, 0, 0);
+      checkRampBlocks<NO_INTERPOLATION>(7, 7, 0);
+      checkRampBlocks<NO_INTERPOLATION>(7.4f, 7, 0);
+      checkRampBlocks<NO_INTERPOLATION>(7.5f, 8, 0);
+      checkRampPerSample<NO_INTERPOLATION>(3.6f, 4, 0);
     }
     {
       TEST("fractional accuracy, per sample, wrapping at index 0");
       for(float d : {0.0f, 0.25f, 0.5f, 1.0f, 1.75f, 5.5f, 12.9f}){
-        checkRampPerSample<DELAY_LINEAR>(d, d, 1e-4);
+        checkRampPerSample<LINEAR_INTERPOLATION>(d, d, 1e-4);
       }
       for(float d : {1.0f, 1.25f, 1.5f, 2.0f, 5.5f, 12.9f}){
-        checkRampPerSample<DELAY_HERMITE>(d, d, 1e-4);
-        checkRampPerSample<DELAY_LAGRANGE3>(d, d, 1e-4);
+        checkRampPerSample<HERMITE_INTERPOLATION>(d, d, 1e-4);
+        checkRampPerSample<LAGRANGE3_INTERPOLATION>(d, d, 1e-4);
       }
     }
     {
       TEST("fractional accuracy, blocks, wrapping at index 0");
       for(float d : {0.0f, 0.3f, 0.5f, 3.7f, 16.5f, 37.25f}){
-        checkRampBlocks<DELAY_LINEAR>(d, d, 2e-3);
+        checkRampBlocks<LINEAR_INTERPOLATION>(d, d, 2e-3);
       }
       for(float d : {1.0f, 1.3f, 1.5f, 3.7f, 16.5f, 37.25f}){
-        checkRampBlocks<DELAY_HERMITE>(d, d, 2e-3);
-        checkRampBlocks<DELAY_LAGRANGE3>(d, d, 2e-3);
+        checkRampBlocks<HERMITE_INTERPOLATION>(d, d, 2e-3);
+        checkRampBlocks<LAGRANGE3_INTERPOLATION>(d, d, 2e-3);
       }
     }
     {
       TEST("Lagrange-3 is exact on a cubic");
-      DelayLine<DELAY_LAGRANGE3>* line = DelayLine<DELAY_LAGRANGE3>::create(32);
+      DelayLine<LAGRANGE3_INTERPOLATION>* line = DelayLine<LAGRANGE3_INTERPOLATION>::create(32);
       auto cubic = [](float t){ t *= 0.1f; return 0.5f*t*t*t - t*t + 0.25f*t; };
       for(int n=0; n<40; ++n){
         line->write(cubic(n));
         if(n > 8)
           CHECK_CLOSE(line->read(3.4f), cubic(n - 3.4f), 1e-4);
       }
-      DelayLine<DELAY_LAGRANGE3>::destroy(line);
+      DelayLine<LAGRANGE3_INTERPOLATION>::destroy(line);
     }
     {
       TEST("Thiran allpass delay of a sine");
       for(float d : {0.5f, 0.8f, 1.0f, 1.49f, 7.3f}){
         for(float w : {0.05f, 0.5f, 1.5f}){
-          DelayLine<DELAY_THIRAN>* line = DelayLine<DELAY_THIRAN>::create(32);
+          DelayLine<THIRAN_INTERPOLATION>* line = DelayLine<THIRAN_INTERPOLATION>::create(32);
           for(int n=0; n<400; ++n){
             line->write(sinf(w*n));
             float y = line->read(d);
             if(n > 200)
               CHECK_CLOSE(y, thiranSine(w, n, d), 1e-4);
           }
-          DelayLine<DELAY_THIRAN>::destroy(line);
+          DelayLine<THIRAN_INTERPOLATION>::destroy(line);
         }
       }
       // at low frequency the phase delay is the nominal delay
-      DelayLine<DELAY_THIRAN>* line = DelayLine<DELAY_THIRAN>::create(32);
+      DelayLine<THIRAN_INTERPOLATION>* line = DelayLine<THIRAN_INTERPOLATION>::create(32);
       const float w = 0.01f;
       for(int n=0; n<2000; ++n){
         line->write(sinf(w*n));
@@ -215,12 +215,12 @@ public:
         if(n > 1500)
           CHECK_CLOSE(y, sinf(w*(n - 3.3f)), 1e-3);
       }
-      DelayLine<DELAY_THIRAN>::destroy(line);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(line);
     }
     {
       TEST("Thiran block read matches per-sample read");
-      DelayLine<DELAY_THIRAN>* a = DelayLine<DELAY_THIRAN>::create(64);
-      DelayLine<DELAY_THIRAN>* b = DelayLine<DELAY_THIRAN>::create(64);
+      DelayLine<THIRAN_INTERPOLATION>* a = DelayLine<THIRAN_INTERPOLATION>::create(64);
+      DelayLine<THIRAN_INTERPOLATION>* b = DelayLine<THIRAN_INTERPOLATION>::create(64);
       const size_t len = 24;
       float in[len], out[len];
       int n = 0;
@@ -233,15 +233,15 @@ public:
           CHECK_CLOSE(out[i], b->read(9.6f), 1e-6);
         }
       }
-      DelayLine<DELAY_THIRAN>::destroy(a);
-      DelayLine<DELAY_THIRAN>::destroy(b);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(a);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(b);
     }
     {
       TEST("two read heads");
       // two Thiran heads on one line give what two separate lines give
-      DelayLine<DELAY_THIRAN>* shared = DelayLine<DELAY_THIRAN>::create(64);
-      DelayLine<DELAY_THIRAN>* one = DelayLine<DELAY_THIRAN>::create(64);
-      DelayLine<DELAY_THIRAN>* two = DelayLine<DELAY_THIRAN>::create(64);
+      DelayLine<THIRAN_INTERPOLATION>* shared = DelayLine<THIRAN_INTERPOLATION>::create(64);
+      DelayLine<THIRAN_INTERPOLATION>* one = DelayLine<THIRAN_INTERPOLATION>::create(64);
+      DelayLine<THIRAN_INTERPOLATION>* two = DelayLine<THIRAN_INTERPOLATION>::create(64);
       DelayLineHead h1, h2;
       const size_t len = 16;
       float in[len], o1[len], o2[len], r1[len], r2[len];
@@ -259,22 +259,22 @@ public:
           CHECK_EQUAL(o2[i], r2[i]);
         }
       }
-      DelayLine<DELAY_THIRAN>::destroy(shared);
-      DelayLine<DELAY_THIRAN>::destroy(one);
-      DelayLine<DELAY_THIRAN>::destroy(two);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(shared);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(one);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(two);
     }
     {
       TEST("ramped delay moves the right way");
-      checkRampedDelay<DELAY_LINEAR>(10, 20);
-      checkRampedDelay<DELAY_LINEAR>(3.25f, 4.0f);
-      checkRampedDelay<DELAY_HERMITE>(10, 20);
-      checkRampedDelay<DELAY_HERMITE>(1.0f, 2.5f);
-      checkRampedDelay<DELAY_LAGRANGE3>(10, 20);
-      checkRampedDelay<DELAY_LAGRANGE3>(30.5f, 31.0f);
+      checkRampedDelay<LINEAR_INTERPOLATION>(10, 20);
+      checkRampedDelay<LINEAR_INTERPOLATION>(3.25f, 4.0f);
+      checkRampedDelay<HERMITE_INTERPOLATION>(10, 20);
+      checkRampedDelay<HERMITE_INTERPOLATION>(1.0f, 2.5f);
+      checkRampedDelay<LAGRANGE3_INTERPOLATION>(10, 20);
+      checkRampedDelay<LAGRANGE3_INTERPOLATION>(30.5f, 31.0f);
     }
     {
       TEST("ramped delay keeps the long-line fraction");
-      DelayLine<DELAY_LINEAR>* line = DelayLine<DELAY_LINEAR>::create(1<<21);
+      DelayLine<LINEAR_INTERPOLATION>* line = DelayLine<LINEAR_INTERPOLATION>::create(1<<21);
       const size_t len = 64;
       const int32_t whole = 2000000;
       float in[len], out[len];
@@ -292,47 +292,47 @@ public:
         }
         n += len;
       }
-      DelayLine<DELAY_LINEAR>::destroy(line);
+      DelayLine<LINEAR_INTERPOLATION>::destroy(line);
     }
     {
       TEST("long line keeps the fraction");
-      checkLongLine<DELAY_LINEAR>(1e-3);
-      checkLongLine<DELAY_HERMITE>(1e-3);
-      checkLongLine<DELAY_LAGRANGE3>(1e-3);
+      checkLongLine<LINEAR_INTERPOLATION>(1e-3);
+      checkLongLine<HERMITE_INTERPOLATION>(1e-3);
+      checkLongLine<LAGRANGE3_INTERPOLATION>(1e-3);
     }
     {
       TEST("min delay");
-      checkRampBlocks<DELAY_LINEAR>(-3, 0, 2e-3);
-      checkRampBlocks<DELAY_HERMITE>(0, 1, 2e-3);
-      checkRampBlocks<DELAY_HERMITE>(0.5f, 1, 2e-3);
-      checkRampBlocks<DELAY_LAGRANGE3>(0.25f, 1, 2e-3);
-      checkRampPerSample<DELAY_HERMITE>(0, 1, 1e-4);
-      checkRampPerSample<DELAY_LAGRANGE3>(-1, 1, 1e-4);
-      checkRampedDelay<DELAY_HERMITE>(1, 4);
+      checkRampBlocks<LINEAR_INTERPOLATION>(-3, 0, 2e-3);
+      checkRampBlocks<HERMITE_INTERPOLATION>(0, 1, 2e-3);
+      checkRampBlocks<HERMITE_INTERPOLATION>(0.5f, 1, 2e-3);
+      checkRampBlocks<LAGRANGE3_INTERPOLATION>(0.25f, 1, 2e-3);
+      checkRampPerSample<HERMITE_INTERPOLATION>(0, 1, 1e-4);
+      checkRampPerSample<LAGRANGE3_INTERPOLATION>(-1, 1, 1e-4);
+      checkRampedDelay<HERMITE_INTERPOLATION>(1, 4);
       // Thiran below 0.5 reads at 0.5
-      DelayLine<DELAY_THIRAN>* a = DelayLine<DELAY_THIRAN>::create(16);
-      DelayLine<DELAY_THIRAN>* b = DelayLine<DELAY_THIRAN>::create(16);
+      DelayLine<THIRAN_INTERPOLATION>* a = DelayLine<THIRAN_INTERPOLATION>::create(16);
+      DelayLine<THIRAN_INTERPOLATION>* b = DelayLine<THIRAN_INTERPOLATION>::create(16);
       for(int n=0; n<50; ++n){
         a->write(sinf(0.4f*n));
         b->write(sinf(0.4f*n));
         CHECK_EQUAL(a->read(0.1f), b->read(0.5f));
       }
-      DelayLine<DELAY_THIRAN>::destroy(a);
-      DelayLine<DELAY_THIRAN>::destroy(b);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(a);
+      DelayLine<THIRAN_INTERPOLATION>::destroy(b);
     }
     {
       TEST("max delay");
       const size_t len = 24;
-      DelayLine<DELAY_HERMITE>* line = DelayLine<DELAY_HERMITE>::create(64);
+      DelayLine<HERMITE_INTERPOLATION>* line = DelayLine<HERMITE_INTERPOLATION>::create(64);
       CHECK_EQUAL(line->getMaxDelay(len), 64.0f - 2 - len);
       CHECK_EQUAL(line->getMaxDelay(), 64.0f - 3);
-      DelayLine<DELAY_HERMITE>::destroy(line);
-      checkRampBlocks<DELAY_HERMITE>(64 - 2 - len, 64 - 2 - len, 2e-3);
-      checkRampBlocks<DELAY_HERMITE>(100, 64 - 2 - len, 2e-3);
-      checkRampBlocks<DELAY_LINEAR>(100, 64 - 1 - len, 2e-3);
-      checkRampBlocks<DELAY_INTEGER>(100, 64 - 1 - len, 0);
-      checkRampPerSample<DELAY_LINEAR>(15, 14, 1e-4);
-      checkRampPerSample<DELAY_HERMITE>(15, 13, 1e-4);
+      DelayLine<HERMITE_INTERPOLATION>::destroy(line);
+      checkRampBlocks<HERMITE_INTERPOLATION>(64 - 2 - len, 64 - 2 - len, 2e-3);
+      checkRampBlocks<HERMITE_INTERPOLATION>(100, 64 - 2 - len, 2e-3);
+      checkRampBlocks<LINEAR_INTERPOLATION>(100, 64 - 1 - len, 2e-3);
+      checkRampBlocks<NO_INTERPOLATION>(100, 64 - 1 - len, 0);
+      checkRampPerSample<LINEAR_INTERPOLATION>(15, 14, 1e-4);
+      checkRampPerSample<HERMITE_INTERPOLATION>(15, 13, 1e-4);
     }
   }
 };

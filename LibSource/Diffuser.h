@@ -37,7 +37,7 @@ public:
   /** Block process() works on chunks of at most CHUNK frames */
   static constexpr size_t CHUNK = 32;
 private:
-  DelayLine<DELAY_INTEGER>* lines[N];
+  DelayLine<NO_INTERPOLATION>* lines[N];
   float place[N];   // channel i's delay sits at (i + place[i]) / N of the length
   int32_t delays[N];
   uint8_t perm[N];  // output channel i takes the delayed channel perm[i]
@@ -48,7 +48,7 @@ private:
   DiffuserStage(float maxLength, uint32_t seed): length(0), maxLength(maxLength) {
     RandomSource rng(seed);
     for(size_t i = 0; i < N; ++i){
-      lines[i] = DelayLine<DELAY_INTEGER>::create((size_t)ceilf(maxLength) + CHUNK + 1);
+      lines[i] = DelayLine<NO_INTERPOLATION>::create((size_t)ceilf(maxLength) + CHUNK + 1);
       place[i] = rng.nextFloat();
       perm[i] = (uint8_t)i;
     }
@@ -135,7 +135,7 @@ public:
   }
   static void destroy(DiffuserStage<N>* obj){
     for(size_t i = 0; i < N; ++i)
-      DelayLine<DELAY_INTEGER>::destroy(obj->lines[i]);
+      DelayLine<NO_INTERPOLATION>::destroy(obj->lines[i]);
     delete obj;
   }
 };
@@ -293,7 +293,7 @@ class AllpassFDN {
 public:
   static constexpr size_t CHUNK = 32;
 private:
-  DelayLine<DELAY_INTEGER>* lines[N];
+  DelayLine<NO_INTERPOLATION>* lines[N];
   int32_t delays[N];
   int32_t shortest;
   int32_t maxDelay;
@@ -302,7 +302,7 @@ private:
 
   AllpassFDN(int32_t maxDelay, MixerType type, float gain): maxDelay(maxDelay), mixer(type), gain(gain) {
     for(size_t i = 0; i < N; ++i){
-      lines[i] = DelayLine<DELAY_INTEGER>::create((size_t)maxDelay + 2);
+      lines[i] = DelayLine<NO_INTERPOLATION>::create((size_t)maxDelay + 2);
       delays[i] = maxDelay;
     }
     shortest = maxDelay;
@@ -419,7 +419,7 @@ public:
   }
   static void destroy(AllpassFDN<N>* obj){
     for(size_t i = 0; i < N; ++i)
-      DelayLine<DELAY_INTEGER>::destroy(obj->lines[i]);
+      DelayLine<NO_INTERPOLATION>::destroy(obj->lines[i]);
     delete obj;
   }
 };

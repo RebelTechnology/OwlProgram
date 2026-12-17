@@ -79,8 +79,8 @@ public:
   static constexpr float MAX_RHO = 0.999999f;
 
 private:
-  DelayLine<DELAY_INTEGER>* line;
-  DelayLine<DELAY_HERMITE>* pick;
+  DelayLine<NO_INTERPOLATION>* line;
+  DelayLine<HERMITE_INTERPOLATION>* pick;
   float sr;
   float minPeriod, maxPeriod;
   // parameters
@@ -218,7 +218,7 @@ private:
   }
 
 public:
-  EksString(float sr, DelayLine<DELAY_INTEGER>* line, DelayLine<DELAY_HERMITE>* pick)
+  EksString(float sr, DelayLine<NO_INTERPOLATION>* line, DelayLine<HERMITE_INTERPOLATION>* pick)
     : line(line), pick(pick), sr(sr) {
     // up to fs / 4: past it the allpass's tuning range runs out
     minPeriod = 4;
@@ -380,15 +380,15 @@ public:
   /** A string down to minFrequency Hz */
   static EksString* create(float sr, float minFrequency = 20){
     size_t n = (size_t)ceilf(sr / max(minFrequency, 1.0f)) + 8;
-    DelayLine<DELAY_INTEGER>* line = DelayLine<DELAY_INTEGER>::create(n);
+    DelayLine<NO_INTERPOLATION>* line = DelayLine<NO_INTERPOLATION>::create(n);
     // half the longest period the rounded-up line allows, read a chunk at a time
-    DelayLine<DELAY_HERMITE>* pick = DelayLine<DELAY_HERMITE>::create(line->getSize() / 2 + CHUNK + 4);
+    DelayLine<HERMITE_INTERPOLATION>* pick = DelayLine<HERMITE_INTERPOLATION>::create(line->getSize() / 2 + CHUNK + 4);
     return new EksString(sr, line, pick);
   }
 
   static void destroy(EksString* obj){
-    DelayLine<DELAY_INTEGER>::destroy(obj->line);
-    DelayLine<DELAY_HERMITE>::destroy(obj->pick);
+    DelayLine<NO_INTERPOLATION>::destroy(obj->line);
+    DelayLine<HERMITE_INTERPOLATION>::destroy(obj->pick);
     delete obj;
   }
 };

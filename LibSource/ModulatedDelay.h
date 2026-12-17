@@ -48,7 +48,7 @@ enum ModulationShape {
  * 6 kHz. The outer taps of a move near zero delay are clamped to min_delay.
  * Changes smaller than one stride, and every change while stride is 0, glide. A
  * change during a move is queued and starts when the move ends. The taps
- * follow the LFO and the limiter as the plain read does. With DELAY_THIRAN
+ * follow the LFO and the limiter as the plain read does. With THIRAN_INTERPOLATION
  * the four tap reads share four heads, so each new tap rings for a few
  * samples; use it for static or slow delays.
  *
@@ -60,7 +60,7 @@ enum ModulationShape {
  * Memory: create() allocates the line and nothing else; nothing is
  * allocated while processing.
  */
-template<DelayInterpolation im = DELAY_HERMITE>
+template<InterpolationMethod im = HERMITE_INTERPOLATION>
 class ModulatedDelay {
 private:
   static constexpr float LN2 = 0.693147181f;

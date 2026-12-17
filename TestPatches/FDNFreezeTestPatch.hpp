@@ -37,7 +37,7 @@ public:
   static double stored(F* f, size_t first, size_t count){
     double e = 0;
     for(size_t i = first; i < first + count; ++i){
-      DelayLine<DELAY_INTEGER>* d = f->getDelayLine(i);
+      DelayLine<NO_INTERPOLATION>* d = f->getDelayLine(i);
       const float* p = d->getData();
       size_t mask = d->getSize() - 1, w = d->getWriteIndex();
       for(int j = 1; j <= f->getDelay(i); ++j){

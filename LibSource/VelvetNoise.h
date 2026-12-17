@@ -55,7 +55,7 @@ public:
   /** Pulses per output a running change draws without delay */
   static constexpr size_t DRAW_AT_ONCE = 64;
 protected:
-  DelayLine<DELAY_INTEGER>* line;
+  DelayLine<NO_INTERPOLATION>* line;
   size_t outputs;
   size_t capacity;   // pulses per output
   size_t count;      // pulses per output in the current table
@@ -103,7 +103,7 @@ protected:
       drawDelay(0), drawElapsed(0), drawTd(1), drawSpan(0), drawEnd(0), drawDecay(0),
       drawNormalised(true) {
     capacity = (size_t)ceilf(maxLength * maxDensity) + 1;
-    line = DelayLine<DELAY_INTEGER>::create((size_t)ceilf(maxLength * sr) + CHUNK + 1);
+    line = DelayLine<NO_INTERPOLATION>::create((size_t)ceilf(maxLength * sr) + CHUNK + 1);
     offsets = new uint32_t[outputs * capacity];
     gains = new float[outputs * capacity];
     slots = new uint8_t[outputs * capacity];
@@ -112,7 +112,7 @@ protected:
     oldSlots = new uint8_t[outputs * capacity];
   }
   virtual ~VelvetNoise(){
-    DelayLine<DELAY_INTEGER>::destroy(line);
+    DelayLine<NO_INTERPOLATION>::destroy(line);
     delete[] offsets;
     delete[] gains;
     delete[] slots;

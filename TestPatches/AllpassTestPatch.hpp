@@ -125,12 +125,12 @@ public:
       a->setGain(-0.6f);
       checkAllpass(a, 32);
       Allpass<>::destroy(a);
-      Allpass<DELAY_THIRAN>* t = Allpass<DELAY_THIRAN>::create(DelayTime(23.4f), 0.75f);
+      Allpass<THIRAN_INTERPOLATION>* t = Allpass<THIRAN_INTERPOLATION>::create(DelayTime(23.4f), 0.75f);
       checkAllpass(t, 64);
       t->clear();
       t->setDelay(DelayTime(23.7f));
       checkAllpass(t, 7);
-      Allpass<DELAY_THIRAN>::destroy(t);
+      Allpass<THIRAN_INTERPOLATION>::destroy(t);
       // a delay shorter than the block
       Allpass<>* s = Allpass<>::create(3, 0.5f);
       checkAllpass(s, 64);
@@ -138,26 +138,26 @@ public:
     }
     {
       TEST("Allpass delay limits");
-      Allpass<DELAY_HERMITE>* a = Allpass<DELAY_HERMITE>::create(100, DelayTime(0.2f), 0.5f);
-      CHECK_EQUAL(a->getDelay().toFloat(), Allpass<DELAY_HERMITE>::getMinDelay());
-      CHECK_EQUAL(Allpass<DELAY_HERMITE>::getMinDelay(), 2.0f);
+      Allpass<HERMITE_INTERPOLATION>* a = Allpass<HERMITE_INTERPOLATION>::create(100, DelayTime(0.2f), 0.5f);
+      CHECK_EQUAL(a->getDelay().toFloat(), Allpass<HERMITE_INTERPOLATION>::getMinDelay());
+      CHECK_EQUAL(Allpass<HERMITE_INTERPOLATION>::getMinDelay(), 2.0f);
       CHECK_EQUAL(Allpass<>::getMinDelay(), 1.0f);
       CHECK(a->getMaxDelay() >= 100);
       a->setDelay(DelayTime(1e6f));
       CHECK_EQUAL(a->getDelay().toFloat(), a->getMaxDelay());
-      Allpass<DELAY_HERMITE>::destroy(a);
+      Allpass<HERMITE_INTERPOLATION>::destroy(a);
     }
     {
       TEST("Allpass block lengths match per-sample processing");
       Allpass<>* a = Allpass<>::create(5, 0.6f);
       checkBlocks(a, [a](){ a->clear(); });
       Allpass<>::destroy(a);
-      Allpass<DELAY_THIRAN>* t = Allpass<DELAY_THIRAN>::create(DelayTime(2.3f), 0.6f);
+      Allpass<THIRAN_INTERPOLATION>* t = Allpass<THIRAN_INTERPOLATION>::create(DelayTime(2.3f), 0.6f);
       checkBlocks(t, [t](){ t->clear(); });
-      Allpass<DELAY_THIRAN>::destroy(t);
-      Allpass<DELAY_HERMITE>* h = Allpass<DELAY_HERMITE>::create(DelayTime(41.6f), -0.6f);
+      Allpass<THIRAN_INTERPOLATION>::destroy(t);
+      Allpass<HERMITE_INTERPOLATION>* h = Allpass<HERMITE_INTERPOLATION>::create(DelayTime(41.6f), -0.6f);
       checkBlocks(h, [h](){ h->clear(); });
-      Allpass<DELAY_HERMITE>::destroy(h);
+      Allpass<HERMITE_INTERPOLATION>::destroy(h);
     }
     {
       TEST("NestedAllpass is allpass, singly and doubly nested");
@@ -170,25 +170,25 @@ public:
       Double* twice = Double::create(DelayTime(107), -0.4f, outer);
       checkAllpass(twice, 32);
       // an inner allpass longer than the outer delay, and a short outer delay
-      Allpass<DELAY_THIRAN>* longInner = Allpass<DELAY_THIRAN>::create(DelayTime(71.3f), 0.7f);
-      NestedAllpass<Allpass<DELAY_THIRAN>>* shortOuter =
-        NestedAllpass<Allpass<DELAY_THIRAN>>::create(2, 0.5f, longInner);
+      Allpass<THIRAN_INTERPOLATION>* longInner = Allpass<THIRAN_INTERPOLATION>::create(DelayTime(71.3f), 0.7f);
+      NestedAllpass<Allpass<THIRAN_INTERPOLATION>>* shortOuter =
+        NestedAllpass<Allpass<THIRAN_INTERPOLATION>>::create(2, 0.5f, longInner);
       checkAllpass(shortOuter, 64);
       checkBlocks(shortOuter, [shortOuter](){ shortOuter->clear(); });
       Double::destroy(twice);
       NestedAllpass<Allpass<>>::destroy(outer);
       Allpass<>::destroy(inner);
-      NestedAllpass<Allpass<DELAY_THIRAN>>::destroy(shortOuter);
-      Allpass<DELAY_THIRAN>::destroy(longInner);
+      NestedAllpass<Allpass<THIRAN_INTERPOLATION>>::destroy(shortOuter);
+      Allpass<THIRAN_INTERPOLATION>::destroy(longInner);
     }
     {
       TEST("ModAllpass unmodulated is the fixed Allpass");
-      ModAllpass<DELAY_INTEGER>* m = ModAllpass<DELAY_INTEGER>::create(SR, 37, 0, 0.7f);
+      ModAllpass<NO_INTERPOLATION>* m = ModAllpass<NO_INTERPOLATION>::create(SR, 37, 0, 0.7f);
       checkAllpass(m, 64);
-      ModAllpass<DELAY_INTEGER>::destroy(m);
-      ModAllpass<DELAY_THIRAN>* t = ModAllpass<DELAY_THIRAN>::create(SR, 23.4f, 8, 0.7f);
+      ModAllpass<NO_INTERPOLATION>::destroy(m);
+      ModAllpass<THIRAN_INTERPOLATION>* t = ModAllpass<THIRAN_INTERPOLATION>::create(SR, 23.4f, 8, 0.7f);
       checkAllpass(t, 32); // rate 0: the sine stays at 0
-      ModAllpass<DELAY_THIRAN>::destroy(t);
+      ModAllpass<THIRAN_INTERPOLATION>::destroy(t);
     }
     {
       TEST("ModAllpass sine: delay within centre +- depth, reaching both ends");
@@ -221,7 +221,7 @@ public:
       TEST("ModAllpass delay ramps: the output of a swept delay has no step");
       // an allpass of gain 0 is a plain delay: v = x, y = u
       const size_t len = 64;
-      ModAllpass<DELAY_LINEAR>* m = ModAllpass<DELAY_LINEAR>::create(SR, 200, 50, 0.0f);
+      ModAllpass<LINEAR_INTERPOLATION>* m = ModAllpass<LINEAR_INTERPOLATION>::create(SR, 200, 50, 0.0f);
       m->setRate(5);
       float x[len];
       float n = 0, worst = 0;
@@ -238,15 +238,15 @@ public:
           }
       }
       CHECK(worst < 0.02f);
-      ModAllpass<DELAY_LINEAR>::destroy(m);
+      ModAllpass<LINEAR_INTERPOLATION>::destroy(m);
     }
     {
       TEST("ModAllpass stable under sine and random modulation, decays after the input stops");
       const size_t len = 32;
-      ModAllpass<DELAY_LINEAR>* lin = ModAllpass<DELAY_LINEAR>::create(SR, 30, 28, 0.95f);
-      ModAllpass<DELAY_HERMITE>* her = ModAllpass<DELAY_HERMITE>::create(SR, 908, 400, -0.75f);
-      ModAllpass<DELAY_LINEAR>* rnd = ModAllpass<DELAY_LINEAR>::create(SR, 400, 300, 0.9f);
-      ModAllpass<DELAY_THIRAN>* thi = ModAllpass<DELAY_THIRAN>::create(SR, 672, 16, 0.7f);
+      ModAllpass<LINEAR_INTERPOLATION>* lin = ModAllpass<LINEAR_INTERPOLATION>::create(SR, 30, 28, 0.95f);
+      ModAllpass<HERMITE_INTERPOLATION>* her = ModAllpass<HERMITE_INTERPOLATION>::create(SR, 908, 400, -0.75f);
+      ModAllpass<LINEAR_INTERPOLATION>* rnd = ModAllpass<LINEAR_INTERPOLATION>::create(SR, 400, 300, 0.9f);
+      ModAllpass<THIRAN_INTERPOLATION>* thi = ModAllpass<THIRAN_INTERPOLATION>::create(SR, 672, 16, 0.7f);
       lin->setRate(3);
       her->setRate(0.5f);
       thi->setRate(1);
@@ -277,10 +277,10 @@ public:
       CHECK(tail < 1e-6f);
       if(peak >= 20 || tail >= 1e-6f)
         debugMessage("peak, tail", peak, tail);
-      ModAllpass<DELAY_LINEAR>::destroy(lin);
-      ModAllpass<DELAY_HERMITE>::destroy(her);
-      ModAllpass<DELAY_LINEAR>::destroy(rnd);
-      ModAllpass<DELAY_THIRAN>::destroy(thi);
+      ModAllpass<LINEAR_INTERPOLATION>::destroy(lin);
+      ModAllpass<HERMITE_INTERPOLATION>::destroy(her);
+      ModAllpass<LINEAR_INTERPOLATION>::destroy(rnd);
+      ModAllpass<THIRAN_INTERPOLATION>::destroy(thi);
     }
   }
 };

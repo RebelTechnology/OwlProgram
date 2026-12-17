@@ -603,7 +603,7 @@ public:
   static constexpr float DEFAULT_EXCURSION = 0.01f;
 
   TapeStage(TapeSaturator* saturator, TapeEQ* eq, TapeTransport* transport,
-            DelayLine<DELAY_HERMITE>* line)
+            DelayLine<HERMITE_INTERPOLATION>* line)
     : saturator(saturator), eq(eq), transport(transport), line(line) {
     latency = line ? transport->getExcursion() + 2.0f : 0.0f;
   }
@@ -652,7 +652,7 @@ public:
   /** excursion: the largest wow and flutter position deviation in seconds */
   static TapeStage* create(float sr, float excursion = DEFAULT_EXCURSION, uint32_t seed = 0){
     float ex = max(excursion, 0.0f) * sr;
-    DelayLine<DELAY_HERMITE>* line = ex > 0 ? DelayLine<DELAY_HERMITE>::create(2 * (size_t)ex + 8) : NULL;
+    DelayLine<HERMITE_INTERPOLATION>* line = ex > 0 ? DelayLine<HERMITE_INTERPOLATION>::create(2 * (size_t)ex + 8) : NULL;
     TapeTransport* transport = TapeTransport::create(sr, ex, 0, seed);
     return new TapeStage(TapeSaturator::create(sr), TapeEQ::create(sr), transport, line);
   }
@@ -661,7 +661,7 @@ public:
     TapeEQ::destroy(obj->eq);
     TapeTransport::destroy(obj->transport);
     if(obj->line)
-      DelayLine<DELAY_HERMITE>::destroy(obj->line);
+      DelayLine<HERMITE_INTERPOLATION>::destroy(obj->line);
     delete obj;
   }
 
@@ -669,7 +669,7 @@ private:
   TapeSaturator* saturator;
   TapeEQ* eq;
   TapeTransport* transport;
-  DelayLine<DELAY_HERMITE>* line;
+  DelayLine<HERMITE_INTERPOLATION>* line;
   float latency;
 };
 
