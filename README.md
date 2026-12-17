@@ -56,19 +56,17 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
 
 ## Using the Docker image
 A prebuilt build environment (ARM toolchain, emscripten, FAUST, SOUL, hvcc and FirmwareSender, with the libraries
-of OWL1, OWL2 and OWL3 already built) is published as `ghcr.io/rebeltechnology/owlprogram` (`latest`; the tags `owl1`,
-`owl2` and `owl3` are the same image). Mount your patch folder as `PatchSource` and a folder for the output as
-`Build`, and name the platform as the goal:
+already built) is published as `ghcr.io/rebeltechnology/owlprogram`. Mount your patch folder as `PatchSource` and 
+a folder for the output as `Build`, and name the platform (owl1, owl2 or owl3) as the target:
 
     $ docker run --rm -v $PWD/MyPatch:/owl/PatchSource -v $PWD/Build:/owl/Build \
-        ghcr.io/rebeltechnology/owlprogram make PATCHNAME=TestTone owl3
+        ghcr.io/rebeltechnology/owlprogram make PATCHNAME=TestTone owl2
 
-The patch is written to `Build/owl3/patch.bin`; `make patch` builds for OWL2, into `Build/owl2/`. The image is built for
-`linux/amd64`: on an ARM host (such as an Apple Silicon Mac) add `--platform linux/amd64`. pdlang is not included in
-the image.
+The patch is written to `Build/owl2/patch.bin`. The image is built for
+`linux/amd64`: on an ARM host (such as an Apple Silicon Mac) add `--platform linux/amd64`.
 
 ## Make targets
-* make owl1, owl2, owl3: build patch binary for that platform, in `Build/<platform>/patch.bin`
+* make owl1, owl2, owl3: build patch binary for that platform
 * make web: build Javascript patch, in `Build/web/patch.js`
 * make cli: build your patch as a command-line program on the host, `Build/cli/patch` (`Build/cli/patch in.wav out.wav`)
 * make test: build and run a unit test (`TEST=...`) on the host, in `Build/test/`
@@ -92,7 +90,7 @@ the image.
 * make help: print target information
 * make docs: generate HTML documentation
 
-The platforms are `owl1`, `owl2`, `owl3`, `web`, `cli` and `test`, each a goal and a file in `Platforms/`. Several build from one generation of the patch (FAUST, Heavy, Gen, SOUL, Maximilian), and in parallel with `-j`: `make -j owl2 owl3 web` builds `Build/owl2/patch.bin`, `Build/owl3/patch.bin` and `Build/web/patch.js`. `load`, `store`, `size`, `map` and `as` take one OWL platform.
+The platforms are `owl1`, `owl2`, `owl3`, `web`, `cli` and `test`, each a make goal, and a file in `Platforms/`. Several build from one generation of the patch (FAUST, Heavy, Gen, SOUL, Maximilian), and in parallel with `-j`: `make -j owl2 owl3 web` builds `Build/owl2/patch.bin`, `Build/owl3/patch.bin` and `Build/web/patch.js`. `load`, `store`, `size`, `map` and `as` take one OWL platform.
 
 The library archives are built for each platform, in `Libraries/lib/<platform>/` (`<platform>-llvm` with `TOOLCHAIN=llvm`) (and `Libraries/lib/web/` for `make web`; `cli` and `test` compile the libraries' sources with the patch), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make libs-<platform>` builds them ahead. Switching platform needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
 

@@ -132,9 +132,9 @@ $(BUILD)/%.syx: $(BUILD)/%.bin
 $(ALL_PLATFORMS): $(DEPS)
 	@$(MAKE) -s -f Platforms/$@.mk PLATFORM=$@ compile
 
-patch: $(DEFAULT_PLATFORM) ## build patch binary for the default platform: owl2, or PLATFORM (make owl3: for OWL3)
+patch: $(DEFAULT_PLATFORM) ## build patch binary
 
-libs: $(addprefix libs-,$(ALL_PLATFORMS)) ## build patch libraries of every platform (one: make libs-owl3)
+libs: $(addprefix libs-,$(ALL_PLATFORMS)) ## build patch libraries for all platforms
 
 libs-%: .FORCE
 	@$(MAKE) -s -f Platforms/$*.mk PLATFORM=$* libs
