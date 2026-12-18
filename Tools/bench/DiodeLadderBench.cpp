@@ -8,7 +8,7 @@
  * its nominal rate, not the core clock, so treat the cycles as a scaled ns
  * figure). Relative figures for one machine only: device CPU comes from HIL.
  *
- * Build and run from the OwlProgram directory, with native.mk's Release flags:
+ * Build and run from the OwlProgram directory, with Platforms/host.mk's Release flags:
  *
  *   g++ -std=gnu++17 -Os -ffast-math -include stddef.h -ILibSource -ISource \
  *     Tools/bench/DiodeLadderBench.cpp -o /tmp/DiodeLadderBench && /tmp/DiodeLadderBench

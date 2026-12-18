@@ -636,5 +636,82 @@ public:
       FloatArray::destroy(right);
       AudioBuffer::destroy(multiScratch);
     }
+    {
+      TEST("blocks larger than the scratch buffer are summed in chunks");
+      typedef VoiceAllocatorSignalProcessor<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> Processor;
+      typedef VoiceAllocatorMultiSignalProcessor<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> MultiProcessor;
+      typedef VoiceAllocatorSignalGenerator<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> Generator;
+      typedef VoiceAllocatorMultiSignalGenerator<PolyphonicProcessor<MockVoice, 2>, MockVoice, 2> MultiGenerator;
+      {
+        MockVoice voices[2];
+        Processor* p = Processor::create(16);
+        p->setVoice(0, &voices[0]);
+        p->setVoice(1, &voices[1]);
+        FloatArray samples = FloatArray::create(40);
+        samples.setAll(0.5);
+        p->process(samples, samples);
+        for(size_t i=0; i<samples.getSize(); ++i)
+          CHECK_CLOSE(samples[i], 3, 1e-6);
+        CHECK_EQUAL(voices[1].mismatched, 0);
+        FloatArray::destroy(samples);
+        Processor::destroy(p);
+      }
+      {
+        MockVoice voices[2];
+        MultiProcessor* p = MultiProcessor::create(2, 16);
+        p->setVoice(0, &voices[0]);
+        p->setVoice(1, &voices[1]);
+        AudioBuffer* buffer = AudioBuffer::create(2, 40);
+        buffer->clear();
+        buffer->add(0.5);
+        p->process(*buffer, *buffer);
+        for(int ch=0; ch<2; ++ch)
+          for(int i=0; i<40; ++i)
+            CHECK_CLOSE(buffer->getSamples(ch)[i], 3, 1e-6);
+        CHECK_EQUAL(voices[1].mismatched, 0);
+        AudioBuffer::destroy(buffer);
+        MultiProcessor::destroy(p);
+      }
+      {
+        MockVoice voices[2];
+        Generator* g = Generator::create(16);
+        g->setVoice(0, &voices[0]);
+        g->setVoice(1, &voices[1]);
+        FloatArray output = FloatArray::create(40);
+        g->generate(output);
+        // each voice counts 1 to 40, the second across three chunks
+        for(size_t i=0; i<output.getSize(); ++i)
+          CHECK_CLOSE(output[i], 2 * (i + 1), 1e-6);
+        FloatArray::destroy(output);
+        Generator::destroy(g);
+      }
+      {
+        MockVoice voices[2];
+        MultiGenerator* g = MultiGenerator::create(2, 16);
+        g->setVoice(0, &voices[0]);
+        g->setVoice(1, &voices[1]);
+        AudioBuffer* output = AudioBuffer::create(2, 40);
+        g->generate(*output);
+        CHECK_CLOSE(output->getSamples(0)[0], 2, 1e-6);
+        CHECK_CLOSE(output->getSamples(1)[39], 80, 1e-6);
+        AudioBuffer::destroy(output);
+        MultiGenerator::destroy(g);
+      }
+      {
+        // a mono scratch buffer sums voices after the first into channel 0 only
+        MockVoice voices[2];
+        MultiProcessor* p = MultiProcessor::create(1, 16);
+        p->setVoice(0, &voices[0]);
+        p->setVoice(1, &voices[1]);
+        AudioBuffer* buffer = AudioBuffer::create(2, 40);
+        buffer->clear();
+        buffer->add(0.5);
+        p->process(*buffer, *buffer);
+        CHECK_CLOSE(buffer->getSamples(0)[39], 3, 1e-6);
+        CHECK_CLOSE(buffer->getSamples(1)[39], 1.5, 1e-6);
+        AudioBuffer::destroy(buffer);
+        MultiProcessor::destroy(p);
+      }
+    }
   }
 };

@@ -3,7 +3,7 @@
  * and CrossFadingCircularBuffer (which crossfades every block). Relative
  * figures for one machine only; device cycles come from HIL.
  *
- * Build and run from the OwlProgram root, with native.mk's Release flags:
+ * Build and run from the OwlProgram root, with Platforms/host.mk's Release flags:
  *   g++ -std=gnu++17 -Os -ffast-math -include stddef.h -ILibSource -ISource \
  *       Tools/bench/TimeChangeBench.cpp LibSource/FloatArray.cpp \
  *       -o /tmp/TimeChangeBench && /tmp/TimeChangeBench

@@ -405,6 +405,10 @@ public:
     AudioBuffer::destroy(input_copy);
   }
   using MidiProcessor::process;
+  /** True if any input channel shares a sample with any output channel */
+  static bool aliases(AudioBuffer& input, AudioBuffer& output){
+    return VoiceAllocatorBuffers::overlaps(input, output);
+  }
   void process(AudioBuffer& input, AudioBuffer& output){
     if(VoiceAllocatorBuffers::overlaps(input, output)){
       // the first voice overwrites the input that the others still read

@@ -9,8 +9,28 @@ else
 endif
 endif
 
-ifndef PLATFORM
-  PLATFORM=OWL2
+# The platforms, one goal each, Platforms/<platform>.mk: make owl3 builds Build/owl3/patch.bin. Several build from one
+# generation of the patch (FAUST, Heavy, ...), and in parallel with -j: make -j owl2 owl3 web.
+ALL_PLATFORMS    := owl1 owl2 owl3 web cli test
+ARM_PLATFORMS    := owl1 owl2 owl3
+# make patch builds the default platform: owl2, or PLATFORM=OWL1 / OWL2 / OWL3 (or owl3, ...), as before
+ifdef PLATFORM
+  DEFAULT_PLATFORM := $(shell echo $(PLATFORM) | tr A-Z a-z)
+  ifeq ($(filter $(DEFAULT_PLATFORM),$(ALL_PLATFORMS)),)
+    $(error PLATFORM=$(PLATFORM) not recognized. Known platforms: $(ALL_PLATFORMS))
+  endif
+endif
+DEFAULT_PLATFORM ?= owl2
+# this run's platforms: the platform goals given, else the default
+PLATFORMS        := $(or $(filter $(ALL_PLATFORMS),$(MAKECMDGOALS)),$(DEFAULT_PLATFORM))
+# the one ARM platform that load, store, size, map, as, lint and cppcheck act on
+override PLATFORM := $(or $(firstword $(filter $(ARM_PLATFORMS),$(PLATFORMS))),$(filter $(ARM_PLATFORMS),$(DEFAULT_PLATFORM)),owl2)
+# sub-makes get the platform resolved here, not the command line's PLATFORM=OWL3
+MAKEOVERRIDES    := $(filter-out PLATFORM=%,$(MAKEOVERRIDES))
+ifneq ($(words $(filter $(ARM_PLATFORMS),$(PLATFORMS))),1)
+ifneq ($(filter load store size map as,$(MAKECMDGOALS)),)
+  $(error $(filter load store size map as,$(MAKECMDGOALS)) takes one OWL platform, not $(PLATFORMS))
+endif
 endif
 
 DEPS = .FORCE
@@ -84,19 +104,16 @@ export PATCHNAME PATCHCLASS PATCHSOURCE
 export PATCHFILE PATCHIN PATCHOUT
 export HEAVYTOKEN HEAVYSERVICETOKEN  HEAVY
 export SOUL SOULCLASS SOULFILE SOULHPP
-export CONFIG PLATFORM
+export CONFIG
 
 DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/startup.s
 
-all: libs patch web
+all: patch web
 
-.PHONY: .FORCE patch libs faust gen heavy soul maximilian web minify map as native test run sanitize sanitize-tests lint lint-libs cppcheck cppcheck-libs check tables resource size clean realclean sysex load store docs tests help
+.PHONY: .FORCE $(ALL_PLATFORMS) patch libs faust gen heavy soul maximilian minify map as native run grind sanitize sanitize-tests lint lint-libs cppcheck cppcheck-libs check tables resource size clean realclean sysex load store docs tests help
 
 .FORCE:
 	@mkdir -p $(BUILD)/Source
-	@mkdir -p $(BUILD)/web
-	@mkdir -p $(BUILD)/Test
-	@mkdir -p $(BUILD)/Sanitize
 
 $(BUILD)/registerpatch.cpp: .FORCE
 	@echo "REGISTER_PATCH($(PATCHCLASS), \"$(PATCHNAME)\", $(PATCHIN), $(PATCHOUT));" > $@
@@ -111,22 +128,22 @@ $(BUILD)/Source/startup.s: .FORCE
 $(BUILD)/%.syx: $(BUILD)/%.bin
 	@$(FIRMWARESENDER) -q -d 0 -in $< -save $@
 
-patch: $(DEPS) ## build patch binary
-	@$(MAKE) -s -f compile.mk compile
+# owl1, owl2, owl3, web, cli, test: build the patch for this platform, in Build/<platform>/
+$(ALL_PLATFORMS): $(DEPS)
+	@$(MAKE) -s -f Platforms/$@.mk PLATFORM=$@ compile
 
-libs: .FORCE ## build patch libraries
-	@$(MAKE) -s -f compile.mk libs
-	@$(MAKE) -s -f web.mk libs
+patch: $(DEFAULT_PLATFORM) ## build patch binary
 
-web: $(DEPS) ## build Javascript patch
-	@$(MAKE) -s -f web.mk web
-	@echo Built javascript $(PATCHNAME) in $(BUILD)/web/$(TARGET).js
+libs: $(addprefix libs-,$(ALL_PLATFORMS)) ## build patch libraries for all platforms
+
+libs-%: .FORCE
+	@$(MAKE) -s -f Platforms/$*.mk PLATFORM=$* libs
 
 webtest: web ## build Javascript patch and run it headless in node
 	@$(NODE) Tools/webtest.js $(BUILD)/web/$(TARGET).js
 
 minify: $(DEPS)
-	@$(MAKE) -s -f web.mk minify
+	@$(MAKE) -s -f Platforms/web.mk minify
 
 faust: .FORCE
 	@$(MAKE) -s -f faust.mk faust
@@ -143,16 +160,18 @@ maximilian: .FORCE
 soul: .FORCE
 	@$(MAKE) -s -f soul.mk soul
 
-sysex: patch $(BUILD)/$(TARGET).syx ## package patch binary as MIDI sysex
-	@echo Built sysex $(PATCHNAME) in $(BUILD)/$(TARGET).syx
+SYSEX_PLATFORMS = $(or $(filter $(ARM_PLATFORMS),$(PLATFORMS)),$(PLATFORM))
+sysex: $(SYSEX_PLATFORMS) ## package patch binary as MIDI sysex, for each OWL platform given, in Build/<platform>/
+	@$(MAKE) -s $(foreach p,$(SYSEX_PLATFORMS),$(BUILD)/$(p)/$(TARGET).syx)
+	@echo Built sysex $(PATCHNAME) in $(foreach p,$(SYSEX_PLATFORMS),$(BUILD)/$(p)/$(TARGET).syx)
 
-load: patch ## upload patch to attached OWL via MIDI
+load: $(PLATFORM) ## upload patch to attached OWL via MIDI
 	@echo Sending patch $(PATCHNAME) to $(OWLDEVICE) to load
-	@$(FIRMWARESENDER) -q -d 2 -in $(BUILD)/$(TARGET).bin -out "$(OWLDEVICE)" -run
+	@$(FIRMWARESENDER) -q -d 2 -in $(BUILD)/$(PLATFORM)/$(TARGET).bin -out "$(OWLDEVICE)" -run
 
-store: patch ## upload and save patch to attached OWL
+store: $(PLATFORM) ## upload and save patch to attached OWL
 	@echo Sending patch $(PATCHNAME) to $(OWLDEVICE) to store in slot $(SLOT)
-	@$(FIRMWARESENDER) -q -d 2 -in $(BUILD)/$(TARGET).bin -out "$(OWLDEVICE)" -store $(SLOT)
+	@$(FIRMWARESENDER) -q -d 2 -in $(BUILD)/$(PLATFORM)/$(TARGET).bin -out "$(OWLDEVICE)" -store $(SLOT)
 
 resource: $(RESOURCE) ## upload and save resource to attached OWL
 	@echo Sending resource $(RESOURCE) to $(OWLDEVICE) to store in slot $(SLOT)
@@ -171,31 +190,30 @@ realclean: clean ## remove the libraries of every platform
 	@rm -rf Libraries/lib
 	@find Libraries/ -maxdepth 1 -name '*.[a|o]' -delete # the libraries' old location
 
-size: patch ## show binary size metrics and large object summary
-	@$(MAKE) -s -f compile.mk size
+size: $(PLATFORM) ## show binary size metrics and large object summary
+	@$(MAKE) -s -f Platforms/$(PLATFORM).mk size
 
-map: patch ## build map file (Build/patch.map)
-	@$(MAKE) -s -f compile.mk map
-	@echo Built $(PATCHNAME) map in $(BUILD)/$(TARGET).map
+map: $(PLATFORM) ## build map file (Build/<platform>/patch.map)
+	@$(MAKE) -s -f Platforms/$(PLATFORM).mk map
+	@echo Built $(PATCHNAME) map in $(BUILD)/$(PLATFORM)/$(TARGET).map
 
-as: patch ## build assembly file (Build/patch.s)
-	@$(MAKE) -s -f compile.mk as
-	@echo Built $(PATCHNAME) assembly in $(BUILD)/$(TARGET).s
+as: $(PLATFORM) ## build assembly file (Build/<platform>/patch.s)
+	@$(MAKE) -s -f Platforms/$(PLATFORM).mk as
+	@echo Built $(PATCHNAME) assembly in $(BUILD)/$(PLATFORM)/$(TARGET).s
 
-native: $(DEPS) ## build native executable of patch
-	@$(MAKE) -s -f native.mk native
+native: cli # the name of cli before
 
-test: $(DEPS) ## test patch natively
-	@$(MAKE) -s -f native.mk test
+run: $(DEPS) ## run patch as a command-line program on the host (INPUT=in.wav)
+	@$(MAKE) -s -f Platforms/cli.mk run
 
-run: $(DEPS) ## run patch natively
-	@$(MAKE) -s -f native.mk run
+grind: $(DEPS) ## run valgrind on the command-line program
+	@$(MAKE) -s -f Platforms/cli.mk grind
 
-sanitize: $(DEPS) ## run patch (or TEST) natively with address, leak and undefined behaviour sanitizers
+sanitize: $(DEPS) ## run patch (or TEST) on the host with address, leak and undefined behaviour sanitizers
 ifdef TEST
-	@$(MAKE) -s -f native.mk SANITIZE=1 test
+	@$(MAKE) -s -f Platforms/test.mk SANITIZE=1 run
 else
-	@$(MAKE) -s -f native.mk SANITIZE=1 RUN_BLOCKS=$(or $(RUN_BLOCKS),1000) run
+	@$(MAKE) -s -f Platforms/cli.mk SANITIZE=1 RUN_BLOCKS=$(or $(RUN_BLOCKS),1000) run
 endif
 
 sanitize-tests: ## run all unit tests with sanitizers
@@ -204,25 +222,22 @@ sanitize-tests: ## run all unit tests with sanitizers
 	done
 
 lint: $(DEPS) ## static analysis of the patch (clang analyzer, clang-tidy)
-	@$(MAKE) -s -f compile.mk TOOLCHAIN=llvm lint
+	@$(MAKE) -s -f Platforms/$(PLATFORM).mk TOOLCHAIN=llvm lint
 
 lint-libs: $(DEPS) ## static analysis of the patch libraries
-	@$(MAKE) -s -f compile.mk TOOLCHAIN=llvm lint-libs
+	@$(MAKE) -s -f Platforms/$(PLATFORM).mk TOOLCHAIN=llvm lint-libs
 
 cppcheck: $(DEPS) ## static analysis of the patch with cppcheck (optional)
-	@$(MAKE) -s -f compile.mk cppcheck
+	@$(MAKE) -s -f Platforms/$(PLATFORM).mk cppcheck
 
 cppcheck-libs: $(DEPS) ## static analysis of the patch libraries with cppcheck (optional)
-	@$(MAKE) -s -f compile.mk cppcheck-libs
-
-grind: $(DEPS) ## run valgrind on patch natively
-	@$(MAKE) -s -f native.mk grind
+	@$(MAKE) -s -f Platforms/$(PLATFORM).mk cppcheck-libs
 
 header-check: ## check that every LibSource header compiles on its own
-	@$(MAKE) -s -f native.mk header-check
+	@$(MAKE) -s -f Platforms/cli.mk header-check
 
 tests: ## run all unit tests
-	@$(MAKE) -s -f native.mk header-tests
+	@$(MAKE) -s -f Platforms/test.mk header-tests
 	@for nm in $(TESTS) ; do \
 		$(MAKE) -s TEST=$$nm test || exit;\
 	done
@@ -237,5 +252,6 @@ check: tests header-check ## run test patches, unit tests and the header check
 
 help: ## show this help
 	@echo 'Usage: make [target] ...'
+	@echo 'Platforms: $(ALL_PLATFORMS) (make -j owl2 owl3 web builds several in parallel)'
 	@echo 'Targets:'
 	@fgrep -h "##" $(MAKEFILE_LIST) | fgrep -v fgrep | sed -e  's/^\(.*\): .*##\(.*\)/\1:#\2/' | column -t -c 2 -s '#'

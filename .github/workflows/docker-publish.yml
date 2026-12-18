@@ -18,7 +18,7 @@ on:
       platforms:
         description: 'Space-separated OWL platforms whose libraries the image holds'
         required: false
-        default: 'OWL1 OWL2 OWL3'
+        default: 'owl1 owl2 owl3'
 
 env:
   REGISTRY: ghcr.io
@@ -69,7 +69,7 @@ jobs:
           push: true
           platforms: linux/amd64
           build-args: |
-            PLATFORMS=${{ inputs.platforms || 'OWL1 OWL2 OWL3' }}
+            PLATFORMS=${{ inputs.platforms || 'owl1 owl2 owl3' }}
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha,scope=owlprogram
           cache-to: type=gha,mode=max,scope=owlprogram
