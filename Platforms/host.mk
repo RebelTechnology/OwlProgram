@@ -93,7 +93,9 @@ vpath %.c $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
 
 HARNESS_EXE = $(PLATFORMBUILD)/$(HARNESS_NAME)
 
-$(HARNESS_EXE): $(HARNESS) $(OBJS)
+# the harness compiles the patch in through registerpatch.h and .cpp, which the Makefile writes on every run: the
+# executable is rebuilt each time, for the patch (or TEST) of this run
+$(HARNESS_EXE): $(HARNESS) $(OBJS) $(BUILD)/registerpatch.h $(BUILD)/registerpatch.cpp
 	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(HARNESS) -I$(BUILD) $(OBJS) -o $@
 
 # no library archives: the libraries' sources are compiled with the patch
