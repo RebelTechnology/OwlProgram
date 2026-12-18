@@ -6,9 +6,14 @@
  * k = 6), and the same with the downsampled low branch (createDownsampled():
  * k = 2 at fi = 4 fc; the k column is fi / fs), the wide-band branch in its
  * crossover form (create()'s crossover argument: 100 sections of stretch 2)
- * and the downsampled loop's read loss (setReadLoss()). Prints ns and timestamp counter cycles (x86 only; the TSC runs at
+ * and the downsampled loop's read loss (setReadLoss()); and D1L SpaceTape
+ * Lite's tank (30 and 10 sections, fc 4000 Hz, an integer ratio, with the
+ * loss), with its lowpass at fi (setInternalLowpass()), and one low-chirp
+ * section alone: the downsampled tank's fixed work. Prints ns and timestamp counter cycles (x86 only; the TSC runs at
  * the nominal clock, not the boosted one) per sample and per section.
- * Relative figures for one machine only: device CPU comes from HIL.
+ * Each figure is the best of 100 runs of 0.1 s, so that a loaded host's
+ * preemptions drop out. Relative figures for one machine only: device CPU
+ * comes from HIL.
  *
  * Build and run from the OwlProgram directory, with native.mk's Release flags:
  *
@@ -31,7 +36,7 @@ extern "C" void assert_failed(const char* msg, const char* location, int line){
 
 static const float SR = 48000;
 static const size_t BLOCK = 32;
-static const long SAMPLES = 48000L * 5;
+static const long SAMPLES = 4800L;
 static volatile float sink;
 
 struct Cost {
@@ -41,7 +46,7 @@ struct Cost {
 template<class F>
 static Cost best(long count, F f){
   Cost c = {1e30, 1e30};
-  for(int rep = 0; rep < 5; ++rep){
+  for(int rep = 0; rep < 100; ++rep){
     auto start = std::chrono::steady_clock::now();
 #ifdef HAVE_TSC
     unsigned long long t0 = __rdtsc();
@@ -62,11 +67,12 @@ static Cost best(long count, F f){
 }
 
 static void run(const char* name, size_t low, size_t high, float fc, bool downsampled = false,
-                bool crossover = false, bool loss = false){
+                bool crossover = false, bool loss = false, bool internal = false){
   SpringTank* t = downsampled ? SpringTank::createDownsampled(SR, low, high, 2000, 0.1f, crossover)
     : SpringTank::create(SR, low, high, 2000, 0.1f, crossover);
   t->setFc(fc);
   t->setReadLoss(loss);
+  t->setInternalLowpass(internal);
   t->setDecay(3);
   t->setDrip(0.5f);
   static float buf[BLOCK];
@@ -100,5 +106,9 @@ int main(){
   run("downsampled crossover full, fc 4300", 100, 200, 4300, true, true);
   run("downsampled crossover + loss, fc 4300", 100, 200, 4300, true, true, true);
   run("downsampled low only + loss, fc 4300", 100, 0, 4300, true, false, true);
+  run("lite tank (D1L), fc 4000", 30, 10, 4000, true, false, true);
+  run("lite tank, internal lowpass", 30, 10, 4000, true, false, true, true);
+  run("fixed work (1 section), fc 4000", 1, 0, 4000, true, false, true);
+  run("fixed work, internal lowpass", 1, 0, 4000, true, false, true, true);
   return 0;
 }
