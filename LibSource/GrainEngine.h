@@ -21,8 +21,13 @@
  * density, j = setJitter() and E an exponential variate of mean 1: jitter
  * 0 is periodic, 1 a Poisson process, and the intervals' coefficient of
  * variation is j. A grain that finds every voice busy is dropped (and
- * counted), not stolen. trigger() starts one at the next block. Onsets fall
- * on whole samples; the schedule is the same whatever the block size.
+ * counted), not stolen. trigger() starts one at the next block. Onsets
+ * keep their fraction of a sample: a grain due between two samples sounds
+ * from the later one, its window and its read position advanced by the
+ * time since the onset (the read position by that time x (ratio - v), v 1
+ * recording, 0 frozen, so a grain at ratio 1 behind a moving head stays an
+ * exact delay), so periodic grains at any interval, whole or not, stay in
+ * phase with each other. The schedule is the same whatever the block size.
  *
  * Each grain draws, at its onset, from the engine's own seeded random
  * source (setSeed(): the same seed and settings give the same output):
@@ -84,7 +89,8 @@ public:
 
   /** The parameters drawn for the most recent grain */
   struct GrainEvent {
-    uint32_t onset;  // samples since reset()
+    uint32_t onset;  // the grain's first sample, samples since reset()
+    float fraction;  // the onset fell this much of a sample before it, in [0, 1]
     uint32_t length; // samples
     float ratio;     // read rate, negative reversed
     uint32_t delay;  // start, samples behind the write head
@@ -98,7 +104,7 @@ private:
     int32_t stepInt;
     uint32_t stepFrac;
     uint32_t k, n;
-    float invN;
+    float invN, phase; // the window at k: (k + phase) / n
     float windowScale, windowOffset;
     float gainL, gainR, gain;
     uint32_t start;
@@ -162,7 +168,9 @@ private:
     return sr / density * ((1.0f - jitter) + jitter * e);
   }
 
-  void spawn(uint32_t offset, int32_t head, bool moving){
+  // offset: the grain's first sample in the block; early: how long before
+  // it the onset fell, in samples
+  void spawn(uint32_t offset, float early, int32_t head, bool moving){
     float uDur = rng.nextBipolar();
     float uPitch = rng.nextBipolar();
     float uRev = rng.nextFloat();
@@ -191,8 +199,13 @@ private:
     float d = lo + clamp(position + positionScatter * uPos, 0.0f, 1.0f) * room;
     d = clamp(d, dmin, max(dmin, dmax));
     int32_t delay = (int32_t)d;
-    // a moving head is at head + offset at the onset; a frozen one stays put
-    int32_t index = head + (moving ? (int32_t)offset : 0) - delay;
+    // a moving head is at head + offset at the first sample; a frozen one
+    // stays put. The read position there: early samples into the grain,
+    // relative to the head
+    float lead = -early * drift;
+    float leadWhole = floorf(lead);
+    uint32_t leadFrac = (uint32_t)min((lead - leadWhole) * 4294967296.0f, 4294967040.0f);
+    int32_t index = head + (moving ? (int32_t)offset : 0) - delay + (int32_t)leadWhole;
     while(index < 0)
       index += length;
     while(index >= length)
@@ -202,12 +215,13 @@ private:
     active[activeCount++] = (uint8_t)(&g - grains);
     float ri = floorf(r);
     g.index = index;
-    g.frac = 0;
+    g.frac = leadFrac;
     g.stepInt = (int32_t)ri;
     g.stepFrac = (uint32_t)((r - ri) * 4294967296.0f);
     g.k = 0;
     g.n = n;
     g.invN = 1.0f / n;
+    g.phase = early;
     float alpha = 1.0f - 0.95f * windowShape;
     g.windowScale = 1.0f / alpha;
     g.windowOffset = 0.5f / alpha - 0.5f;
@@ -219,6 +233,7 @@ private:
     g.start = offset;
     ++started;
     last.onset = clock + offset;
+    last.fraction = early;
     last.length = n;
     last.ratio = r;
     last.delay = (uint32_t)delay;
@@ -228,13 +243,16 @@ private:
 
   void schedule(size_t len, int32_t head, bool moving){
     for(; pendingTriggers > 0; --pendingTriggers)
-      spawn(0, head, moving);
+      spawn(0, 0.0f, head, moving);
     if(density > 0){
       while(true){
         int32_t at = onsetWhole + (onsetFrac > 0.0f ? 1 : 0);
         if(at >= (int32_t)len)
           break;
-        spawn((uint32_t)max(at, (int32_t)0), head, moving);
+        at = max(at, (int32_t)0);
+        // at most a sample late (setDensity() may leave an onset overdue):
+        // the window's table ends one step past its last point
+        spawn((uint32_t)at, min((float)(at - onsetWhole) - onsetFrac, 1.0f), head, moving);
         float t = nextInterval();
         float whole = floorf(t);
         onsetWhole += (int32_t)whole;
@@ -258,11 +276,11 @@ private:
     const int32_t si = g.stepInt;
     const uint32_t sf = g.stepFrac;
     uint32_t k = g.k;
-    const float invN = g.invN;
+    const float invN = g.invN, phase = g.phase;
     const float scale = g.windowScale, offset = g.windowOffset;
     const float gl = STEREO ? g.gainL : g.gain, gr = g.gainR;
     for(size_t j = 0; j < count; ++j){
-      float u = (float)k * invN;
+      float u = ((float)k + phase) * invN;
       float e = fabsf(u - 0.5f) * scale - offset;
       e = e > 0.0f ? e : 0.0f;
       float x = e * (2.0f * WINDOW_SIZE);

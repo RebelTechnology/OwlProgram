@@ -5,8 +5,8 @@
  * Unit test for GrainEngine (GrainEngine.h), on known answers: the grain
  * count per second at a density, the onset intervals' coefficient of
  * variation at a jitter, the Hann and Tukey windows overlap-adding to a
- * constant, the pitch ratio of a grain (forwards and reversed), the scatter
- * bounds, reads behind a moving write head, the pool dropping grains it
+ * constant, the pitch ratio of a grain (forwards and reversed), periodic
+ * grains at a fractional interval summing in phase, the scatter bounds, reads behind a moving write head, the pool dropping grains it
  * cannot hold, equal-power panning, and the same output from the same seed
  * whatever the block size.
  */
@@ -53,6 +53,7 @@ public:
     testIntervals();
     testWindowSum();
     testPitch();
+    testFractional();
     testScatter();
     testRecording();
     testPool();
@@ -199,6 +200,105 @@ public:
       }
     }
     FloatArray::destroy(out);
+  }
+
+  static float sine400(size_t i){
+    return sinf(2 * float(M_PI) * (float)(i % 400) / 400.0f);
+  }
+
+  /*
+   * Periodic Hann grains, each reading the same 400-sample sine (a period P)
+   * at ratio r, every T = m P / |r - v| samples (v 1 recording, 0 frozen):
+   * not a whole number. Buffer index j holds x(j) (a frozen head at 0), so
+   * grain i, starting at t_i = t_0 + i T, reads
+   * x(v t_i - delay + r (t - t_i)) = x(r t - delay - (r - v) t_i), the
+   * same phase for every grain, so the sum is x(r t - delay - (r - v) t_0)
+   * gain W(t), W the grains' windows summed: the error against it, in dB
+   * of its peak (a sample's error in an onset is 2 pi r / P rad of phase:
+   * -34 dB at r 1.3). onsetError: the largest error of the onset times the
+   * engine reports (onset - fraction), in samples.
+   */
+  float fractionalGrains(float r, int m, bool record, double* onsetError){
+    // 48000 a whole number of periods: a loaded buffer wraps in phase
+    const size_t L = 48000;
+    const double P = 400;
+    GrainEngine* g = GrainEngine::create(SR, L, 8, 6);
+    g->setRecording(record);
+    g->setPitch(fabsf(r));
+    g->setReverse(r < 0 ? 1 : 0);
+    g->setPosition(0.5f);
+    const double v = record ? 1 : 0;
+    const float T = (float)(m * P / fabs(r - v));
+    const float density = SR / T;
+    const float duration = 2 * T / SR;
+    g->setDuration(duration);
+    FloatArray in = FloatArray::create(BLOCK);
+    FloatArray out = FloatArray::create(BLOCK);
+    size_t t = 0; // samples since the buffer's first, recorded or loaded
+    if(record){
+      for(; t < 24000; t += BLOCK){
+        for(size_t i = 0; i < BLOCK; ++i)
+          in[i] = sine400(t + i);
+        g->process(in, out);
+      }
+    }else{
+      fill(g, L, sine400);
+    }
+    g->setDensity(density);
+    const double period = SR / density; // the engine's interval, from its density
+    const uint32_t n = (uint32_t)(duration * SR + 0.5f);
+    const double gain = 1 / sqrt(density * duration);
+    const double t0 = (double)t;
+    const size_t end = t + (size_t)(12 * T);
+    double worst = 0, peak = 0;
+    uint32_t seen = 0;
+    *onsetError = 0;
+    for(; t < end; t += BLOCK){
+      for(size_t i = 0; i < BLOCK; ++i)
+        in[i] = sine400(t + i);
+      g->process(in, out);
+      if(g->getGrainCount() != seen){
+        seen = g->getGrainCount();
+        const GrainEngine::GrainEvent& e = g->getLastGrain();
+        double at = (double)e.onset - e.fraction - (seen - 1) * period;
+        *onsetError = max(*onsetError, fabs(at - t0));
+      }
+      const double delay = g->getLastGrain().delay;
+      for(size_t i = 0; i < BLOCK; ++i){
+        double s = (double)(t + i);
+        double w = 0;
+        for(int k = 0; k <= 12; ++k){
+          double u = (s - (t0 + k * period)) / n;
+          if(u >= 0 && u < 1)
+            w += sin(M_PI * u) * sin(M_PI * u);
+        }
+        double p = r * s - delay - (r - v) * t0;
+        double want = gain * w * sin(2 * M_PI * p / P);
+        // after the first grain's rise, while two overlap
+        if(s >= t0 + period){
+          worst = max(worst, fabs(out[i] - want));
+          peak = max(peak, fabs(want));
+        }
+      }
+    }
+    FloatArray::destroy(in);
+    FloatArray::destroy(out);
+    GrainEngine::destroy(g);
+    return (float)(20 * log10(worst / peak));
+  }
+
+  void testFractional(){
+    TEST("GrainEngine: periodic grains at a fractional interval sum in phase");
+    // frozen: T 923.08, 1558.4, 923.08 reversed; recording: T 1333.33
+    double err;
+    CHECK(fractionalGrains(1.3f, 3, false, &err) < -90);
+    CHECK(err < 1e-4);
+    CHECK(fractionalGrains(0.77f, 3, false, &err) < -90);
+    CHECK(err < 1e-4);
+    CHECK(fractionalGrains(-1.3f, 3, false, &err) < -90);
+    CHECK(err < 1e-4);
+    CHECK(fractionalGrains(1.3f, 1, true, &err) < -90);
+    CHECK(err < 1e-4);
   }
 
   void testScatter(){
