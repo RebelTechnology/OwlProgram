@@ -28,7 +28,9 @@
  * one call (setStagedUpdate(false)), against a plain block's (nothing
  * moving; its mean is the plain block's cost); then GroupedFDN at
  * G = 2 and 4, its groups coupled (the coupling's cost is in the gap to the
- * FDN<N> rows; its lossless rows are mixing and coupling only). Relative
+ * FDN<N> rows; its lossless rows are mixing and coupling only); last,
+ * VelvetMatrix<M>::process() alone at M = 4, 8, 16 and K = 1-3, per
+ * frame of M channels. Relative
  * figures for one machine only: device CPU comes from HIL.
  *
  * Build and run from the OwlProgram directory, with Platforms/host.mk's Release flags:
@@ -310,6 +312,29 @@ static Cost pick(float sr){
   });
 }
 
+// VelvetMatrix<M>::process() alone on M channel buffers, K stages at the
+// default density: the stages' share of the velvet rows above
+template<size_t M>
+static Cost velvet(size_t stages){
+  VelvetMatrix<M>* v = VelvetMatrix<M>::create(stages);
+  static float buf[16][BLOCK];
+  float* x[M];
+  for(size_t c = 0; c < M; ++c){
+    x[c] = buf[c];
+    for(size_t i = 0; i < BLOCK; ++i)
+      buf[c][i] = (float)(((i + c * 31) * 7919) % 113) / 113.0f - 0.5f;
+  }
+  Cost c = best(SAMPLES, [&]{
+    for(long i = 0; i < SAMPLES; i += BLOCK){
+      // the Hadamard keeps the level, so the buffers circulate unchanged in scale
+      v->process(x, BLOCK);
+      sink = buf[0][0];
+    }
+  });
+  VelvetMatrix<M>::destroy(v);
+  return c;
+}
+
 template<size_t N>
 static void rows(){
   print("two-stage, mono", N, run<N, TwoStageT60Filter>(0));
@@ -384,5 +409,12 @@ int main(){
     print(name, 8, pick<8>(sr));
     print(name, 16, pick<16>(sr));
   }
+  printf("%-28s %3s %10s %10s\n", "VelvetMatrix (block 32)", "M", "ns/frame", "TSC cyc");
+  print("K 1", 4, velvet<4>(1));
+  print("K 2", 4, velvet<4>(2));
+  print("K 1", 8, velvet<8>(1));
+  print("K 2", 8, velvet<8>(2));
+  print("K 3", 8, velvet<8>(3));
+  print("K 2", 16, velvet<16>(2));
   return 0;
 }

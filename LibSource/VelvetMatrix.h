@@ -41,7 +41,10 @@
  * Processing is in place on M channel buffers of len <= CHUNK frames, and
  * any delay works whatever len (each stage writes the chunk, then reads it
  * back). Each stage costs M log2 M adds, M multiplies and a write and a
- * read per channel with a non-zero delay, per frame. Memory: per stage and
+ * read per channel with a non-zero delay, per frame: the writes and reads
+ * as block copies (two at most each, where the chunk wraps the ring), the
+ * Hadamard's butterflies across the channel buffers, two stages a pass.
+ * Memory: per stage and
  * channel, the next power of two above its delay plus CHUNK floats, one
  * allocation (create(); nothing is allocated after it). Host cycles per
  * sample: Tools/bench/FDNBench.cpp, the velvet rows.
@@ -70,6 +73,69 @@ private:
   float meanDelay = 0;
   int spread = 0;
   float* memory = NULL;
+
+  // len samples between a and the ring r from index at, in at most two runs: to the end, then from 0
+  static inline void ringCopy(float* r, size_t mask, size_t at, float* a, size_t len, bool toRing){
+    const size_t first = min(len, mask + 1 - at);
+    if(toRing){
+      memcpy(r + at, a, first * sizeof(float));
+      memcpy(r, a + first, (len - first) * sizeof(float));
+    }else{
+      memcpy(a, r + at, first * sizeof(float));
+      memcpy(a + first, r, (len - first) * sizeof(float));
+    }
+  }
+
+  // The Hadamard's butterfly stages of span H .. M / 2 over the channel
+  // buffers, across the chunk: two stages a pass (spans H and 2H, four
+  // buffers at a time) while two remain, since every pass loads and stores
+  // each buffer once, the last stage scaling. The same operations per frame,
+  // in the same order, as Mixer<M>::hadamard()
+  template<size_t H>
+  static inline __attribute__((always_inline)) void butterflies(float* const* x, size_t len){
+    const float scale = Mixer<M>::hadamardScale();
+    if constexpr(4 * H <= M){
+      constexpr bool last = 4 * H == M;
+      for(size_t i = 0; i < M; i += 4 * H)
+        for(size_t j = i; j < i + H; ++j){
+          float* __restrict p0 = x[j];
+          float* __restrict p1 = x[j + H];
+          float* __restrict p2 = x[j + 2 * H];
+          float* __restrict p3 = x[j + 3 * H];
+          for(size_t n = 0; n < len; ++n){
+            const float a = p0[n] + p1[n];
+            const float b = p0[n] - p1[n];
+            const float c = p2[n] + p3[n];
+            const float d = p2[n] - p3[n];
+            if(last){
+              p0[n] = (a + c) * scale;
+              p1[n] = (b + d) * scale;
+              p2[n] = (a - c) * scale;
+              p3[n] = (b - d) * scale;
+            }else{
+              p0[n] = a + c;
+              p1[n] = b + d;
+              p2[n] = a - c;
+              p3[n] = b - d;
+            }
+          }
+        }
+      if constexpr(!last)
+        butterflies<4 * H>(x, len);
+    }else{
+      for(size_t i = 0; i < M; i += 2 * H)
+        for(size_t j = i; j < i + H; ++j){
+          float* __restrict p = x[j];
+          float* __restrict q = x[j + H];
+          for(size_t n = 0; n < len; ++n){
+            const float a = p[n];
+            const float b = q[n];
+            p[n] = (a + b) * scale;
+            q[n] = (a - b) * scale;
+          }
+        }
+    }
+  }
 
   static size_t ringSize(int delay){
     size_t n = 1;
@@ -148,21 +214,13 @@ public:
         if(d == 0)
           continue;
         float* r = rings[k][c];
-        float* a = x[c];
         const size_t mask = masks[k][c];
-        for(size_t n = 0; n < len; ++n)
-          r[(write + n) & mask] = a[n];
-        for(size_t n = 0; n < len; ++n)
-          a[n] = r[(write + n - (size_t)d) & mask];
+        // the ring holds d + CHUNK samples or more, so the chunk written
+        // never overwrites the d before it, which the read takes first
+        ringCopy(r, mask, write & mask, x[c], len, true);
+        ringCopy(r, mask, (write - (size_t)d) & mask, x[c], len, false);
       }
-      float f[M];
-      for(size_t n = 0; n < len; ++n){
-        for(size_t c = 0; c < M; ++c)
-          f[c] = x[c][n];
-        Mixer<M>::hadamard(f);
-        for(size_t c = 0; c < M; ++c)
-          x[c][n] = f[c];
-      }
+      butterflies<1>(x, len);
     }
     write += len;
   }
