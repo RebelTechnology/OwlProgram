@@ -8,7 +8,7 @@
  * a scaled ns figure). Relative figures for one machine only: device CPU
  * comes from HIL. The best of many short runs, to ride out a busy host.
  *
- * Build and run from the OwlProgram directory, with native.mk's Release flags:
+ * Build and run from the OwlProgram directory, with Platforms/host.mk's Release flags:
  *
  *   g++ -std=gnu++17 -Os -ffast-math -include stddef.h -ILibSource -ISource \
  *     Tools/bench/BBDLineBench.cpp -o /tmp/BBDLineBench && /tmp/BBDLineBench

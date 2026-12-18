@@ -20,7 +20,7 @@
  * CPU comes from HIL. The best of 25 short runs, to ride out a loaded host.
  *
  * Build and run from the OwlProgram directory, at the device build's -O3
- * (compile.mk):
+ * (Platforms/arm.mk):
  *
  *   g++ -std=gnu++17 -O3 -ffast-math -include stddef.h -ILibSource -ISource \
  *     Tools/bench/HyperSawBench.cpp -o /tmp/HyperSawBench && /tmp/HyperSawBench

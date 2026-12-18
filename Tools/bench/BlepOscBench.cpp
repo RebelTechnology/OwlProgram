@@ -9,7 +9,7 @@
  * ride out a loaded host.
  *
  * Build and run from the OwlProgram directory, at the device build's -O3
- * (compile.mk; at native.mk's -Os the specialised loops are not inlined
+ * (Platforms/arm.mk; at Platforms/host.mk's -Os the specialised loops are not inlined
  * and cost about twice as much):
  *
  *   g++ -std=gnu++17 -O3 -ffast-math -include stddef.h -ILibSource -ISource \

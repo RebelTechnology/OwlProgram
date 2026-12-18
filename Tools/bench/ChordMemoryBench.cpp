@@ -9,7 +9,7 @@
  * only: device CPU comes from HIL.
  *
  * Build and run from the OwlProgram directory, with the device build's
- * optimisation (compile.mk):
+ * optimisation (Platforms/arm.mk):
  *
  *   g++ -std=gnu++17 -O3 -ffast-math -fsingle-precision-constant -ILibSource -ISource \
  *     -include stddef.h Tools/bench/ChordMemoryBench.cpp \

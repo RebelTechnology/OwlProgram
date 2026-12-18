@@ -1,4 +1,4 @@
-// Compiled by `make header-tests` with HEADER_TEST_FLAGS (native.mk): checks that those
+// Compiled by `make header-tests` with HEADER_TEST_FLAGS (Platforms/host.mk): checks that those
 // flags leave no isfinite in the global namespace, as in a build that takes its maths from
 // <cmath> alone, so that the other header tests fail on an unqualified isfinite() call.
 #include "basicmaths.h"

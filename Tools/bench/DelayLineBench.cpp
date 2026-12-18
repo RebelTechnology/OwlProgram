@@ -2,7 +2,7 @@
  * Host micro-benchmark: DelayLine against InterpolatingCircularFloatBuffer.
  * Relative figures for one machine only; device cycles come from HIL.
  *
- * Build and run from the OwlProgram root, with native.mk's Release flags:
+ * Build and run from the OwlProgram root, with Platforms/host.mk's Release flags:
  *   g++ -std=gnu++17 -Os -ffast-math -include stddef.h -ILibSource -ISource \
  *       Tools/bench/DelayLineBench.cpp -o /tmp/DelayLineBench && /tmp/DelayLineBench
  */

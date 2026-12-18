@@ -23,7 +23,7 @@
  * vactrol's sample-to-sample dependency setting the pace rather than its
  * operation count. To be replaced by a HIL figure.
  *
- * Build and run from the OwlProgram directory, with native.mk's Release flags:
+ * Build and run from the OwlProgram directory, with Platforms/host.mk's Release flags:
  *
  *   g++ -std=gnu++17 -Os -ffast-math -include stddef.h -ILibSource -ISource \
  *     Tools/bench/LowPassGateBench.cpp -o /tmp/LowPassGateBench && /tmp/LowPassGateBench

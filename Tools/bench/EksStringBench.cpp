@@ -7,7 +7,7 @@
  * runs at the nominal clock, not the boosted one) per string per sample.
  * Relative figures for one machine only: device CPU comes from HIL.
  *
- * Build and run from the OwlProgram directory, with native.mk's Release flags:
+ * Build and run from the OwlProgram directory, with Platforms/host.mk's Release flags:
  *
  *   g++ -std=gnu++17 -Os -ffast-math -include stddef.h -ILibSource -ISource \
  *     Tools/bench/EksStringBench.cpp -o /tmp/EksStringBench && /tmp/EksStringBench

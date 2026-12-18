@@ -1,3 +1,7 @@
+BUILDROOT ?= .
+# web: the patch as JavaScript (emscripten), Build/web/patch.js, with the web player (WebSource). TOOLCHAIN does not
+# apply: its toolchain is emscripten (Platforms/emcc.mk).
+PLATFORM = web
 ifeq ($(CONFIG),Debug)
 CPPFLAGS   ?= -g
 endif
@@ -11,8 +15,7 @@ SOURCE       = $(BUILDROOT)/Source
 BUILDSOURCE    = $(BUILD)/Source
 
 # emscripten
-EMCC      ?= emcc
-EMAR      ?= emar
+include $(BUILDROOT)/Platforms/emcc.mk
 CPPFLAGS += -fno-rtti -fno-exceptions
 # CPPFLAGS += -s ASSERTIONS=1 -Wall
 CPPFLAGS += -I$(SOURCE) -I$(PATCHSOURCE) -I$(BUILDSOURCE) -I$(BUILD)
@@ -60,9 +63,6 @@ EMCC_OBJS += $(addprefix $(WEBLIBBUILD)/, $(notdir $(C_SRC:.c=.o)))
 
 # the libraries (LIBS, Libraries/<name>.mk), each its own archive beside libowlweb.a
 LIBTARGET     = web
-CC            = $(EMCC)
-CXX           = $(EMCC)
-AR            = $(EMAR)
 LIBARCHIVEDIR = $(WEBLIBDIR)
 LIBOBJDIR     = $(WEBLIBBUILD)
 include $(BUILDROOT)/Libraries/libraries.mk
@@ -106,7 +106,7 @@ ifeq ($(CONFIG),Debug)
 EMLDFLAGS += -s ASSERTIONS=1
 endif
 
-PHONY: libs web minify
+.PHONY: compile libs web minify
 
 # JavaScript minifiers
 #CLOSURE = java -jar Tools/node_modules/google-closure-compiler/compiler.jar --language_in=ECMASCRIPT5
@@ -116,7 +116,7 @@ UGLIFYJS = Tools/node_modules/uglify-js/bin/uglifyjs
 # (operator new/delete, __cxa_guard_*) is pulled in — emcc no longer links it by
 # default for C++ objects.
 $(WEBDIR)/$(TARGET).js: $(PATCH_OBJS) $(WEBLIBS)
-	em++ $(LDFLAGS) $(PATCH_OBJS) -o $(WEBDIR)/$(TARGET).js $(WEBLINKLIBS)
+	$(EMXX) $(LDFLAGS) $(PATCH_OBJS) -o $(WEBDIR)/$(TARGET).js $(WEBLINKLIBS)
 	@cp WebSource/*.js WebSource/*.html $(WEBDIR)
 
 $(WEBDIR)/%.min.js: $(WEBDIR)/%.js
@@ -150,7 +150,14 @@ $(WEBDIR)/%.o: %.cpp
 	@$(EMCC) -c $(CPPFLAGS) $(CXXFLAGS) $< -o $@
 	@$(EMCC) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
 
+$(PATCH_OBJS): | $(WEBDIR)
+$(WEBDIR):
+	@mkdir -p $@
+
 web: $(WEBDIR)/$(TARGET).js ;
+
+compile: $(WEBDIR)/$(TARGET).js
+	@echo Built javascript $(PATCHNAME) in $<
 
 minify: $(WEBDIR)/$(TARGET).min.js ;
 
