@@ -12,6 +12,10 @@
  *   paraunitary  sum_t A(t)^T A(t + lag) is I at lag 0 and 0 at every
  *                other lag, within 1e-6
  *   blocks       block sizes 1, 7, 32 give the same output
+ *   reference    process() on noise, in blocks of 1 to 32 frames that wrap
+ *                every ring at every offset, matches a per-sample delay
+ *                line and Mixer::hadamard() per frame within 1e-6 of the
+ *                peak, M = 2, 4, 8, 16 and K = 1, 2, 3
  *   lossless     a lossless FDN<N> with the stages (Hadamard, Householder,
  *                TVMatrix; K = 1-3; delays of 5-35 samples) and a coupled
  *                GroupedFDN keep an impulse's energy, in the lines and the
@@ -187,6 +191,66 @@ public:
     delete[] h1;
     delete[] h7;
     VelvetMatrix<M>::destroy(v);
+  }
+
+  // process() against a per-sample reference built from getDelay(): each
+  // stage a delay line per channel, then Mixer<M>::hadamard() per frame;
+  // noise in, blocks of 1 to CHUNK frames in a cycle of 169 frames, odd
+  // and so prime to the rings' power-of-two sizes: the chunks wrap every
+  // ring at every offset; returns the largest difference over the peak
+  template<size_t M>
+  static float referenceError(size_t K, uint32_t seed){
+    VelvetMatrix<M>* v = VelvetMatrix<M>::create(K, 1.0f / 8, seed);
+    // a power of two above every delay, past which the chunks wrap every ring twice
+    size_t RING = 64;
+    while(RING < (size_t)v->getSpread() + 64)
+      RING <<= 1;
+    float* lines = new float[K * M * RING]();
+    float buf[M][32];
+    float* x[M];
+    for(size_t c = 0; c < M; ++c)
+      x[c] = buf[c];
+    static const size_t blocks[] = {32, 1, 7, 31, 13, 32, 5, 29, 2, 17};
+    Rng rng(seed + 11);
+    size_t t = 0;
+    float worst = 0, peak = 0;
+    for(size_t b = 0; t < 2 * RING + 1000; ++b){
+      const size_t len = blocks[b % 10];
+      float ref[M][32];
+      for(size_t c = 0; c < M; ++c)
+        for(size_t n = 0; n < len; ++n)
+          ref[c][n] = buf[c][n] = rng.uniform(-1, 1);
+      v->process(x, len);
+      for(size_t n = 0; n < len; ++n){
+        float f[M];
+        for(size_t c = 0; c < M; ++c)
+          f[c] = ref[c][n];
+        for(size_t k = 0; k < K; ++k){
+          for(size_t c = 0; c < M; ++c){
+            float* line = lines + (k * M + c) * RING;
+            line[(t + n) % RING] = f[c];
+            f[c] = line[(t + n + RING - (size_t)v->getDelay(k, c)) % RING];
+          }
+          Mixer<M>::hadamard(f);
+        }
+        for(size_t c = 0; c < M; ++c){
+          worst = max(worst, fabsf(buf[c][n] - f[c]));
+          peak = max(peak, fabsf(f[c]));
+        }
+      }
+      t += len;
+    }
+    delete[] lines;
+    VelvetMatrix<M>::destroy(v);
+    return worst / peak;
+  }
+  template<size_t M>
+  void testReference(){
+    for(size_t k = 1; k <= VelvetMatrix<M>::MAX_STAGES; ++k){
+      const float e = referenceError<M>(k, 5);
+      debugMessage("velvet M, K, error against the per-sample reference", (float)M, (float)k, e);
+      CHECK(e <= 1e-6f);
+    }
   }
 
   template<size_t N>
@@ -370,6 +434,13 @@ public:
       }
       testMatrix<16>(1);
       testMatrix<16>(2);
+    }
+    {
+      TEST("velvet matrix: block process() against the per-sample reference");
+      testReference<2>();
+      testReference<4>();
+      testReference<8>();
+      testReference<16>();
     }
     {
       TEST("velvet FDN: lossless");
