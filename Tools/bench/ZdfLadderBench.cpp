@@ -1,7 +1,8 @@
 /*
  * Host micro-benchmark: ZdfLadder.h at block size 32, resonance 0.9, drive
  * 2, on a 1 kHz sine at full scale: STANDARD and HQ, at the sample rate
- * and oversampled, with the cutoff set once a block (ramped over it) and
+ * and oversampled (HQ also with its stages held), with the cutoff set once
+ * a block (ramped over it) and
  * with a cutoff per sample, against
  * StateVariableFilter's lowpass at fixed coefficients and with a per-sample
  * tanf, and an inline tanhf. Prints ns per sample and, on x86-64, TSC
@@ -73,12 +74,13 @@ static Cost perSample(F block){
 }
 
 int main(){
-  // STANDARD, HQ, then both oversampled
-  ZdfLadder* ladder[4];
-  for(int m = 0; m < 4; ++m){
+  // STANDARD, HQ, both oversampled, then HQ oversampled with its stages held
+  ZdfLadder* ladder[5];
+  for(int m = 0; m < 5; ++m){
     ladder[m] = ZdfLadder::create(SR);
-    ladder[m]->setMode((ZdfLadder::Mode)(m & 1));
+    ladder[m]->setMode(m == 1 || m >= 3 ? ZdfLadder::HQ : ZdfLadder::STANDARD);
     ladder[m]->setOversampling(m >= 2);
+    ladder[m]->setStageHold(m == 4);
     ladder[m]->setResonance(0.9f);
     ladder[m]->setDrive(2.0f);
   }
@@ -125,6 +127,8 @@ int main(){
     {"ZdfLadder STANDARD 2x, per sample", perSample(audioRate(ladder[2]))},
     {"ZdfLadder HQ 2x, block", perSample(blockRate(ladder[3]))},
     {"ZdfLadder HQ 2x, per sample", perSample(audioRate(ladder[3]))},
+    {"ZdfLadder HQ 2x held, block", perSample(blockRate(ladder[4]))},
+    {"ZdfLadder HQ 2x held, per sample", perSample(audioRate(ladder[4]))},
   };
   // taking TSC ticks as Genius cycles: 8 voices' share of its 10000 cycles
   // a sample (its budget is 70% of them)
@@ -134,7 +138,7 @@ int main(){
     printf("%-34s %10.3f %12.2f %9.2f%%\n", r.name, r.c.ns, r.c.cycles,
            100 * 8 * r.c.cycles / 10000);
 
-  for(int m = 0; m < 4; ++m)
+  for(int m = 0; m < 5; ++m)
     ZdfLadder::destroy(ladder[m]);
   StateVariableFilter::destroy(svf);
   return 0;

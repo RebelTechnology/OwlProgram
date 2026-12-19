@@ -12,10 +12,12 @@
  * HQ within 3 cents with its tracking, and flat by more than 10 without.
  * A cutoff per sample, held, matches the set cutoff; blocks match samples;
  * reset clears; loud noise at the most resonance and cutoff stays finite.
- * Oversampled, each mode passes the same small-signal, DC, block, reset
- * and loud-noise tests (the response against the bilinear map at twice the
- * rate), STANDARD self-oscillates on the cutoff, and a driven sine's alias
- * falls by more than 20 dB.
+ * Oversampled, each mode, and HQ with its stages held, passes the same
+ * small-signal, DC, block, reset and loud-noise tests (the response
+ * against the bilinear map at twice the rate), STANDARD self-oscillates on
+ * the cutoff, HQ within 3 cents with either, and a driven sine's alias
+ * falls by more than 20 dB (10 with HQ's stages held: at this 10 kHz
+ * cutoff its stages pass the sine's harmonics nearly whole).
  */
 class ZdfLadderTestPatch : public TestPatch {
 public:
@@ -88,10 +90,16 @@ public:
     return 1200 * log2(f / ref);
   }
 
-  // modes 0..3: STANDARD, HQ, then both oversampled
+  // modes 0..4: STANDARD, HQ, both oversampled, then HQ oversampled with
+  // its stages held
+  static constexpr int MODES = 5;
+  static bool isHq(int m){
+    return m == 1 || m == 3 || m == 4;
+  }
   static void setUp(ZdfLadder& z, int m){
-    z.setMode((ZdfLadder::Mode)(m & 1));
+    z.setMode(isHq(m) ? ZdfLadder::HQ : ZdfLadder::STANDARD);
     z.setOversampling(m >= 2);
+    z.setStageHold(m == 4);
   }
 
   // what a sine at f leaves outside its harmonics, in dB of the whole: f
@@ -158,7 +166,7 @@ public:
       const float rs[] = {0, 0.5f, 0.9f};
       const float fs[] = {50, 0.5f, 1, 1.5f, 3};
       double worst = 0;
-      for(int m = 0; m < 4; ++m){
+      for(int m = 0; m < MODES; ++m){
         setUp(z, m);
         double rate = m >= 2 ? 2 * SR : SR;
         for(float fc : fcs)
@@ -179,7 +187,7 @@ public:
     }
     {
       TEST("DC gain and compensation");
-      for(int m = 0; m < 4; ++m){
+      for(int m = 0; m < MODES; ++m){
         ZdfLadder z(SR);
         setUp(z, m);
         z.setCutoff(1000);
@@ -199,7 +207,7 @@ public:
     }
     {
       TEST("no self-oscillation below r = 1");
-      for(int m = 0; m < 4; ++m){
+      for(int m = 0; m < MODES; ++m){
         ZdfLadder z(SR);
         setUp(z, m);
         double f;
@@ -241,10 +249,18 @@ public:
       selfOscillate(z, 1000, 1.1f, bare, peak);
       debugMessage("HQ cents, tracked and bare", (float)cents(f, 1000), (float)cents(bare, 1000));
       CHECK(cents(bare, 1000) < -10);
+      z.setTracking(true);
+      for(int m = 3; m < MODES; ++m){
+        setUp(z, m);
+        selfOscillate(z, 1000, 1.1f, f, peak);
+        debugMessage("HQ cents oversampled, held", (float)cents(f, 1000), (float)(m == 4));
+        CHECK(peak > 0.01f);
+        CHECK(fabs(cents(f, 1000)) < 3);
+      }
     }
     {
       TEST("cutoff per sample, held, matches the set cutoff");
-      for(int m = 0; m < 4; ++m){
+      for(int m = 0; m < MODES; ++m){
         ZdfLadder a(SR), b(SR);
         for(ZdfLadder* z : {&a, &b}){
           setUp(*z, m);
@@ -271,7 +287,7 @@ public:
     }
     {
       TEST("blocks match samples");
-      for(int m = 0; m < 4; ++m){
+      for(int m = 0; m < MODES; ++m){
         ZdfLadder a(SR), b(SR);
         for(ZdfLadder* z : {&a, &b}){
           setUp(*z, m);
@@ -296,7 +312,7 @@ public:
     }
     {
       TEST("reset");
-      for(int m = 0; m < 4; ++m){
+      for(int m = 0; m < MODES; ++m){
         ZdfLadder a(SR), b(SR);
         setUp(a, m);
         setUp(b, m);
@@ -313,7 +329,7 @@ public:
     }
     {
       TEST("loud noise at the limits");
-      for(int m = 0; m < 4; ++m){
+      for(int m = 0; m < MODES; ++m){
         ZdfLadder z(SR);
         setUp(z, m);
         z.setCutoff(SR);
@@ -333,7 +349,7 @@ public:
         }
         debugMessage("loud noise peak", peak);
         CHECK(finite);
-        CHECK(peak < ((m & 1) == 0 ? 0.5f : 10.0f));
+        CHECK(peak < (isHq(m) ? 10.0f : 0.5f));
       }
     }
     {
@@ -349,6 +365,12 @@ public:
         double over = aliasRatio(z);
         debugMessage("alias dB, 1x and 2x", (float)base, (float)over);
         CHECK(over < base - 20);
+        if(m == 1){
+          z.setStageHold(true);
+          over = aliasRatio(z);
+          debugMessage("HQ alias dB, 2x held", (float)over);
+          CHECK(over < base - 10);
+        }
       }
     }
   }
