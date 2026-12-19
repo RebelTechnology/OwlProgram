@@ -3,9 +3,9 @@
 #include "RandomLFO.h"
 
 /*
- * Unit test for ZdfLadder.h. The approximants: saturate within 0.024 of
- * tanh, odd, rising and clamped; tanApprox within 3e-5 relative up to
- * 0.45 fs. Small signals in both modes: the steady-state gain of a sine
+ * Unit test for ZdfLadder.h. The approximants: saturate within 0.0014 of
+ * tanh, its Taylor series tanh's to x^9, odd, rising and clamped;
+ * tanApprox within 3e-5 relative up to 0.45 fs. Small signals in both modes: the steady-state gain of a sine
  * against the bilinear-mapped 1 / ((1 + s)^4 + k), the DC gain 1 / (1 + k)
  * and, compensated, (1 + c k) / (1 + k). Self-oscillation: none below
  * r = 1; STANDARD at the cutoff within 0.5 cent and bounded by 1 / drive;
@@ -144,11 +144,40 @@ public:
         rising = rising && y >= prev - 1e-6f;
         prev = y;
       }
-      CHECK(err < 0.024f);
+      debugMessage("saturate worst", err);
+      CHECK(err < 0.0014f);
       CHECK(odd);
       CHECK(rising);
-      CHECK_EQUAL(ZdfLadder::saturate(3.0f), 1.0f);
+      CHECK_EQUAL(ZdfLadder::saturate(ZdfLadder::SAT_LIMIT), 1.0f);
       CHECK_EQUAL(ZdfLadder::saturate(100.0f), 1.0f);
+      CHECK(fabsf(ZdfLadder::saturate(ZdfLadder::SAT_LIMIT * 0.99999f) - 1.0f) < 1e-6f);
+    }
+    {
+      TEST("saturate's Taylor terms");
+      // saturate(x) / x = P(x^2) / Q(x^2): its series in x^2 by long
+      // division, against tanh(x) / x's to x^8
+      const double P[] = {945, 105, 1}, Q[] = {945, 420, 15};
+      const double want[] = {1, -1.0 / 3, 2.0 / 15, -17.0 / 315, 62.0 / 2835};
+      double c[5], err = 0;
+      for(int i = 0; i < 5; ++i){
+        c[i] = i < 3 ? P[i] : 0;
+        for(int j = 1; j <= 2 && j <= i; ++j)
+          c[i] -= Q[j] * c[i - j];
+        c[i] /= Q[0];
+        err = std::max(err, fabs(c[i] / want[i] - 1));
+      }
+      CHECK(err < 1e-12);
+      // and saturate() is that P / Q
+      auto pade = [&](double x){
+        double x2 = x * x;
+        return x * (P[0] + x2 * (P[1] + x2 * P[2])) / (Q[0] + x2 * (Q[1] + x2 * Q[2]));
+      };
+      double worst = 0;
+      for(int i = 1; i <= 1000; ++i){
+        float x = i * ZdfLadder::SAT_LIMIT / 1000;
+        worst = std::max(worst, fabs(ZdfLadder::saturate(x) - pade(x)));
+      }
+      CHECK(worst < 1e-6);
     }
     {
       TEST("tanApprox");
