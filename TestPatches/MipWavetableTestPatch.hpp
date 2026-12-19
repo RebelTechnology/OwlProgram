@@ -21,6 +21,10 @@
  *  - scanning: at a frame's position the output is that frame's, between
  *    two frames their linear mix, and a position ramped over blocks equals
  *    the same positions set sample by sample;
+ *  - a frame built in steps (beginFrame(), buildStep()) has setFrame()'s
+ *    tables to -120 dB at every phase length, the expected step count, and
+ *    after every step each level is either its old table or its new one
+ *    whole; bad arguments start nothing and setFrame() cancels a build;
  *  - WAV import (16-bit mono WaveEdit layout with an odd-sized chunk before
  *    the data, 24-bit stereo, 32-bit float) builds the same tables as
  *    setFrame() from the decoded samples, and malformed files load nothing;
@@ -385,6 +389,84 @@ public:
       MipWavetable::destroy(bank);
       delete[] a;
       delete[] b;
+    }
+
+    {
+      TEST("MipWavetable: a frame built in steps is setFrame()'s");
+      // a noisy, bright source: every bin up to Nyquist, with DC and Nyquist
+      uint32_t seed = 12345;
+      for(size_t i = 0; i < 2048; ++i){
+        seed = seed * 1664525u + 1013904223u;
+        src[i] = (int32_t)seed * (1.0f / 2147483648.0f) + (i & 1 ? 0.25f : -0.25f) + 0.1f;
+      }
+      struct Case { size_t source, table, n, points, steps; };
+      const Case cases[] = {
+        {256, 2048, 256, 256, 11}, {256, 2048, 256, 128, 20}, {256, 2048, 256, 64, 39},
+        {256, 2048, 256, 100, 39}, {256, 2048, 256, 4096, 0}, {256, 2048, 64, 64, 39},
+        {2048, 4096, 2048, 256, 0}, {2048, 4096, 512, 2, 0}, {4, 4, 4, 256, 0}};
+      for(const Case& c : cases){
+        MipWavetable* ref = MipWavetable::create(SR, 3, c.source, c.table);
+        MipWavetable* osc = MipWavetable::create(SR, 3, c.source, c.table);
+        CHECK(ref->setFrame(1, src, c.n));
+        size_t want = osc->getBuildSteps(c.points);
+        if(c.steps)
+          CHECK_EQUAL(want, c.steps);
+        CHECK(!osc->isBuilding());
+        CHECK(!osc->buildStep());
+        // after each step every level is the old table or the new one whole
+        MipWavetable* old = MipWavetable::create(SR, 3, c.source, c.table);
+        CHECK(osc->beginFrame(1, src, c.n, c.points));
+        size_t levels = osc->getLevels(), steps = 0;
+        bool whole = true, more = true;
+        while(more){
+          more = osc->buildStep();
+          ++steps;
+          CHECK_EQUAL(osc->isBuilding(), more);
+          for(size_t j = 0; j < levels; ++j){
+            FloatArray t = osc->getTable(1, j), r = ref->getTable(1, j), o = old->getTable(1, j);
+            float dr = 0, dold = 0, peak = 0;
+            for(size_t i = 0; i <= t.getSize(); ++i){
+              dr = max(dr, fabsf(t.getData()[i] - r.getData()[i]));
+              dold = max(dold, fabsf(t.getData()[i] - o.getData()[i]));
+              peak = max(peak, fabsf(r.getData()[i]));
+            }
+            whole = whole && (dr <= 1e-5f * max(peak, 1.0f) || dold == 0);
+          }
+        }
+        CHECK(whole);
+        CHECK_EQUAL(steps, want);
+        double worst = -300;
+        for(size_t j = 0; j < levels; ++j){
+          FloatArray t = osc->getTable(1, j), r = ref->getTable(1, j);
+          CHECK_EQUAL(t.getData()[t.getSize()], t[0]); // the guard sample
+          double err = 0, sig = 0;
+          for(size_t i = 0; i < t.getSize(); ++i){
+            err += (double)(t[i] - r[i]) * (t[i] - r[i]);
+            sig += (double)r[i] * r[i];
+          }
+          worst = max(worst, 10 * log10(err / sig + 1e-30));
+        }
+        CHECK(worst < -120); // dB, float rounding
+        // the other frames untouched
+        CHECK_EQUAL(osc->getTable(0, 0)[1], old->getTable(0, 0)[1]);
+        CHECK_EQUAL(osc->getTable(2, 0)[1], old->getTable(2, 0)[1]);
+        MipWavetable::destroy(old);
+        MipWavetable::destroy(osc);
+        MipWavetable::destroy(ref);
+      }
+      // bad arguments start nothing; setFrame() cancels a build
+      MipWavetable* osc = MipWavetable::create(SR, 2, 256, 2048);
+      CHECK(!osc->beginFrame(2, src, 256));
+      CHECK(!osc->beginFrame(0, src, 512));
+      CHECK(!osc->beginFrame(0, src, 200));
+      CHECK(!osc->beginFrame(0, src, 256, 1));
+      CHECK(!osc->isBuilding());
+      CHECK(osc->beginFrame(0, src, 256));
+      CHECK(osc->buildStep());
+      CHECK(osc->setFrame(1, src, 256));
+      CHECK(!osc->isBuilding());
+      CHECK(!osc->buildStep());
+      MipWavetable::destroy(osc);
     }
 
     {
