@@ -5,7 +5,8 @@
  * position ramped every block), and with through-zero FM; against the
  * library's WavetableOscillator (truncating, no mips) and its linear
  * InterpolatingWavetableOscillator on the same 2048-sample saw. Also the
- * cost of building one frame's tables.
+ * cost of building one frame's tables, at once and in steps (beginFrame(),
+ * buildStep()) with each step's worst case.
  * Prints ns and timestamp counter cycles (x86 only; the TSC runs at the
  * nominal clock, not the boosted one) per sample. Relative figures for one
  * machine only: device CPU comes from HIL. The best of 25 short runs, to
@@ -133,6 +134,37 @@ int main(){
     ws->setFrame(0, saw, 2048);
   }, 5);
   printf("build, 2048-sample frame (11 levels): %.1f us, %.0f cycles\n", c.ns / 1000, c.cycles);
+  // the same 256-sample frames built in steps: the whole frame, and its
+  // costliest step, the bound on what one block takes
+  for(size_t points : {256, 128, 64}){
+    size_t steps = wb->getBuildSteps(points);
+    c = best(64, [&]{
+      for(size_t f = 0; f < 64; ++f){
+        wb->beginFrame(f, bank + f * 256, 256, points);
+        while(wb->buildStep());
+      }
+    }, 5);
+    // each step's fewest cycles over the frames and runs, then the largest
+    double worst = 0;
+#ifdef HAVE_TSC
+    double each[64];
+    for(size_t i = 0; i < steps; ++i)
+      each[i] = 1e30;
+    for(int rep = 0; rep < 5; ++rep)
+      for(size_t f = 0; f < 64; ++f){
+        wb->beginFrame(f, bank + f * 256, 256, points);
+        for(size_t i = 0; i < steps; ++i){
+          unsigned long long t0 = __rdtsc();
+          wb->buildStep();
+          each[i] = min(each[i], (double)(__rdtsc() - t0));
+        }
+      }
+    for(size_t i = 0; i < steps; ++i)
+      worst = max(worst, each[i]);
+#endif
+    printf("steps, 256-sample frame at %zu points: %zu steps, %.1f us a frame, %.0f cycles; costliest step %.0f cycles\n",
+           points, steps, c.ns / 1000, c.cycles, worst);
+  }
   MipWavetable::destroy(wb);
   MipWavetable::destroy(ws);
   return 0;

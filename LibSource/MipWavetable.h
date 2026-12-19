@@ -56,6 +56,19 @@
  * constructor, or a few frames a block. Tables keep the source's level (the band limit adds the
  * Gibbs overshoot, about 9% on a saw).
  *
+ * Building in steps. beginFrame() takes a source and buildStep() then builds
+ * it a part a call, to the same tables as setFrame() (to float rounding),
+ * so a frame built while the bank plays costs a bounded slice of each
+ * block: first the source's FFT, then the levels from the shortest, each
+ * as phases of at most `points` samples (level j's table as M = L_j / P
+ * interleaved phases t[M m + r], each a P-point inverse FFT), two phases a
+ * call in one P-point complex FFT. A level of one phase is written in
+ * place; a longer one is staged and copied whole after its last phase, so
+ * the oscillator never reads a half-built level; until then it reads the
+ * level's earlier contents. getBuildSteps() gives a frame's calls: for a
+ * 256-sample source and 2048-sample tables, 11 at 256 points, 20 at 128,
+ * 39 at 64. setFrame(), load() and loadWav() cancel a build in progress.
+ *
  * The phase is a 32-bit accumulator, so the period is exact to 2^-32 of a
  * cycle. FM is linear and through-zero, as BlepOsc's: the frequency of each
  * sample is scaled by (1 + fm), held to +-fs/2. No allocation outside
@@ -85,10 +98,18 @@ private:
   size_t offset[MAX_LEVELS];    // of level j in a frame, which ends each level with a guard sample
   size_t stride;                // floats a frame
   float* tables;
-  float* work;    // fftLength complex, interleaved
+  float* work;    // 2 fftLength floats: the source, then a level's complex bins; in steps the staging table and a phase's bins after it
   float* twiddle; // fftLength / 2 complex, exp(-2 pi i k / fftLength)
   float* spectrum; // harmonics 1 to S_max / 2 - 1 of the source, complex
+  float* gains;    // level j's harmonic k at gains[gainOffset[j] + k - 1]: 2 / sinc^2(k / L_j)
+  size_t gainOffset[MAX_LEVELS];
   size_t frames = 1;
+
+  // the build in steps (beginFrame()): frame, source length, phase length
+  // cap, the next unit (level, phase), and whether the source's FFT is due
+  size_t buildIndex = 0, buildLength = 0, buildPoints = 0;
+  size_t buildLevel = 0, buildPhase = 0;
+  bool analysing = false, building = false;
 
   float ninc = 0, rinc = 0;   // cycles a sample: target and ramp state
   float npos = 0, rpos = 0;   // 0 to 1
@@ -135,34 +156,132 @@ private:
     }
   }
 
-  /** Builds frame index from the n source samples in work's real parts */
-  void build(size_t index, size_t n){
-    for(size_t i = 0; i < n; ++i)
-      work[2 * i + 1] = 0;
-    fft(work, n);
-    size_t top = n / 2 - 1;
-    float scale = 1.0f / n;
-    for(size_t k = 1; k <= top; ++k){
-      spectrum[2 * k] = work[2 * k] * scale;
-      spectrum[2 * k + 1] = work[2 * k + 1] * scale;
+  /**
+   * The source's harmonics into spectrum, from its n samples at the start of
+   * work: a real FFT, as an n / 2-point complex FFT of the even and odd
+   * samples, untangled
+   */
+  void analyse(size_t n){
+    const size_t h = n / 2;
+    fft(work, h);
+    const float scale = 0.5f / n;
+    const size_t step = fftLength / n;
+    for(size_t k = 1; k < h; ++k){
+      const float ar = work[2 * k], ai = work[2 * k + 1];
+      const float br = work[2 * (h - k)], bi = -work[2 * (h - k) + 1];
+      // even (a + b) / 2 plus W^k times odd (a - b) / 2i
+      const float er = ar + br, ei = ai + bi;
+      const float or_ = ai - bi, oi = br - ar;
+      const float wr = twiddle[2 * k * step], wi = twiddle[2 * k * step + 1];
+      spectrum[2 * k] = (er + wr * or_ - wi * oi) * scale;
+      spectrum[2 * k + 1] = (ei + wr * oi + wi * or_) * scale;
     }
+  }
+
+  /** Builds frame index from the n source samples at the start of work */
+  void build(size_t index, size_t n){
+    building = false;
+    analyse(n);
+    size_t top = n / 2 - 1;
     float* frame = tables + index * stride;
     for(size_t j = 0; j < levels; ++j){
       size_t len = length[j];
       size_t kmax = min(harmonics[j], top);
+      const float* g = gains + gainOffset[j];
       memset(work, 0, 2 * len * sizeof(float));
       // table[i] = 2 Re sum_k Y_k e^{+2 pi i k i / L}: Y_k goes in bin L - k
       for(size_t k = 1; k <= kmax; ++k){
-        float s = float(M_PI) * k / len;
-        float g = s / sinf(s);
-        g *= 2 * g;
-        work[2 * (len - k)] = spectrum[2 * k] * g;
-        work[2 * (len - k) + 1] = spectrum[2 * k + 1] * g;
+        work[2 * (len - k)] = spectrum[2 * k] * g[k - 1];
+        work[2 * (len - k) + 1] = spectrum[2 * k + 1] * g[k - 1];
       }
       fft(work, len);
       float* t = frame + offset[j];
       for(size_t i = 0; i < len; ++i)
         t[i] = work[2 * i];
+      t[len] = t[0];
+    }
+  }
+
+  /** Level j's phase length in a build of `points` */
+  size_t phaseLength(size_t j, size_t points) const {
+    return min(length[j], points);
+  }
+  /** The unit after (j, r) in build order, false past the last */
+  bool nextUnit(size_t& j, size_t& r, size_t points) const {
+    if(++r < length[j] / phaseLength(j, points))
+      return true;
+    r = 0;
+    if(j == 0)
+      return false;
+    --j;
+    return true;
+  }
+
+  /**
+   * Adds phase r of level j, as a P-point spectrum, into z (P complex), times
+   * 1 (imag false) or i: with M = L / P, t[M m + r] = sum_k 2 Re(c_k e^(2 pi
+   * i k r / L) e^(2 pi i k m / P)), so harmonic k's coefficient goes to bin
+   * k mod P and its conjugate to bin -k mod P (a real phase), each placed at
+   * the negated bin for the forward FFT.
+   */
+  void addPhase(float* z, size_t j, size_t r, size_t p, bool imag) const {
+    const size_t len = length[j];
+    const size_t kmax = min(harmonics[j], buildLength / 2 - 1);
+    const float* g = gains + gainOffset[j];
+    // e^(2 pi i k r / L) from the twiddles: index k r fftLength / L of fftLength
+    const size_t mask = fftLength - 1, half = fftLength / 2;
+    const size_t dstep = r * (fftLength / len);
+    size_t d = 0;
+    for(size_t k = 1; k <= kmax; ++k){
+      d = (d + dstep) & mask;
+      float wr, wi;
+      if(d < half){
+        wr = twiddle[2 * d];
+        wi = -twiddle[2 * d + 1];
+      }else{
+        wr = -twiddle[2 * (d - half)];
+        wi = twiddle[2 * (d - half) + 1];
+      }
+      const float h = 0.5f * g[k - 1];
+      const float sr = spectrum[2 * k], si = spectrum[2 * k + 1];
+      float cr = h * (sr * wr - si * wi);
+      float ci = h * (sr * wi + si * wr);
+      if(imag){
+        float t = cr;
+        cr = -ci;
+        ci = t;
+      }
+      // c at bin -k, conj(c) (times 1 or i) at bin k
+      size_t bn = (p - (k & (p - 1))) & (p - 1);
+      size_t bp = k & (p - 1);
+      z[2 * bn] += cr;
+      z[2 * bn + 1] += ci;
+      if(imag){
+        z[2 * bp] -= cr;
+        z[2 * bp + 1] += ci;
+      }else{
+        z[2 * bp] += cr;
+        z[2 * bp + 1] -= ci;
+      }
+    }
+  }
+
+  /** Writes a built phase (stride 2 in x) into its table, or the staging table */
+  void storePhase(const float* x, size_t j, size_t r, size_t p){
+    const size_t len = length[j];
+    const size_t m = len / p;
+    float* t = tables + buildIndex * stride + offset[j];
+    if(m == 1){
+      for(size_t i = 0; i < p; ++i)
+        t[i] = x[2 * i];
+      t[len] = t[0];
+      return;
+    }
+    float* s = work; // staging: work's first fftLength floats
+    for(size_t i = 0; i < p; ++i)
+      s[i * m + r] = x[2 * i];
+    if(r + 1 == m){
+      memcpy(t, s, len * sizeof(float));
       t[len] = t[0];
     }
   }
@@ -273,6 +392,15 @@ public:
     work = new float[2 * fftLength];
     twiddle = new float[fftLength];
     spectrum = new float[sourceLength];
+    gains = new float[sourceLength];
+    for(size_t j = 0, n = 0; j < levels; ++j){
+      gainOffset[j] = n;
+      for(size_t k = 1; k <= harmonics[j] && n < sourceLength; ++k, ++n){
+        float s = float(M_PI) * k / length[j];
+        float g = s / sinf(s);
+        gains[n] = 2 * g * g;
+      }
+    }
     for(size_t k = 0; k < fftLength / 2; ++k){
       float a = -2 * float(M_PI) * k / fftLength;
       twiddle[2 * k] = cosf(a);
@@ -280,7 +408,7 @@ public:
     }
     // a sine until something is loaded
     for(size_t i = 0; i < 4; ++i)
-      work[2 * i] = i == 1 ? 1 : i == 3 ? -1 : 0;
+      work[i] = i == 1 ? 1 : i == 3 ? -1 : 0;
     for(size_t f = 0; f < this->maxFrames; ++f)
       build(f, 4);
     frames = 1;
@@ -290,6 +418,7 @@ public:
     delete[] work;
     delete[] twiddle;
     delete[] spectrum;
+    delete[] gains;
   }
 
   void setSampleRate(float sr){
@@ -337,13 +466,90 @@ public:
     if(index >= maxFrames || n < 4 || n > sourceLength || !isPowerOfTwo(n))
       return false;
     for(size_t i = 0; i < n; ++i)
-      work[2 * i] = samples[i];
+      work[i] = samples[i];
     build(index, n);
     return true;
   }
   bool setFrame(size_t index, FloatArray samples){
     return setFrame(index, samples.getData(), samples.getSize());
   }
+  /**
+   * Starts building frame index from n source samples (a power of two from
+   * 4 to the source length), a step a buildStep() call, each phase at most
+   * `points` samples (a power of two, 2 or more, held to half the longest
+   * table). Copies the source; returns false, starting nothing, on a bad
+   * argument. A build already in progress is dropped where it stands.
+   */
+  bool beginFrame(size_t index, const float* samples, size_t n, size_t points = 256){
+    if(index >= maxFrames || n < 4 || n > sourceLength || !isPowerOfTwo(n) || points < 2)
+      return false;
+    for(size_t i = 0; i < n; ++i)
+      work[i] = samples[i];
+    buildIndex = index;
+    buildLength = n;
+    buildPoints = min((size_t)1 << (log2i(points + 1) - 1), fftLength / 2);
+    buildLevel = levels - 1;
+    buildPhase = 0;
+    analysing = true;
+    building = true;
+    return true;
+  }
+  bool beginFrame(size_t index, FloatArray samples, size_t points = 256){
+    return beginFrame(index, samples.getData(), samples.getSize(), points);
+  }
+  /**
+   * One step of the frame begun by beginFrame(): the source's FFT, or one
+   * or two phases of a level. Returns true while steps remain, false once
+   * the frame is built (and when nothing is being built).
+   */
+  bool buildStep(){
+    if(!building)
+      return false;
+    if(analysing){
+      analyse(buildLength);
+      analysing = false;
+      return true;
+    }
+    const size_t points = buildPoints;
+    size_t j = buildLevel, r = buildPhase;
+    const size_t p = phaseLength(j, points);
+    // the scratch spectrum past the staging table
+    float* z = work + fftLength;
+    memset(z, 0, 2 * p * sizeof(float));
+    addPhase(z, j, r, p, false);
+    size_t j2 = j, r2 = r;
+    bool more = nextUnit(j2, r2, points);
+    bool pair = more && phaseLength(j2, points) == p;
+    if(pair)
+      addPhase(z, j2, r2, p, true);
+    fft(z, p);
+    storePhase(z, j, r, p);
+    if(pair){
+      storePhase(z + 1, j2, r2, p);
+      more = nextUnit(j2, r2, points);
+    }
+    buildLevel = j2;
+    buildPhase = r2;
+    building = more;
+    return more;
+  }
+  /** True between beginFrame() and the step that completes the frame */
+  bool isBuilding() const {
+    return building;
+  }
+  /** The buildStep() calls a frame takes at `points` (as beginFrame()) */
+  size_t getBuildSteps(size_t points = 256) const {
+    points = min((size_t)1 << (log2i(points + 1) - 1), fftLength / 2);
+    size_t steps = 1, j = levels - 1, r = 0;
+    for(bool more = true; more; ++steps){
+      size_t p = phaseLength(j, points);
+      more = nextUnit(j, r, points);
+      if(more && phaseLength(j, points) == p)
+        more = nextUnit(j, r, points);
+    }
+    return steps;
+  }
+
   /** Builds frames 0, 1, ... from consecutive cycles of frameLength samples
    * and plays them; returns the number of frames, 0 if none fit */
   size_t load(FloatArray samples, size_t frameLength){
@@ -416,7 +622,7 @@ public:
         }else{
           v = (int32_t)rd32(s) * (1.0f / 2147483648.0f);
         }
-        work[2 * i] = v;
+        work[i] = v;
       }
       build(f, frameLength);
     }
