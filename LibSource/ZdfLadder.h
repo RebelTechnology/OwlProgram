@@ -84,7 +84,7 @@
  * 20.2 kHz at 48 kHz, 74.5 dB down from 27.8 kHz). The halfbands' phase is
  * not linear, and their passband edge rounds the response above 20 kHz;
  * below it the small-signal response is the bilinear map at the doubled
- * rate. The saw above then aliases at -69.8 dB in STANDARD and -66.8 in
+ * rate. The saw above then aliases at -69.8 dB in STANDARD and -67.2 in
  * HQ, at 2.1 times the 1x mode's cost on the host bench in either.
  * Off by default.
  *
