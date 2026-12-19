@@ -52,10 +52,21 @@
  *   and 8.8 at 5 kHz at r = 1.1, where the prediction's error grows. At DC
  *   the stages pass the level through, so a loud slow input is not
  *   bounded by the drive as in STANDARD.
+ *   The tracking is a musical choice, self-oscillation playable in tune
+ *   with the cutoff; the circuit does not track. Against ngspice runs of a
+ *   transistor ladder (owl-fx eval/cases/cm_c1_moogladder.mk, r = 1.1),
+ *   which sustains 36.6 to 36.8 cents under its small-signal cutoff, the
+ *   tracked model oscillates 37.1 to 37.3 cents sharp of the circuit
+ *   (324.7 against 317.8 Hz at a 325 Hz cutoff, 3246.8 against 3177.6 Hz
+ *   at 3246 Hz) and the bare one, setTracking(false), within 0.7 to 2.6
+ *   cents: the circuit-faithful mode, for matching a transistor ladder's
+ *   pitch.
  *
- * The saturation is sat(v) = tanh(d v) / d at drive d, tanh by the [3/2]
- * Pade approximant v (27 + v^2) / (27 + 9 v^2), clamped at |v| = 3, where it
- * meets +-1 with zero slope (within 0.024 of tanh).
+ * The saturation is sat(v) = tanh(d v) / d at drive d, tanh by the [5/4]
+ * Pade approximant v (945 + 105 v^2 + v^4) / (945 + 420 v^2 + 15 v^4),
+ * whose Taylor series is tanh's to v^9 (a transistor pair's harmonics
+ * through the ninth), clamped at |v| = 3.6467, where it meets +-1 with a
+ * slope of 0.005 (within 0.0014 of tanh).
  *
  * Resonance compensation c (0..1) feeds c k x into the summing node with
  * the input, u = (1 + c k) x - k y4: the DC gain 1 / (1 + k) of the
@@ -73,7 +84,7 @@
  * 20.2 kHz at 48 kHz, 74.5 dB down from 27.8 kHz). The halfbands' phase is
  * not linear, and their passband edge rounds the response above 20 kHz;
  * below it the small-signal response is the bilinear map at the doubled
- * rate. The saw above then aliases at -69.5 dB in STANDARD and -66.8 in
+ * rate. The saw above then aliases at -69.8 dB in STANDARD and -67.2 in
  * HQ, at 2.1 times the 1x mode's cost on the host bench in either.
  * Off by default.
  *
@@ -83,11 +94,13 @@
  * stages' coefficients are solved once for both. The input pair sees the
  * input's whole band; the stages see it lowpassed, so below the cutoff
  * their harmonics are small and holding them costs little: the saw above
- * aliases at -66.7 dB held, and the cost is 1.5 times the 1x HQ mode's.
+ * aliases at -67.1 dB held, and the cost is 1.5 times the 1x HQ mode's.
  * Near and above a high cutoff it gives some of the alias back (a 7 kHz
- * sine into 10 kHz, resonance 0.9, drive 4: -28 dB at the sample rate,
- * -56 oversampled, -41 held), and at 20 kHz, resonance 1.5 and drive 4
- * its loud-noise peak is up to about 1 dB higher. Off by default.
+ * sine into 10 kHz, resonance 0.9, drive 4: -27 dB at the sample rate,
+ * -53 oversampled, -40 held). At 20 kHz, resonance 1.5 and drive 4 HQ
+ * runs chaotic under loud noise, its peak a draw of the noise: over eight
+ * 0.5 s full-scale bursts, +8.1 to +13.4 dBFS at the sample rate, +1.7 to
+ * +5.6 oversampled and +8.9 to +14.7 held. Off by default.
  *
  * Cutoff and resonance set by setCutoff() and setResonance() are reached
  * by a linear ramp (of the stage coefficient and k) over the next block,
@@ -103,8 +116,9 @@
  * more with a cutoff per sample; oversampled, twice these and twelve
  * allpass sections, or HQ with its stages held 3 (the stages' once, the
  * loop's at each step); HQ's tracking takes four every 16 steps. The T
- * factors bottom out at 1 / (3 SAT_SCALE_MAX) past |drive v| = 300, which
- * keeps the products the one division takes in range. Host cost:
+ * factors bottom out at 1 / (SAT_LIMIT SAT_SCALE_MAX) past
+ * |drive v| = 365, which keeps the products the one division takes in
+ * range. Host cost:
  * Tools/bench/ZdfLadderBench.cpp.
  */
 class ZdfLadder : public SignalProcessor {
@@ -116,7 +130,8 @@ public:
   static constexpr float MIN_CUTOFF = 5.0f;
   static constexpr float MAX_CUTOFF_RATIO = 0.45f;
   static constexpr float MAX_RESONANCE = 1.5f;
-  static constexpr float SAT_LIMIT = 3.0f;
+  /** Where the saturation's approximant meets 1, and is clamped */
+  static constexpr float SAT_LIMIT = 3.64673860f;
   /** HQ's T factors bottom out at 1 / (SAT_LIMIT SAT_SCALE_MAX), keeping its solve in range */
   static constexpr float SAT_SCALE_MAX = 100.0f;
   /** Held stages: their T factors at the node values predicted this far past a pair's second step */
@@ -236,7 +251,7 @@ public:
       tune[i] = 1;
     }
     for(int i = 0; i < 5; ++i){
-      num[i] = den[i] = 0.25f;
+      num[i] = den[i] = SAT_C0;
       v[i] = 0;
     }
     trackCount = 0;
@@ -297,11 +312,12 @@ public:
     k = kTarget;
   }
 
-  /** tanh(x) by the [3/2] Pade approximant, clamped to +-1 from |x| = 3 */
+  /** tanh(x) by the [5/4] Pade approximant, clamped to +-1 from |x| = SAT_LIMIT */
   static float saturate(float x){
-    x = min(max(x, -SAT_LIMIT), SAT_LIMIT);
+    if(fabsf(x) >= SAT_LIMIT)
+      return copysignf(1.0f, x);
     float x2 = x * x;
-    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+    return x * (945.0f + x2 * (105.0f + x2)) / (945.0f + x2 * (420.0f + 15.0f * x2));
   }
 
   /** tan(x) by the [5/4] Lambert continued fraction, 0 <= x < pi / 2 */
@@ -448,16 +464,27 @@ private:
     }
   }
 
+  // saturate()'s numerator and denominator over x, in a^2 = (x / SAT_LIMIT)^2,
+  // scaled to make the denominator 1 at the clamp
+  static constexpr float SAT_L2 = SAT_LIMIT * SAT_LIMIT;
+  static constexpr float SAT_NORM = 1.0f / (945.0f + SAT_L2 * (420.0f + 15.0f * SAT_L2));
+  static constexpr float SAT_C0 = 945.0f * SAT_NORM;
+  static constexpr float SAT_N1 = 105.0f * SAT_L2 * SAT_NORM;
+  static constexpr float SAT_N2 = SAT_L2 * SAT_L2 * SAT_NORM;
+  static constexpr float SAT_D1 = 420.0f * SAT_L2 * SAT_NORM;
+  static constexpr float SAT_D2 = 15.0f * SAT_L2 * SAT_L2 * SAT_NORM;
+
   /**
    * T(w) = saturate(w) / w as n / d, of the scaled argument a = w /
-   * SAT_LIMIT (the drive carries the scaling: satDrive), both 1/4 at a = 0
-   * so that the solve's products of them stay in range: past the clamp
-   * T = 1 / |w|, down to 1 / (SAT_LIMIT SAT_SCALE_MAX)
+   * SAT_LIMIT (the drive carries the scaling: satDrive), both 0.103 at
+   * a = 0 and d 1 at the clamp, so that the solve's products of them stay
+   * in range: past the clamp T = 1 / |w|, down to
+   * 1 / (SAT_LIMIT SAT_SCALE_MAX)
    */
   static ZDFLADDER_INLINE void saturateGain(float a, float& n, float& d){
     float a2 = min(a * a, 1.0f);
-    n = 0.25f + a2 * (1.0f / 12.0f);
-    d = (0.25f + a2 * 0.75f) * min(max(fabsf(a), 1.0f), SAT_SCALE_MAX);
+    n = SAT_C0 + a2 * (SAT_N1 + a2 * SAT_N2);
+    d = (SAT_C0 + a2 * (SAT_D1 + a2 * SAT_D2)) * min(max(fabsf(a), 1.0f), SAT_SCALE_MAX);
   }
 
   float stepStandard(float x, float GG, float kk){
@@ -472,8 +499,8 @@ private:
     if(fabsf(dn) >= SAT_LIMIT * D){
       u = copysignf(invDrive, N);
     }else{
-      float n2 = dn * dn, d2 = 27.0f * D * D;
-      u = N * (d2 + n2) / (D * (d2 + 9.0f * n2));
+      float n2 = dn * dn, D2 = D * D, d4 = 945.0f * D2 * D2;
+      u = N * (d4 + n2 * (105.0f * D2 + n2)) / (D * (d4 + n2 * (420.0f * D2 + 15.0f * n2)));
     }
     for(int i = 0; i < 4; ++i){
       float y = GG * u + a * s[i];
