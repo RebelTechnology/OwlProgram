@@ -11,13 +11,14 @@
  *                unchanged (staging off: it takes a stage per call); 40
  *                lossless fades keep the energy within 5%
  *   lossless     an impulse's energy in the lines holds within 1e-4 dB over
- *                2 s (Hadamard, Householder), 3e-3 dB with delays
+ *                2 s (Hadamard, Householder, TVMatrix), 3e-3 dB with delays
  *                of 5-35 samples, shorter than a chunk
  *   dense        a random orthogonal dense matrix keeps an impulse's energy
  *                within 1e-4 dB over 2 s; loaded with a circulant's matrix
  *                (also after a type change and back), the output is that of
  *                the static circulant with its phases set by
- *                setCirculantPhases(), to the bit
+ *                setCirculantPhases(), to the bit, and that is within
+ *                -100 dB of the TVMatrix base at depth 0 with those phases
  *   decay        with one T60 everywhere, the stored energy falls by
  *                60 dB per T60 within 1%
  *   filters      line i's filter is designed for m_i samples: its gain at
@@ -39,7 +40,7 @@
  *                every call; still parameters render as unsliced, to the bit;
  *                turning slicing or staging off, a one-shot redesign or
  *                reset() mid-slice end at the design
- *   stable       20 s T60, 10 s of noise: finite and bounded
+ *   stable      20 s T60 with TVMatrix, 10 s of noise: finite and bounded
  *   three-band   FDN<4> takes the three-band filter as its attenuation,
  *                designed before any audio
  *   frozen       five octaves frozen among 2 s ones: FDN<8> decays over
@@ -168,12 +169,17 @@ public:
 
   template<size_t N>
   void testLossless(){
-    for(int mode = 0; mode < 3; ++mode){
+    for(int mode = 0; mode < 4; ++mode){
       FDN<N>* f = FDN<N>::create(SR);
       f->setLossless(true);
       if(mode == 1)
         f->setMatrix(MIXER_HOUSEHOLDER);
       if(mode == 2){
+        f->setTimeVarying(true);
+        f->getTVMatrix().setRate(1.0f);
+        f->getTVMatrix().setDepth(1.0f);
+      }
+      if(mode == 3){
         // delays shorter than a chunk
         int d[N];
         for(size_t i = 0; i < N; ++i)
@@ -187,7 +193,7 @@ public:
       debugMessage("lossless N, mode, drift dB", (float)N, (float)mode, (float)drift);
       CHECK(e0 > 0.1);
       // the short loops run 8000 passes in 2 s
-      CHECK(drift < (mode == 2 ? 3e-3 : 1e-4));
+      CHECK(drift < (mode == 3 ? 3e-3 : 1e-4));
       FDN<N>::destroy(f);
     }
   }
@@ -335,6 +341,12 @@ public:
       x[i] = i < 2000 ? rng.uniform(-1, 1) : 0;
     FDN<N>* f = FDN<N>::create(SR, t60);
     FDN<N>* g = FDN<N>::create(SR, t60);
+    f->getTVMatrix().setRate(2.0f);
+    f->getTVMatrix().setDepth(0.5f);
+    g->getTVMatrix().setRate(2.0f);
+    g->getTVMatrix().setDepth(0.5f);
+    f->setTimeVarying(true);
+    g->setTimeVarying(true);
     f->process(x, a, n);
     for(size_t i = 0; i < n; i += 7)
       g->process(x + i, b + i, min((size_t)7, n - i));
@@ -377,7 +389,8 @@ public:
 
   // a dense matrix: lossless when orthogonal, copied, kept across type
   // changes, and the circulant to the bit when it holds the circulant's
-  // matrix
+  // matrix; the circulant phases set on the static Mixer render as they did
+  // through the TVMatrix base at depth 0
   template<size_t N>
   void testDense(){
     float a[N * N];
@@ -408,8 +421,8 @@ public:
       phases[k] = rng.uniform(-3.1f, 3.1f);
     float c[N * N];
     circulantMatrix<N>(phases, c);
-    float* y[3];
-    for(int k = 0; k < 3; ++k){
+    float* y[4];
+    for(int k = 0; k < 4; ++k){
       y[k] = new float[LEN];
       FDN<N>* f = FDN<N>::create(SR);
       f->setT60(1.5f);
@@ -418,24 +431,32 @@ public:
         f->setMatrix(MIXER_CIRCULANT);
       }else if(k == 1){
         f->setMatrix(c);
-      }else{
+      }else if(k == 2){
         // a type change and back keeps the dense matrix
         f->setMatrix(c);
         f->setMatrix(MIXER_HADAMARD);
         f->setMatrix(MIXER_DENSE);
+      }else{
+        TVMatrix<N>& tv = f->getTVMatrix();
+        tv.setType(MIXER_CIRCULANT);
+        tv.getBase().setCirculantPhases(phases);
+        f->setTimeVarying(true);
       }
       impulse(f, LEN, y[k]);
       FDN<N>::destroy(f);
     }
     bool same = true;
-    double e = 0;
+    double e = 0, d = 0;
     for(size_t n = 0; n < LEN; ++n){
       same = same && y[1][n] == y[0][n] && y[2][n] == y[0][n];
       e += (double)y[0][n] * y[0][n];
+      d += ((double)y[3][n] - y[0][n]) * ((double)y[3][n] - y[0][n]);
     }
+    debugMessage("circulant static vs TVMatrix base N, dB", (float)N, (float)(10 * log10(d / e)));
     CHECK(same);
     CHECK(e > 0);
-    for(int k = 0; k < 3; ++k)
+    CHECK(10 * log10(d / e) < -100);
+    for(int k = 0; k < 4; ++k)
       delete[] y[k];
   }
 
@@ -443,6 +464,9 @@ public:
   void testStable(){
     FDN<N>* f = FDN<N>::create(SR);
     f->setT60(20.0f);
+    f->setTimeVarying(true);
+    f->getTVMatrix().setRate(3.0f);
+    f->getTVMatrix().setDepth(1.0f);
     float x[32], y[32];
     Rng rng(7);
     float peak = 0;

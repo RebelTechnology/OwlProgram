@@ -8,7 +8,7 @@
  *   coupling     setCoupling() gives an orthogonal Phi (the rotation at
  *                G = 2), the identity at 0
  *   lossless     coupled groups keep an impulse's energy within 1e-4 dB
- *                over 2 s (Hadamard and dense blocks)
+ *                over 2 s (Hadamard, TVMatrix and dense blocks)
  *   groups       each line's filter gives its group's T60s within 0.2%;
  *                each uncoupled group decays at its T60 within 1% and
  *                leaves the other silent; group gains scale b and c
@@ -46,14 +46,21 @@ public:
   // coupled groups in lossless mode keep the energy, as FDN<N> does
   template<size_t N, size_t G>
   void testGroupedLossless(){
-    for(int mode = 0; mode < 2; ++mode){
+    for(int mode = 0; mode < 3; ++mode){
       GroupedFDN<N, G>* f = GroupedFDN<N, G>::create(SR);
       f->setLossless(true);
       f->setCoupling(0.3f);
-      if(mode == 1){
+      if(mode == 2){
         float a[(N / G) * (N / G)];
         randomOrthogonal<N / G>(a, 5);
         f->setMatrix(a);
+      }
+      if(mode == 1){
+        f->setTimeVarying(true);
+        for(size_t g = 0; g < G; ++g){
+          f->getTVMatrix(g).setRate(1.0f + g);
+          f->getTVMatrix(g).setDepth(1.0f);
+        }
       }
       impulse(f, 3200);
       double e0 = stored(f);
