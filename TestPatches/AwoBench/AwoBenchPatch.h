@@ -14,8 +14,9 @@
  *   CYC <mean> <min> <max> heap <bytes> tab <address>
  *
  * cycles per block over the last 512 blocks, the heap the bench allocated
- * in its constructor, and the address of the first table the first voice
- * reads, which tells the RAM region the tables are read from.
+ * in its constructor, and the address of the table the first voice reads
+ * at its base frequency, which tells the RAM region the tables are read
+ * from.
  */
 class AwoBenchPatch : public Patch {
   struct Text { // msg_itoa() returns a static buffer: copy each number out

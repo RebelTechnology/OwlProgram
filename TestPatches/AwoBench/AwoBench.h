@@ -55,8 +55,8 @@ private:
   }
 
   template<class O>
-  auto tableData(O* o, int) -> decltype(o->getTable(0).getData(), (const void*)0) {
-    return o->getTable(0).getData();
+  auto tableData(O* o, int) -> decltype(o->getTable(0).getData(), o->getHarmonics(0), o->getLevels(), (const void*)0) {
+    return playedTable(o, base[0], sr);
   }
   template<class O>
   const void* tableData(O*, long){
@@ -64,6 +64,19 @@ private:
   }
 
 public:
+  /** The table a mipmapped oscillator plays at hz with no crossfade, or the
+   * first of the two it crossfades: level j holds v = 2 K_0 hz / sr from
+   * 2^(j-1) to 2^j (level 0 from 0) */
+  template<class O>
+  static const void* playedTable(O* o, float hz, float sr){
+    float v = 2.0f * o->getHarmonics(0) * fabsf(hz) / sr;
+    size_t j = 0;
+    while(v >= 1 && j + 1 < o->getLevels()){
+      v *= 0.5f;
+      ++j;
+    }
+    return o->getTable(j).getData();
+  }
   AwoBench(float sr, size_t tableSize, Mode mode, size_t blockSize)
     : sr(sr), mode(mode) {
     table = FloatArray::create(tableSize);
@@ -88,8 +101,8 @@ public:
     FloatArray::destroy(voice);
     FloatArray::destroy(fm);
   }
-  /** The first table the first voice reads: its level 0, or the wavetable
-   * itself for an oscillator that reads it */
+  /** The table the first voice reads at its base frequency: its mip level,
+   * or the wavetable itself for an oscillator that reads it */
   const void* getTableData(){
     return tableData<Osc>(osc[0], 0);
   }

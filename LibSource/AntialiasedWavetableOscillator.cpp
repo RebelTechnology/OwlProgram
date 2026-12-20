@@ -8,8 +8,10 @@ size_t AntialiasedWavetable::nextPowerOfTwo(size_t n){
 }
 
 void AntialiasedWavetable::deallocate(){
-  delete[] tables;
-  tables = NULL;
+  for(size_t j = 0; j < levels; ++j){
+    delete[] table[j];
+    table[j] = NULL;
+  }
   capacity = fftLength = levels = 0;
   generation++;
 }
@@ -43,7 +45,6 @@ void AntialiasedWavetable::allocate(size_t size){
     fftLength = MIN_LENGTH;
   if(fftLength > top)
     fftLength = top;
-  size_t total = 0;
   for(levels = 0; levels < MAX_LEVELS && (k0 >> levels); ++levels){
     size_t j = levels;
     harmonics[j] = k0 >> j;
@@ -54,10 +55,9 @@ void AntialiasedWavetable::allocate(size_t size){
       len = fftLength;
     length[j] = len;
     scale[j] = len;
-    offset[j] = total;
-    total += length[j] + 1;
   }
-  tables = new float[total];
+  for(size_t j = levels; j-- > 0;) // the shortest first
+    table[j] = new float[length[j] + 1];
 }
 
 void AntialiasedWavetable::fft(float* x, size_t n){
@@ -142,7 +142,7 @@ void AntialiasedWavetable::build(size_t top){
       work[2 * (len - k) + 1] = spectrum[2 * k + 1] * g;
     }
     fft(work, len);
-    float* t = tables + offset[j];
+    float* t = table[j];
     for(size_t i = 0; i < len; ++i)
       t[i] = work[2 * i];
     t[len] = t[0];
@@ -177,11 +177,49 @@ void AntialiasedWavetableOscillator::silence(float* out, size_t n, float inc){
   }
 }
 
+// the missing level past the last, read as zeros by a scale of 0
+static const float zero[2] = {0, 0};
+
+static inline float pow2(int k){ // 2^k, k from -126 to 127
+  uint32_t bits = uint32_t(k + 127) << 23;
+  float x;
+  memcpy(&x, &bits, sizeof(x));
+  return x;
+}
+
+AntialiasedWavetableOscillator::Band
+AntialiasedWavetableOscillator::choose(const AntialiasedWavetable* t, float v){
+  // Level j is alias free up to v = 2^j. With v = m 2^e, m in [1/2, 1),
+  // level e is the brightest alias-free one; over the upper half octave, m
+  // from sqrt(1/2) to 1, it fades into level e + 1. e is read from the
+  // float's bits, as frexpf() gives it; NaN and infinity read as past the
+  // last level.
+  uint32_t bits;
+  memcpy(&bits, &v, sizeof(bits));
+  int e = int((bits >> 23) & 0xff) - 126;
+  size_t level = e > 0 ? e : 0;
+  size_t levels = t->levels;
+  Band c;
+  if(level >= levels)
+    return c;
+  c.a = t->table[level];
+  c.scaleA = t->scale[level];
+  if(level + 1 < levels){
+    c.b = t->table[level + 1];
+    c.scaleB = t->scale[level + 1];
+  }
+  c.down = pow2(-int(level));
+  c.lo = level ? bitsOf(pow2(int(level) - 1)) : 0;
+  c.span = bitsOf(pow2(int(level))) - c.lo;
+  c.mid = bitsOf(float(M_SQRT1_2) * pow2(int(level))); // exact
+  return c;
+}
+
 bool AntialiasedWavetableOscillator::setWavetable(FloatArray wavetable){
   if(own == NULL)
     own = new AntialiasedWavetable(maxTable);
   tables = own;
-  mipIncrement = -1;
+  forget();
   return own->setWavetable(wavetable);
 }
 
@@ -191,7 +229,7 @@ void AntialiasedWavetableOscillator::setTables(const AntialiasedWavetable* share
     own = NULL;
   }
   tables = shared;
-  mipIncrement = -1;
+  forget();
 }
 
 void AntialiasedWavetableOscillator::generate(FloatArray output){
@@ -202,16 +240,14 @@ void AntialiasedWavetableOscillator::generate(FloatArray output){
     return silence(out, n, inc);
   float m = fabsf(inc);
   checkGeneration();
-  if(m != mipIncrement){
-    choose(tables, mip, m);
-    mipIncrement = m;
-  }
-  if(mip.a == NULL) // silent: no levels, or |inc| at fs/2 or more
+  if(m != mipIncrement)
+    setMip(m);
+  if(band.a == NULL) // silent: no levels, or |inc| at fs/2 or more
     return silence(out, n, inc);
   // a is set only while |inc| < 1/2, so step() keeps the phase in [0, 1)
-  const float* ta = mip.a;
-  const float* tb = mip.b;
-  float sa = mip.scaleA, sb = mip.scaleB, f = mip.fade;
+  const float* ta = band.a;
+  const float* tb = band.b;
+  float sa = band.scaleA, sb = band.scaleB, f = fade;
   float p = phase;
   if(f == 0){
     for(size_t i = 0; i < n; ++i){
@@ -246,27 +282,46 @@ void AntialiasedWavetableOscillator::generate(FloatArray output, FloatArray fm){
     }
     return;
   }
+  if(n == 0)
+    return;
   checkGeneration();
-  Mip c = mip;
-  float last = mipIncrement;
+  // The band in locals, so that the stores to out[] can't make the loop
+  // reload it; a new band only when the increment leaves this one.
+  const AntialiasedWavetable* t = tables;
+  const float twoK0 = t->twoK0;
+  Band c = band;
+  if(c.b == NULL) // read() takes 0 for the missing level: so do the zeros
+    c.b = zero;
   float base = incr;
   float p = phase;
+  float m = 0, v = 0;
   for(size_t i = 0; i < n; ++i){
     float inc = base + mod[i];
-    float m = fabsf(inc);
-    if(m != last){
-      choose(tables, c, m);
-      last = m;
+    m = fabsf(inc);
+    v = twoK0 * m;
+    uint32_t bits = bitsOf(v);
+    if(bits - c.lo >= c.span){ // not in the band, as inBand()
+      c = choose(t, v);
+      if(c.a == NULL){
+        out[i] = 0;
+        p = wrap(p + inc);
+        continue;
+      }
+      if(c.b == NULL)
+        c.b = zero;
     }
-    if(c.a){
-      out[i] = read(c, p);
-      p = step(p, inc);
-    }else{
-      out[i] = 0;
-      p = wrap(p + inc);
-    }
+    // as read(c, fadeAt(c, v), p): the crossfade is above 0 just where v
+    // is above sqrt(1/2) 2^j, and in the band it stays below 1
+    float y = lookup(c.a, c.scaleA, p);
+    if(bits > c.mid)
+      y += rawFade(c, v) * (lookup(c.b, c.scaleB, p) - y);
+    out[i] = y;
+    p = step(p, inc);
   }
-  mip = c;
-  mipIncrement = last;
+  if(c.b == zero)
+    c.b = NULL;
+  band = c;
+  fade = fadeAt(c, v);
+  mipIncrement = m;
   phase = p;
 }

@@ -252,6 +252,48 @@ public:
       FloatArray::destroy(fm);
     }
     {
+      TEST("fm through every level and past fs/2, a block as single samples");
+      // the increment sweeps exponentially from 1e-5 to 0.7 cycles a sample
+      // and back, then negative: every level, the last one's fade to
+      // silence, the silent band above fs/2, and the way back
+      FloatArray fm = FloatArray::create(N);
+      for(size_t i = 0; i < N; ++i){
+        float x = i < N / 2 ? float(i) / (N / 2) : float(N - i) / (N / 2);
+        fm[i] = 1e-5f * powf(0.7f / 1e-5f, x) * (i % 1024 < 900 ? 1 : -1);
+      }
+      FloatArray single = FloatArray::create(N);
+      const size_t lens[] = {256, 2048};
+      for(size_t len : lens){
+        FloatArray table = saw(len);
+        AntialiasedWavetableOscillator osc(SR, table);
+        osc.setFrequency(0);
+        for(size_t k = 0; k < N; k += 32){
+          FloatArray block(render.getData() + k, 32);
+          osc.generate(block, FloatArray(fm.getData() + k, 32));
+        }
+        osc.reset();
+        for(size_t i = 0; i < N; ++i)
+          single[i] = osc.generate(fm[i]);
+        float diff = 0;
+        for(size_t i = 0; i < N; ++i)
+          diff = max(diff, fabsf(single[i] - render[i]));
+        CHECK_EQUAL(diff, 0.0f);
+        // silent above fs/2, and heard again below it
+        size_t silent = 0, heard = 0;
+        for(size_t i = 0; i < N; ++i){
+          if(fabsf(fm[i]) >= 0.5f)
+            silent += render[i] == 0;
+          else if(render[i] != 0)
+            heard++;
+        }
+        CHECK(silent > 100);
+        CHECK(heard > N / 2);
+        FloatArray::destroy(table);
+      }
+      FloatArray::destroy(single);
+      FloatArray::destroy(fm);
+    }
+    {
       TEST("voices share one table set");
       FloatArray table = saw(2048);
       AntialiasedWavetable* tables = AntialiasedWavetable::create(table);
