@@ -36,6 +36,13 @@
  * For a table that changes every block, or a unipolar table played as an
  * LFO, InterpolatingWavetableOscillator reads the wavetable itself.
  *
+ * Each level is allocated on its own, the shortest first: where the heap
+ * begins with small fast RAM (on an OWL1, 32 kB of CCM, then what the patch
+ * leaves of PATCHRAM, then the external SRAM), the short levels, which every
+ * note above about 100 Hz plays, land there, and only the longest ones may
+ * go to slower memory. One block for all the levels of a 2048-sample
+ * wavetable, 67 kB, would not fit an OWL1's internal RAM at all.
+ *
  * Building allocates when the wavetable's length, rounded up to a power of
  * two, differs from the last one's, and needs, while it runs, FFT scratch
  * space of 12 bytes per sample of the longest level plus 4 per source
@@ -58,11 +65,10 @@ private:
   size_t levels = 0;
   size_t harmonics[MAX_LEVELS]; // K_j
   size_t length[MAX_LEVELS];    // L_j
-  size_t offset[MAX_LEVELS];    // of level j in tables; each level ends with a guard sample
+  float* table[MAX_LEVELS] = {}; // L_j + 1 samples, the last a guard sample
   float scale[MAX_LEVELS];      // L_j, as the oscillator multiplies the phase by it
   float twoK0 = 0;              // 2 K_0, as the oscillator multiplies |dt| by it
   uint32_t generation = 0;      // counts builds, so oscillators see a rebuild
-  float* tables = NULL;
   float* work = NULL;     // fftLength complex, interleaved
   float* twiddle = NULL;  // fftLength / 2 complex, exp(-2 pi i k / fftLength)
   float* spectrum = NULL; // harmonics 1 to capacity / 2 - 1 of the source, complex
@@ -124,7 +130,7 @@ public:
   FloatArray getTable(size_t j) const {
     if(j >= levels)
       return FloatArray();
-    return FloatArray(tables + offset[j], length[j]);
+    return FloatArray(table[j], length[j]);
   }
   static AntialiasedWavetable* create(FloatArray wavetable, size_t maxTable = DEFAULT_MAX_TABLE){
     return new AntialiasedWavetable(wavetable, maxTable);
@@ -163,57 +169,74 @@ private:
   size_t maxTable;
   AntialiasedWavetable* own = NULL;           // built by setWavetable()
   const AntialiasedWavetable* tables = NULL;  // played: own, or shared
-  /** A mip choice: table a alone, or a crossfaded into b by fade (b NULL
-   * past the last level); a NULL is silence */
-  struct Mip {
+  /**
+   * The mip level for a band of v = 2 K_0 |dt|: level j plays v in
+   * [2^(j-1), 2^j) (level 0 from 0), alone over the band's lower half
+   * octave and crossfaded into level j + 1 (b, NULL past the last level)
+   * over the upper half. a NULL is the silent band past the last level,
+   * which holds no v, so that each sample there is chosen again. The band
+   * holds v whose bits are from lo to lo + span, excluded.
+   */
+  struct Band {
     const float* a = NULL;
     const float* b = NULL;
     float scaleA = 0, scaleB = 0;
-    float fade = 0;
+    float down = 0;        // 2^-j: v times down is the mantissa in [1/2, 1)
+    uint32_t lo = 0;
+    uint32_t span = 0;     // 0 until chosen
+    uint32_t mid = 0;      // the bits of sqrt(1/2) 2^j: above it, the crossfade
   };
-  Mip mip;                 // for mipIncrement
+  Band band;               // for mipIncrement
+  float fade = 0;          // for mipIncrement
   float mipIncrement = -1;
   uint32_t mipGeneration = 0;
 
-  /** The choice for a phase increment of inc cycles (inc >= 0) */
-  static void choose(const AntialiasedWavetable* t, Mip& c, float inc){
-    size_t levels = t->levels;
-    c.a = c.b = NULL;
-    c.fade = 0;
-    if(levels == 0)
-      return;
-    // Level j is alias free up to v = 2 K_0 inc = 2^j. With v = m 2^e,
-    // m in [1/2, 1), level e is the brightest alias-free one; over the
-    // upper half octave, m from sqrt(1/2) to 1, it fades into level e + 1.
-    // e and m are read from the float's bits, as frexpf() gives them.
-    float v = t->twoK0 * inc;
+  /** The band holding v (v >= 0, or NaN for silence) */
+  static Band choose(const AntialiasedWavetable* t, float v);
+
+  static inline uint32_t bitsOf(float x){
     uint32_t bits;
-    memcpy(&bits, &v, sizeof(bits));
-    int e = int((bits >> 23) & 0xff) - 126;
-    size_t level = 0;
-    if(e >= 0){
-      level = e;
-      if(level >= levels)
-        return;
-      bits = (bits & 0x807fffff) | (126u << 23);
-      float m;
-      memcpy(&m, &bits, sizeof(m));
-      c.fade = clamp((m - float(M_SQRT1_2)) * float(1 / (1 - M_SQRT1_2)), 0.0f, 1.0f);
-    }
-    c.a = t->tables + t->offset[level];
-    c.scaleA = t->scale[level];
-    if(level + 1 < levels){
-      c.b = t->tables + t->offset[level + 1];
-      c.scaleB = t->scale[level + 1];
-    }
+    memcpy(&bits, &x, sizeof(bits));
+    return bits;
+  }
+
+  /** v (not negative, or NaN) in band c. Non-negative floats order as
+   * their bits do, so one unsigned compare tests both ends. */
+  static inline bool inBand(const Band& c, float v){
+    return bitsOf(v) - c.lo < c.span;
+  }
+
+  /** The crossfade into level b at v in band c, before clamping: up to 0
+   * over the lower half octave */
+  static inline float rawFade(const Band& c, float v){
+    float m = v * c.down; // exact: a power of two
+    return (m - float(M_SQRT1_2)) * float(1 / (1 - M_SQRT1_2));
+  }
+
+  static inline float fadeAt(const Band& c, float v){
+    return clamp(rawFade(c, v), 0.0f, 1.0f);
+  }
+
+  void forget(){
+    mipIncrement = -1;
+    band.span = 0;
   }
 
   /** Forgets the choice if the tables were rebuilt since it was made */
   void checkGeneration(){
     if(tables->generation != mipGeneration){
       mipGeneration = tables->generation;
-      mipIncrement = -1;
+      forget();
     }
+  }
+
+  /** The level and crossfade for a phase increment of inc cycles (inc >= 0) */
+  void setMip(float inc){
+    float v = tables->twoK0 * inc;
+    if(!inBand(band, v))
+      band = choose(tables, v);
+    fade = fadeAt(band, v);
+    mipIncrement = inc;
   }
 
   static inline float lookup(const float* t, float scale, float p){
@@ -223,12 +246,12 @@ private:
     return t[i] + fr * (t[i + 1] - t[i]);
   }
 
-  /** Choice c at phase p, c.a not NULL */
-  static inline float read(const Mip& c, float p){
+  /** Band c at phase p with crossfade f, c.a not NULL */
+  static inline float read(const Band& c, float f, float p){
     float y = lookup(c.a, c.scaleA, p);
-    if(c.fade > 0){
+    if(f > 0){
       float d = c.b ? lookup(c.b, c.scaleB, p) : 0;
-      y += c.fade * (d - y);
+      y += f * (d - y);
     }
     return y;
   }
@@ -238,22 +261,23 @@ private:
       return 0;
     inc = fabsf(inc);
     checkGeneration();
-    if(inc != mipIncrement){
-      choose(tables, mip, inc);
-      mipIncrement = inc;
-    }
-    return mip.a ? read(mip, phase) : 0;
+    if(inc != mipIncrement)
+      setMip(inc);
+    return band.a ? read(band, fade, phase) : 0;
   }
 
   /** p advanced by inc, |inc| < 1, in [0, 1) */
   static inline float step(float p, float inc){
     p += inc;
-    if(p >= 1){
-      p -= 1;
-    }else if(p < 0){
-      p += 1;
-      if(p >= 1) // a tiny negative phase rounds up to 1
-        p = 0;
+    // one unsigned compare: below the bits of 1.0f are exactly [0, 1)
+    if(bitsOf(p) >= 0x3f800000u){
+      if(p >= 1){
+        p -= 1;
+      }else if(p < 0){
+        p += 1;
+        if(p >= 1) // a tiny negative phase rounds up to 1
+          p = 0;
+      }
     }
     return p;
   }

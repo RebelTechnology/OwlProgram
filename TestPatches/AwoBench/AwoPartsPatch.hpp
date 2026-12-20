@@ -4,6 +4,7 @@
 #include "Patch.h"
 #include "message.h"
 #include "WavetableOscillator.h"
+#include "AwoBench.h"
 
 /**
  * Where AntialiasedWavetableOscillator's cycles go, one part at a time: each
@@ -15,12 +16,14 @@
  *   <N-1>/<N> tab256 <address> tab2048 <address>
  *   <N>/<N> bs <block>
  *
- * The 256-sample saw's tables (19 kB) are built first and land in internal
- * RAM; the 2048-sample saw's (67 kB) after them, which on an OWL1 is the
- * external SRAM (the addresses show it). At 110 Hz both play a level with
- * harmonics 1 to 128 in a 2048-sample table, and at 160 Hz both crossfade
- * that level into the next (1024 samples), so a part costs the same in both
- * sets but for the RAM it reads.
+ * The 256-sample saw's tables (19 kB) are built first, the 2048-sample
+ * saw's (67 kB) after them; each level is its own allocation, the shortest
+ * first, so on an OWL1 the levels played here land in internal RAM and only
+ * the longest levels of the 2048-sample set may go to the external SRAM
+ * (the addresses, of the level played at 110 Hz, show it). At 110 Hz both
+ * play a level with harmonics 1 to 128 in a 2048-sample table, and at 160 Hz
+ * both crossfade that level into the next (1024 samples), so a part costs
+ * the same in both sets but for the RAM it reads.
  *
  * - one256, one2048: one level, 110 Hz
  * - fade256, fade2048: a crossfade, 160 Hz
@@ -81,8 +84,8 @@ class AwoPartsPatch : public Patch {
         t.add(msg_itoa((int)last[k].min, 10));
       }
     }else if(k == PARTS){
-      t.add("tab256 "); t.add(msg_itoa((int)(uintptr_t)tab256->getTable(0).getData(), 16));
-      t.add(" tab2048 "); t.add(msg_itoa((int)(uintptr_t)tab2048->getTable(0).getData(), 16));
+      t.add("tab256 "); t.add(msg_itoa((int)(uintptr_t)AwoBench::playedTable(tab256, 110, getSampleRate()), 16));
+      t.add(" tab2048 "); t.add(msg_itoa((int)(uintptr_t)AwoBench::playedTable(tab2048, 110, getSampleRate()), 16));
     }else{
       t.add("bs "); t.add(msg_itoa(getBlockSize(), 10));
     }
