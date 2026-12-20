@@ -25,7 +25,8 @@
  *   filters      line i's filter is designed for m_i samples: its gain at
  *                every band gives that band's T60 within 0.2%
  *   fresh        a new FDN, every filter type, renders as one whose ramps
- *                have run out, to the bit
+ *                have run out, to the bit: the correctors start at their
+ *                design, not ramping from flat
  *   blocks       block size, in-place and mono vs stereo leave the output
  *                unchanged
  *   staged       a redesign while running takes one stage per process()
@@ -305,8 +306,12 @@ public:
       ThreeBandT60Filter::destroy(r);
     }
 
-    // it renders and decays
+    // the corrector's ends, as with the shelf
     F* s = F::create(SR, t60);
+    float lo = s->getCorrector(0)->getMagnitude(0) * s->getCorrectorGain();
+    float hi = s->getCorrector(0)->getMagnitude(SR / 2) * s->getCorrectorGain();
+    CHECK_CLOSE(20 * log10f(lo), (float)(10 * log10(energy(s, t60[5]) / energy(s, t60[0]))), 0.01f);
+    CHECK_CLOSE(20 * log10f(hi), (float)(10 * log10(energy(s, t60[5]) / energy(s, t60[9]))), 0.01f);
     float y[4800];
     impulse(s, 4800, y);
     CHECK(stored(s) > 0 && stored(s) < 1);
@@ -324,7 +329,10 @@ public:
     FDN<N, A>* fresh = FDN<N, A>::create(SR, t60);
     FDN<N, A>* settled = FDN<N, A>::create(SR, t60);
     impulse(settled, 2 * T60Filter::DEFAULT_RAMP, NULL, false);
+    CHECK(!settled->getCorrector(0)->isRamping());
     settled->reset();
+    CHECK(!fresh->getCorrector(0)->isRamping());
+    CHECK(!fresh->getCorrector(1)->isRamping());
     impulse(fresh, n, a);
     impulse(settled, n, b);
     float worst = 0;
@@ -492,10 +500,12 @@ public:
     int d[8];
     scaled<8>(1.02f, d);
     const float before = f->getFilter(0)->getMagnitude(1000);
+    const float gain = f->getCorrectorGain();
     f->setDelays(d, false);
     CHECK(f->isFading());
     CHECK_EQUAL(f->getDelay(0), d[0]);
     CHECK(f->getFilter(0)->getMagnitude(1000) == before);
+    CHECK(f->getCorrectorGain() == gain);
     // a kept change waiting behind a redesigning one still redesigns
     f->setDelays(FDN<8>::getDefaultDelays());
     f->setDelays(d, false);
@@ -550,6 +560,7 @@ public:
     // one setT60(): a stage per call, nothing designed in the setter's
     float y[32];
     const float before = a->getFilter(0)->getMagnitude(1000);
+    const float gain = a->getCorrectorGain();
     a->setT60(other);
     b->setT60(other);
     CHECK(a->isStaging());
@@ -562,12 +573,12 @@ public:
     CHECK(a->getFilter(0)->getMagnitude(1000) != before);
     for(size_t s = 1; s < STAGES; ++s){
       CHECK(a->isStaging());
-      // the lines' stages, then the decay gains'
-      if(s < N){
-        CHECK(!sameDesign(a, b));
-      }
+      CHECK(!sameDesign(a, b));
       impulse(a, 32, NULL, false);
       impulse(b, 32, NULL, false);
+      if(s < N){
+        CHECK(a->getCorrectorGain() == gain);
+      }
     }
     CHECK(!a->isStaging());
     CHECK(sameDesign(a, b));
@@ -578,6 +589,7 @@ public:
     for(size_t r = 0; r < STAGES; ++r){
       // and while it moves, the last stages still take its changes
       const float line = a->getFilter(N - 1)->getMagnitude(1000);
+      const float corrector = a->getCorrector(1)->getMagnitude(1000);
       for(size_t s = 0; s < 2 * STAGES + r; ++s){
         float t[BANDS];
         for(size_t k = 0; k < BANDS; ++k)
@@ -588,6 +600,7 @@ public:
         impulse(b, 32, NULL, false);
       }
       CHECK(a->getFilter(N - 1)->getMagnitude(1000) != line);
+      CHECK(a->getCorrector(1)->getMagnitude(1000) != corrector);
       for(size_t s = 1; s < STAGES; ++s){
         CHECK(a->isStaging());
         impulse(a, 32, NULL, false);

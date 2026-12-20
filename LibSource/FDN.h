@@ -9,6 +9,7 @@
 #include "Mixer.h"
 #include "T60Filter.h"
 #include "DspHelpers.h"
+#include "FDNToneCorrector.h"
 
 /**
  * A feedback delay network of N lines (Jot & Chaigne 1991): line i delays
@@ -16,7 +17,7 @@
  * N x N matrix mixes the filtered outputs, and the input, scaled by the
  * input gains b, is added before they go back into the lines:
  *
- *   y_i(n) = h_i * s_i(n - m_i),   s(n) = A y(n) + b x(n),   out(n) = c^T y(n)
+ *   y_i(n) = h_i * s_i(n - m_i),   s(n) = A y(n) + b x(n),   out(n) = T * (c^T y(n))
  *
  * Attenuation is the T60Filter design of every line, set from octave band
  * T60 targets: line i gets the gain -60 m_i / (fs T60(f)) dB per pass, so
@@ -24,21 +25,27 @@
  * ShelfT60Filter, ThreeBandT60Filter or TwoStageT60Filter; the default is
  * the two-stage, the one accurate at every band).
  *
- * Lossless mode bypasses the attenuation filters: with an orthogonal matrix the energy stored in the lines then holds to
+ * The tone corrector T (FDNToneCorrector.h) undoes the colour the
+ * attenuation gives, so that the energy of every octave matches that of
+ * the 1 kHz octave. setToneCorrection(false) leaves it out (and saves two
+ * filters' cost).
+ *
+ * Lossless mode bypasses the attenuation filters and the tone corrector:
+ * with an orthogonal matrix the energy stored in the lines then holds to
  * float rounding (an infinite reverb). The matrix is a Mixer (Hadamard by
  * default; any MixerType, a circulant with phases set by setCirculantPhases,
  * or a dense matrix loaded with setMatrix(const float*)).
  *
  * Freeze and hold (processHeld; Freeze.h): a hold gain s per sample, in
- * [0, 1], blends each line's filtered output y with its input x, as
- * (1 - s) y + s x: s = 0 is
+ * [0, 1], blends each line's filtered output y with its input x, and the
+ * corrected output with the uncorrected, as (1 - s) y + s x: s = 0 is
  * process(), to the bit, and s = 1 is lossless mode, to the bit, with the
  * filters still running so that a release picks up from their state. With
  * |H| <= 1, |(1 - s) H + s| <= 1, so the loop stays passive through the
  * fade, and a Freeze's hold gains move it from the design's decay to an
  * infinite one per sample, with no redesign. The input gain (FREEZE_MODE_FREEZE
  * mutes the input) is the caller's, on the input. It costs a copy and a
- * blend per line and sample.
+ * blend per line and sample, and the corrector's in chunks of CHUNK.
  * setDecayScale(scale) shortens every decay with no redesign either: an
  * extra broadband gain per line, ramped, for a ducked or level-dependent
  * decay; at 1 (the default) the lines take no extra multiply.
@@ -59,16 +66,16 @@
  * the Hadamard matrix spreads the input over every line on the first pass;
  * the two output patterns are orthogonal (decorrelated left and right).
  *
- * Changes: setT60() redesigns every line filter (for the
+ * Changes: setT60() redesigns every line filter and the corrector (for the
  * two-stage, about 400 log10f and three 10 x 10 solves each: on a parameter
  * change, not every block); the coefficients then ramp over the filters'
- * ramp length (setRampLength, default 1024 samples). create() leaves
- * every filter at its design,
+ * ramp length (setRampLength, default 1024 samples), and so does the
+ * corrector's make-up gain. create() leaves every filter at its design,
  * with no ramp. Once the FDN runs, a redesign, whether a
- * setter's or one that a fade's end starts inside process(), is staged
- * over the next N + 1 process() calls, one filter (or the decay gains) per
- * call (setStagedUpdate(), on by default): at N = 16, 17 calls, 11 ms at
- * block 32, before the last filter starts its ramp. On the host, the worst block
+ * setter's or one that a fade's end starts inside process(), is staged over the next N + 3 process()
+ * calls, one filter (or the corrector's T60s) per call
+ * (setStagedUpdate(), on by default): at N = 16, 19 calls, 13 ms at block
+ * 32, before the last filter starts its ramp. On the host, the worst block
  * of a two-stage FDN<16> while its T60s or delays move falls from about
  * 260 to 50 us, the steady block's 27 us plus a stage (FDNBench). One
  * stage is one filter's whole design, which for designs past 0 dB at a
@@ -90,8 +97,8 @@
  * to end (only the latest is kept). Fading costs a second read and a blend
  * per line, besides the redesign; a fade length of 0, or an FDN that has
  * not run since create() or reset(), takes the new delays at once.
- * setDelays(samples, false) fades the same way but keeps the filter
- * design: no redesign cost, and each line's T60 is then off by
+ * setDelays(samples, false) fades the same way but keeps the filter and
+ * corrector design: no redesign cost, and each line's T60 is then off by
  * the relative change of its delay (a 2% move, 2%) until the next setT60()
  * or setDelays(samples), which design for the delays then set.
  *
@@ -101,7 +108,7 @@
  *
  * Memory: line i takes the next power of two above m_i floats (the default
  * delays at 48 kHz: 48, 80 and 116 kB at N = 4, 8, 16, which land in SDRAM;
- * twice that at 96 kHz); the two-stage filters 2.2 kB each (N of them),
+ * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them),
  * 1.3 kB of design state with setSlicedDesign(),
  * and the scratch (N + 1) * CHUNK floats; the object holds N^2
  * floats for a dense matrix (1 kB at N = 16). create() allocates the FDN object
@@ -115,11 +122,14 @@ class FDN : public SignalProcessor {
 public:
   static constexpr size_t BANDS = T60Filter::BANDS;
   static constexpr size_t CHUNK = 32;
-  /** The 1 kHz band, setDecayScale()'s reference */
+  /** The corrector's reference band, 1 kHz, whose level it keeps */
   static constexpr size_t REFERENCE_BAND = 5;
+  /** The T60 range the corrector designs for (FDNToneCorrector) */
+  static constexpr float CORRECTOR_MAX_T60 = FDNToneCorrector::MAX_T60;
+  static constexpr float MIN_T60 = FDNToneCorrector::MIN_T60;
   static constexpr size_t DEFAULT_FADE = 1024;
-  /** A staged redesign's stages, one per process() call: the lines, then the decay gains */
-  static constexpr size_t STAGES = N + 1;
+  /** A staged redesign's stages, one per process() call: the lines, the corrector's T60s and gains, its two filters */
+  static constexpr size_t STAGES = N + 3;
 
   /** The default delays at 48 kHz */
   static const int* getDefaultDelays(){
@@ -162,6 +172,7 @@ private:
   float sr;
   DelayLine<NO_INTERPOLATION>* lines[N];
   Attenuation* filters[N];
+  Attenuation* corrector[2];
   /** The delays read, the outgoing ones while fading */
   int delays[N];
   /** The delays set: the incoming ones while fading */
@@ -184,10 +195,13 @@ private:
   float dense[N * N];
   bool hasDense = false;
   bool lossless = false;
+  bool correcting = true;
   float* scratch;
   float* bufs[N];
   /** The incoming read while fading */
   float* fadeBuf;
+  /** The corrector's make-up gain */
+  FDNToneCorrector tone;
   size_t ramp = T60Filter::DEFAULT_RAMP;
   /** Whether the pending change redesigns the filters */
   bool pendingRedesign = true;
@@ -195,10 +209,13 @@ private:
   bool fadeDesigned = true;
   /**
    * The staged redesign (setStagedUpdate()): the stage the next process()
-   * call takes, and how many stages are left
+   * call takes, how many stages are left, and the corrector's T60s, valid
+   * while correctorFresh (designed since the latest change)
    */
   bool staged = true;
   size_t stageNext = 0, stageLeft = 0;
+  bool correctorFresh = true;
+  float correctorT60[BANDS];
   /**
    * Sliced stages (setSlicedDesign()): the two-stage design's working
    * state, NULL while off, and the filter whose design is in progress
@@ -227,6 +244,12 @@ private:
   static Attenuation* makeFilter(F*, float sr, float delay, const float* bands){
     return F::create(sr, delay, bands[0], bands[BANDS - 1]);
   }
+  // The correctors sit outside the loop, so they may rise above 0 dB
+  static void unlimit(TwoStageT60Filter* f){
+    f->setLimit(false);
+  }
+  template<class F>
+  static void unlimit(F*){}
   static void design(TwoStageT60Filter* f, const float* bands, float delay){
     f->setT60(bands, delay);
   }
@@ -257,6 +280,20 @@ private:
   template<class F>
   static bool designStep(F*, size_t){
     return true;
+  }
+
+  /**
+   * The corrector's octave T60s into t (FDNToneCorrector::design), from the
+   * energy of every line; returns the make-up amplitude
+   */
+  float correctorDesign(float* t) const {
+    float e[BANDS];
+    for(size_t k = 0; k < BANDS; ++k){
+      e[k] = 0;
+      for(size_t i = 0; i < N; ++i)
+        e[k] += FDNToneCorrector::lineEnergy(t60s[k], loopDelay(i), sr);
+    }
+    return FDNToneCorrector::design(e, REFERENCE_BAND, t);
   }
 
   /** Design line i's filter: a two-stage filter's design begun with work, to take in slices, if work is set */
@@ -322,6 +359,13 @@ private:
       a[n] = s[n] >= 1.0f ? dry[n] : s[n] > 0 ? a[n] + s[n] * (dry[n] - a[n]) : a[n];
   }
 
+  /** The decay gains, the corrector's T60s and its make-up gain, for the parameters now */
+  void designCorrectorGains(bool snap){
+    updateDecay(snap);
+    tone.setGain(correctorDesign(correctorT60), ramp, snap);
+    correctorFresh = true;
+  }
+
   /**
    * Design every filter for the parameters now; staged once running, unless
    * snap: stageStep() then takes the stages over the next process() calls
@@ -331,6 +375,7 @@ private:
       // the stages go on round from where they are, so a change in every
       // call still reaches each of them every STAGES calls
       stageLeft = STAGES;
+      correctorFresh = false;
       return;
     }
     // every design here is at once, and drops any sliced one in progress
@@ -338,7 +383,9 @@ private:
     slicing = NULL;
     for(size_t i = 0; i < N; ++i)
       designLine(i);
-    updateDecay(snap);
+    designCorrectorGains(snap);
+    for(size_t c = 0; c < 2; ++c)
+      design(corrector[c], correctorT60, sr);
   }
 
   /** A sliced stage's work units for a call of len samples */
@@ -347,10 +394,13 @@ private:
   }
 
   /**
-   * One stage of a staged redesign: line filter s for s < N, then the decay
-   * gains. Sliced, a filter's design takes budget units of each call until
-   * it is done; a change during it leaves it to finish, and the stages that
-   * follow come round to its filter again.
+   * One stage of a staged redesign: line filter s for s < N, then the
+   * corrector's T60s and the gains, then each corrector, which first takes
+   * the T60s again if a change came after them. Sliced, a filter's design
+   * takes budget units of each call until it is done (a corrector's starts
+   * in the call after its T60s, if they were taken again); a change during
+   * it leaves it to finish, and the stages that follow come round to its
+   * filter again.
    */
   void stageStep(size_t budget){
     if(slicing){
@@ -361,13 +411,25 @@ private:
     const size_t s = stageNext;
     stageNext = s + 1 == STAGES ? 0 : s + 1;
     --stageLeft;
-    if(s == N){
-      updateDecay(false);
-      return;
+    Attenuation* f;
+    if(s < N){
+      designLine(s, sliceWork);
+      f = filters[s];
+    }else{
+      const bool fresh = correctorFresh;
+      if(!fresh)
+        designCorrectorGains(false);
+      if(s == N)
+        return;
+      f = corrector[s - N - 1];
+      beginDesign(f, correctorT60, sr, sliceWork);
+      if(!fresh && sliceWork){
+        slicing = f;
+        return;
+      }
     }
-    designLine(s, sliceWork);
-    if(sliceWork && !designStep(filters[s], budget))
-      slicing = filters[s];
+    if(sliceWork && !designStep(f, budget))
+      slicing = f;
   }
 
   /** The stages left, at once */
@@ -488,6 +550,30 @@ private:
       processChunk(x, left + n, stereo ? right + n : NULL, k, s ? s + n : NULL);
       n += k;
     }
+    if(!lossless && correcting){
+      if(s){
+        // the corrected output blended with the uncorrected as the lines are
+        float dl[CHUNK], dr[CHUNK];
+        for(size_t n = 0; n < len; n += CHUNK){
+          const size_t k = min(CHUNK, len - n);
+          memcpy(dl, left + n, k * sizeof(float));
+          corrector[0]->process(left + n, left + n, k);
+          if(stereo){
+            memcpy(dr, right + n, k * sizeof(float));
+            corrector[1]->process(right + n, right + n, k);
+          }
+          tone.applyGain(left + n, stereo ? right + n : NULL, k);
+          hold(left + n, dl, s + n, k);
+          if(stereo)
+            hold(right + n, dr, s + n, k);
+        }
+      }else{
+        corrector[0]->process(left, left, len);
+        if(stereo)
+          corrector[1]->process(right, right, len);
+        tone.applyGain(left, stereo ? right : NULL, len);
+      }
+    }
   }
 
   FDN(float sr, const float* bands): sr(sr) {
@@ -540,7 +626,7 @@ public:
     setDelays(samples, true);
   }
   /**
-   * As setDelays(samples), redesigning the filters only
+   * As setDelays(samples), redesigning the filters and the corrector only
    * if redesign: a small move can keep the design for the old delays
    */
   void setDelays(const int* samples, bool redesign){
@@ -624,7 +710,7 @@ public:
   void setCirculantPhases(const float* phases){
     mixer.setCirculantPhases(phases);
   }
-  /** Bypass the attenuation filters */
+  /** Bypass the attenuation filters and the tone corrector */
   void setLossless(bool value){
     lossless = value;
   }
@@ -640,7 +726,8 @@ public:
    * every band's decay rate: a band of T60 T then decays in
    * 1 / (1 / T + (1 / scale - 1) / T60(1 kHz)). The gains ramp over the
    * ramp length from where they are, cost N exp10f per call and a multiply
-   * per line and sample while not 1; the line filters keep their design. Values above 1 are 1, below 1e-3 1e-3.
+   * per line and sample while not 1; the line filters and the tone
+   * corrector keep their design. Values above 1 are 1, below 1e-3 1e-3.
    */
   void setDecayScale(float scale){
     decayScale = max(1e-3f, min(scale, 1.0f));
@@ -650,10 +737,19 @@ public:
     return decayScale;
   }
 
+  /** Switch the tone corrector (on by default) */
+  void setToneCorrection(bool value){
+    correcting = value;
+  }
+  bool isToneCorrection() const {
+    return correcting;
+  }
+
   /**
    * Spread a redesign made while running over the process() calls that
    * follow, one of STAGES per call (on, the default): each line filter,
-   * then the decay gains. A change during the stages restarts the count but not the
+   * then the corrector's T60s with its make-up and decay gains, then each
+   * corrector. A change during the stages restarts the count but not the
    * order, so every filter takes the latest parameters within STAGES calls
    * however often they move, and the stages end at the design one call
    * would give. Before the first process() after create() or reset(), a
@@ -710,10 +806,19 @@ public:
     ramp = samples;
     for(size_t i = 0; i < N; ++i)
       filters[i]->setRampLength(samples);
+    corrector[0]->setRampLength(samples);
+    corrector[1]->setRampLength(samples);
   }
 
   Attenuation* getFilter(size_t i){
     return filters[i];
+  }
+  Attenuation* getCorrector(size_t channel){
+    return corrector[channel];
+  }
+  /** The corrector's make-up gain (target) */
+  float getCorrectorGain() const {
+    return tone.getGain();
   }
   DelayLine<NO_INTERPOLATION>* getDelayLine(size_t i){
     return lines[i];
@@ -738,6 +843,8 @@ public:
       lines[i]->clear();
       filters[i]->reset();
     }
+    corrector[0]->reset();
+    corrector[1]->reset();
     updateDecay(true);
   }
 
@@ -760,8 +867,8 @@ public:
   }
   /**
    * As process(in, out, len), the loop held by hold, len gains in [0, 1]
-   * (Freeze::getHoldGains): each line's filtered output y blends with what
-   * it filters, x, as (1 - s) y + s x; NULL is
+   * (Freeze::getHoldGains): each line's filtered output y and the corrected
+   * output blend with what they filter, x, as (1 - s) y + s x; NULL is
    * process(). hold may be in unless in is out; never an output.
    */
   void processHeld(const float* in, float* out, const float* hold, size_t len){
@@ -777,15 +884,22 @@ public:
    * delays), designed for the octave T60s `bands` (NULL: 2 s everywhere)
    */
   static FDN<N, Attenuation>* create(float sr, const float* bands = NULL, size_t maxDelay = 0){
-    float t[BANDS];
-    for(size_t k = 0; k < BANDS; ++k)
+    float t[BANDS], c[BANDS];
+    for(size_t k = 0; k < BANDS; ++k){
       t[k] = bands ? bands[k] : 2.0f;
+      c[k] = INFINITY;
+    }
     // what every sample touches first, the long lines last
     FDN<N, Attenuation>* obj = new FDN<N, Attenuation>(sr, t);
     for(size_t i = 0; i < N; ++i)
       obj->filters[i] = makeFilter((Attenuation*)NULL, sr, (float)obj->delays[i], t);
-    // the first design applies at once: there is no output yet to keep continuous
+    for(size_t ch = 0; ch < 2; ++ch)
+      obj->corrector[ch] = makeFilter((Attenuation*)NULL, sr, sr, c);
+    // the first design applies at once, the correctors' from flat included:
+    // there is no output yet to keep continuous
     obj->setRampLength(0);
+    for(size_t ch = 0; ch < 2; ++ch)
+      unlimit(obj->corrector[ch]);
     obj->scratch = new float[(N + 1) * CHUNK];
     obj->fadeBuf = obj->scratch + N * CHUNK;
     for(size_t i = 0; i < N; ++i){
@@ -801,6 +915,8 @@ public:
       DelayLine<NO_INTERPOLATION>::destroy(obj->lines[i]);
       Attenuation::destroy(obj->filters[i]);
     }
+    Attenuation::destroy(obj->corrector[0]);
+    Attenuation::destroy(obj->corrector[1]);
     delete[] obj->scratch;
     delete obj->sliceWork;
     delete obj;

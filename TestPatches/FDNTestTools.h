@@ -61,6 +61,17 @@ struct FDNTestTools {
     return memcmp(a->getCoefficients(), b->getCoefficients(), 6 * sizeof(float)) == 0;
   }
 
+  // the energy the loop returns at a band: mean of g^2 / (1 - g^2) over the lines
+  template<size_t N, class A>
+  static double energy(FDN<N, A>* f, float t60){
+    double e = 0;
+    for(size_t i = 0; i < N; ++i){
+      double g2 = pow(10, -6.0 * f->getDelay(i) / (SR * t60));
+      e += g2 / (1 - g2);
+    }
+    return e / N;
+  }
+
   // a random orthogonal matrix, row-major: Givens rotations of every pair, in double
   template<size_t M>
   static void randomOrthogonal(float* m, uint32_t seed){
@@ -82,15 +93,17 @@ struct FDNTestTools {
       m[i] = (float)q[i];
   }
 
-  // the same target design in every filter, to the bit: each line filter's
-  // magnitude at every band centre
+  // the same target design in every filter, to the bit: each line filter and
+  // corrector's magnitude at every band centre, and the make-up gain
   template<size_t N, class A>
   static bool sameDesign(FDN<N, A>* a, FDN<N, A>* b){
-    bool same = true;
+    bool same = a->getCorrectorGain() == b->getCorrectorGain();
     for(size_t k = 0; k < BANDS; ++k){
       const float hz = T60Filter::getBandFrequency(k);
       for(size_t i = 0; i < N; ++i)
         same = same && a->getFilter(i)->getMagnitude(hz) == b->getFilter(i)->getMagnitude(hz);
+      for(size_t c = 0; c < 2; ++c)
+        same = same && a->getCorrector(c)->getMagnitude(hz) == b->getCorrector(c)->getMagnitude(hz);
     }
     return same;
   }
