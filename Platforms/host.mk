@@ -118,8 +118,10 @@ $(PLATFORMBUILD)/%.o: %.cpp
 
 # every library header must compile on its own, whatever is included before it
 HEADERS ?= $(wildcard $(LIBSOURCE)/*.h $(LIBSOURCE)/*.hpp)
+# without DaisySP's host -includestdlib.h (Libraries/daisysp.mk), which would hide a header's missing #include
+HEADER_CPPFLAGS = $(filter-out $(daisysp_DEFS),$(CPPFLAGS))
 header-check:
 	@for h in $(HEADERS); do \
-		echo "#include \"$$(basename $$h)\"" | $(CXX) $(CPPFLAGS) $(CXXFLAGS) -fsyntax-only -x c++ - || { echo "$$h does not compile on its own"; exit 1; }; \
+		echo "#include \"$$(basename $$h)\"" | $(CXX) $(HEADER_CPPFLAGS) $(CXXFLAGS) -fsyntax-only -x c++ - || { echo "$$h does not compile on its own"; exit 1; }; \
 	done
 	@echo "$(words $(HEADERS)) headers compile on their own"
