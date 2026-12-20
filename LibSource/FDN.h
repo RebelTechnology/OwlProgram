@@ -13,6 +13,7 @@
 #include "FDNDelays.h"
 #include "FDNToneCorrector.h"
 #include "FDNCoupling.h"
+#include "FDNModulation.h"
 
 /**
  * A feedback delay network of N lines (Jot & Chaigne 1991): line i delays
@@ -67,14 +68,15 @@
  * ramp length (setRampLength, default 1024 samples), and so does the
  * corrector's make-up gain. create() leaves every filter at its design,
  * with no ramp. Once the FDN runs, a redesign, whether a
- * setter's or one that a fade's end starts inside process(), is staged over the next N + 3 process()
+ * setter's or one that a fade's end or the modulation's return to integer
+ * reads starts inside process(), is staged over the next N + 3 process()
  * calls, one filter (or the corrector's T60s) per call
  * (setStagedUpdate(), on by default): at N = 16, 19 calls, 13 ms at block
  * 32, before the last filter starts its ramp. On the host, the worst block
  * of a two-stage FDN<16> while its T60s or delays move falls from about
  * 260 to 50 us, the steady block's 27 us plus a stage (FDNBench). One
  * stage is one filter's whole design, which for designs past 0 dB at a
- * band (long T60s) runs to tens of plain
+ * band (long T60s with ModulatedFDN's make-up) runs to tens of plain
  * blocks; setSlicedDesign() slices each design over calls instead, so
  * that no block's stage costs more than about a third of a plain block
  * (FDNBench: at most 1.5 times a plain block's worst at N = 4-16), the
@@ -96,6 +98,12 @@
  * corrector design: no redesign cost, and each line's T60 is then off by
  * the relative change of its delay (a 2% move, 2%) until the next setT60()
  * or setDelays(samples), which design for the delays then set.
+ *
+ * Modulated reads (ModulatedFDN<N, A, G>, that is FDN<N, A, G, true>;
+ * setModulation(depth, rate), off at depth 0, the default): FDNModulation.h.
+ * FDN itself (Modulated false) holds none of it, neither code nor state:
+ * OWL2's PATCHRAM fits several FDN types, and every one would grow by
+ * about 1.4 kB.
  *
  * Velvet feedback matrix (setVelvetMatrix(K, density); off by default;
  * Schlecht & Habets 2020): K VelvetMatrix stages of short delays and
@@ -128,7 +136,9 @@
  * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them),
  * 1.3 kB of design state with setSlicedDesign(),
  * and the scratch (N + 1) * CHUNK floats; the object holds GROUP_SIZE^2
- * floats for a dense matrix (1 kB at N = 16); velvet stages, the next power of two above each stage delay
+ * floats for a dense matrix (1 kB at N = 16) and, in a ModulatedFDN, a
+ * RandomLFO and three floats per line and 2 BANDS floats of loss (under 1 kB
+ * at N = 16); velvet stages, the next power of two above each stage delay
  * plus CHUNK floats per line and stage (K = 2 at 1/8: 3 kB at N = 4, 14 kB
  * at N = 8; K = 1 at 1/30, N = 16: 23 kB), taken
  * by setVelvetMatrix(). At rates
@@ -138,7 +148,7 @@
  * the hot state takes the fast heap segments. Host cycles per sample for each N:
  * Tools/bench/FDNBench.cpp.
  */
-template<size_t N, class Attenuation = TwoStageT60Filter, size_t G = 1>
+template<size_t N, class Attenuation = TwoStageT60Filter, size_t G = 1, bool Modulated = false>
 class FDN : public SignalProcessor {
   static_assert(N == 4 || N == 8 || N == 16, "FDN: N must be 4, 8 or 16");
   static_assert(G == 1 || ((G & (G - 1)) == 0 && G <= N / 2), "FDN: G must be 1 or a power of two of at most N / 2");
@@ -158,6 +168,24 @@ public:
   static constexpr size_t DEFAULT_FADE = 1024;
   /** The most dependency tests getDefaultDelays(sr) makes before it settles for co-prime */
   static constexpr int SEARCH_LIMIT = FDNDelays<N>::SEARCH_LIMIT;
+  /** Samples between two control points of the modulated reads */
+  static constexpr size_t CONTROL = CHUNK;
+  static_assert(CONTROL <= 32, "FDN: fdnModulatedRead reads at most 32 samples");
+  /** The default rate limit of the modulated reads, in cents */
+  static constexpr float DEFAULT_MAX_CENTS = 100.0f;
+  /**
+   * How far, in dB per pass in any band, the interpolation loss may move
+   * before a depth change redesigns the line filters: 0.2% of a 0.5 s T60
+   * on a 40 ms line
+   */
+  static constexpr float LOSS_TOLERANCE = 0.01f;
+  /**
+   * The octave band, 8 kHz, at which line filters that take only the end
+   * bands (one-pole, shelf, three-band) make up the interpolation loss
+   */
+  static constexpr size_t MAKEUP_BAND = 8;
+  /** Secant steps on the Nyquist gain for that make-up */
+  static constexpr size_t MAKEUP_PASSES = 4;
   /** A staged redesign's stages, one per process() call: the lines, the corrector's T60s and gains, its two filters */
   static constexpr size_t STAGES = N + 3;
 
@@ -242,6 +270,8 @@ private:
   /** Whether any line's extra gain is not 1 or still ramping */
   bool decaying = false;
 
+  FDNModulation<N, Modulated> mod;
+
   /** Each group's velvet stages after its matrix, or NULL (the default: none) */
   VelvetMatrix<GROUP_SIZE>* velvet[G] = {};
   /**
@@ -258,6 +288,14 @@ private:
   float loopDelay(size_t i) const {
     const VelvetMatrix<GROUP_SIZE>* v = velvet[i / GROUP_SIZE];
     return v ? (float)target[i] + v->getMeanDelay() : (float)target[i];
+  }
+
+  /** Whether the lines are read through the modulated reads: never in FDN */
+  bool modulating() const {
+    if constexpr(Modulated)
+      return mod.active;
+    else
+      return false;
   }
 
   static Attenuation* makeFilter(TwoStageT60Filter*, float sr, float delay, const float* bands){
@@ -323,10 +361,63 @@ private:
     return FDNToneCorrector::design(e, REFERENCE_BAND, t);
   }
 
-  /** Design line i's filter: a two-stage filter's design begun with work, to take in slices, if work is set */
-  void designLine(size_t i, TwoStageT60Filter::Design* work = NULL){
+  /**
+   * Line i's design T60s: its group's, or in a ModulatedFDN the T60s whose
+   * per-pass gain, less the interpolation loss being made up, gives them
+   * (into c); infinite where that would take a gain above 0 dB
+   */
+  const float* lineT60s(size_t i, float* c) const {
     const float* t = t60s[i / GROUP_SIZE];
+    if constexpr(Modulated){
+      const float delay = loopDelay(i);
+      for(size_t k = 0; k < BANDS; ++k){
+        if(mod.loss[k] == 0){
+          c[k] = t[k];
+          continue;
+        }
+        const float db = T60Filter::gainDb(t[k], delay, sr) + mod.loss[k];
+        c[k] = db < 0 ? T60Filter::t60(db, delay, sr) : INFINITY;
+      }
+      return c;
+    }
+    return t;
+  }
+
+  /**
+   * Design line i's filter. An end-band filter makes up MAKEUP_BAND's loss
+   * alone: its Nyquist gain raised, by secant steps from the plain design,
+   * until its gain at that band's centre is the plain design's plus the
+   * loss, at most 0 dB at Nyquist. A two-stage filter's design is begun
+   * with work, to take in slices, if work is set.
+   */
+  void designLine(size_t i, TwoStageT60Filter::Design* work = NULL){
+    float c[BANDS];
+    const float* t = lineT60s(i, c);
     const float delay = loopDelay(i);
+    if constexpr(Modulated && !std::is_same<Attenuation, TwoStageT60Filter>::value){
+      if(mod.loss[MAKEUP_BAND] != 0){
+        Attenuation* f = filters[i];
+        const float* plain = t60s[i / GROUP_SIZE];
+        const float hz = T60Filter::getBandFrequency(MAKEUP_BAND);
+        design(f, plain, delay);
+        float xa = T60Filter::gainDb(plain[BANDS - 1], delay, sr);
+        float ha = 20 * log10f(f->getMagnitude(hz));
+        const float want = ha + mod.loss[MAKEUP_BAND];
+        float x = min(xa + mod.loss[MAKEUP_BAND], 0.0f);
+        for(size_t pass = 0; pass < MAKEUP_PASSES; ++pass){
+          c[BANDS - 1] = x < 0 ? T60Filter::t60(x, delay, sr) : INFINITY;
+          design(f, c, delay);
+          const float h = 20 * log10f(f->getMagnitude(hz));
+          if(fabsf(h - want) <= 1e-3f * mod.loss[MAKEUP_BAND] || h == ha)
+            break;
+          const float next = min(x + (want - h) * (x - xa) / (h - ha), 0.0f);
+          xa = x;
+          ha = h;
+          x = next;
+        }
+        return;
+      }
+    }
     beginDesign(filters[i], t, delay, work);
   }
 
@@ -465,11 +556,19 @@ private:
       stageStep(SIZE_MAX);
   }
 
-  /** The chunk limit: the shortest delay, old or new */
+  /**
+   * The chunk limit: the shortest delay, old or new; with modulated reads,
+   * less the offset's reach and the interpolation's newer tap. Sets the
+   * offsets' spans for the delays.
+   */
   void updateMinDelay(){
     minDelay = min(delays[0], target[0]);
     for(size_t i = 1; i < N; ++i)
       minDelay = min(minDelay, min(delays[i], target[i]));
+    if constexpr(Modulated)
+      if(mod.active)
+        minDelay = fdnModulationSpans(N, lines, delays, target, mod.depth, mod.span, mod.offsetFrom,
+                                      mod.offsetTo, minDelay);
   }
 
   /** Fade to `to` (at once without fade), redesigning the filters for it if design */
@@ -500,6 +599,66 @@ private:
     }
   }
 
+  uint32_t lineSeed(size_t i) const {
+    return mod.seed * (uint32_t)N + (uint32_t)i;
+  }
+
+  /** Start the modulated reads from offset 0, a control point due */
+  void startModulation(){
+    for(size_t i = 0; i < N; ++i)
+      mod.offsetFrom[i] = mod.offsetTo[i] = 0;
+    mod.control = CONTROL;
+    mod.active = true;
+    updateMinDelay();
+  }
+
+  /** fdnInterpolationLoss() at the depth and interpolation now, into loss */
+  void interpolationLoss(float* loss){
+    const float d = min(mod.depth, 1.0f);
+    if(d != mod.lossDepth || mod.interpolation != mod.lossInterpolation){
+      fdnInterpolationLoss(sr, mod.depth, mod.interpolation == LAGRANGE3_INTERPOLATION, mod.lossAt);
+      mod.lossDepth = d;
+      mod.lossInterpolation = mod.interpolation;
+    }
+    memcpy(loss, mod.lossAt, sizeof(mod.lossAt));
+  }
+
+  /**
+   * Redesign the line filters if the loss to make up has moved by more
+   * than LOSS_TOLERANCE in any band: none while the reads are integer or
+   * compensation is off, and while the offsets glide back to 0 the loss of
+   * the depth they had
+   */
+  void updateCompensation(){
+    float loss[BANDS] = {};
+    if(mod.compensate && mod.active){
+      if(mod.depth > 0)
+        interpolationLoss(loss);
+      else
+        memcpy(loss, mod.loss, sizeof(loss));
+    }
+    bool moved = false;
+    for(size_t k = 0; k < BANDS; ++k)
+      moved = moved || (loss[k] == 0) != (mod.loss[k] == 0) || fabsf(loss[k] - mod.loss[k]) > LOSS_TOLERANCE;
+    if(moved){
+      memcpy(mod.loss, loss, sizeof(loss));
+      redesign(false);
+    }
+  }
+
+  /** The next control point; once depth is 0 and every offset has reached 0, the integer reads take over */
+  void controlStep(){
+    const bool still = fdnModulationStep(N, mod.wander, mod.span, mod.offsetFrom, mod.offsetTo, mod.depth,
+                                         mod.maxStep * CONTROL);
+    mod.control = 0;
+    if(still){
+      mod.active = false;
+      updateMinDelay();
+      updateCompensation();
+    }
+  }
+
+
   void updateGains(){
     for(size_t i = 0; i < N; ++i){
       be[i] = b[i] * groupIn[i / GROUP_SIZE];
@@ -519,10 +678,16 @@ private:
       }
     }
     for(size_t i = 0; i < N; ++i){
-      // read before write: the sample m_i back from the one this chunk's write starts at
-      lines[i]->read(bufs[i], len, DelayTime((int32_t)(delays[i] - (int)len), 0.0f));
-      if(fading)
-        lines[i]->read(fadeBuf, len, DelayTime((int32_t)(target[i] - (int)len), 0.0f));
+      if(modulating()){
+        if constexpr(Modulated)
+          fdnModulatedRead(lines[i], bufs[i], fading ? fadeBuf : NULL, delays[i], target[i], mod.offsetFrom[i],
+                           mod.offsetTo[i], mod.control, CONTROL, len, mod.interpolation == LAGRANGE3_INTERPOLATION);
+      }else{
+        // read before write: the sample m_i back from the one this chunk's write starts at
+        lines[i]->read(bufs[i], len, DelayTime((int32_t)(delays[i] - (int)len), 0.0f));
+        if(fading)
+          lines[i]->read(fadeBuf, len, DelayTime((int32_t)(target[i] - (int)len), 0.0f));
+      }
       if(fading){
         float* __restrict a = bufs[i];
         for(size_t n = 0; n < len; ++n)
@@ -574,6 +739,9 @@ private:
         s[n] += bi * in[n];
       lines[i]->write(s, len);
     }
+    if constexpr(Modulated)
+      if(mod.active)
+        mod.control += len;
     if(fading){
       fadePosition += len;
       if(fadePosition >= fadeTotal)
@@ -588,10 +756,17 @@ private:
     if(stageLeft > 0 || slicing)
       stageStep(sliceBudget(len));
     for(size_t n = 0; n < len;){
+      // a chunk ends at the next control point
+      if constexpr(Modulated)
+        if(mod.active && mod.control == CONTROL)
+          controlStep();
       // a fade ends on a chunk boundary, and the chunk limit changes with it
       size_t k = min(min(CHUNK, (size_t)minDelay), len - n);
       if(fading)
         k = min(k, fadeTotal - fadePosition);
+      if constexpr(Modulated)
+        if(mod.active)
+          k = min(k, CONTROL - mod.control);
       memcpy(x, in + n, k * sizeof(float));
       processChunk(x, left + n, stereo ? right + n : NULL, k, s ? s + n : NULL);
       n += k;
@@ -646,6 +821,15 @@ private:
     for(size_t i = 0; i < N; ++i){
       decayGain[i] = decayTarget[i] = 1;
       decayStep[i] = 0;
+    }
+    if constexpr(Modulated){
+      setModulationMaxCents(DEFAULT_MAX_CENTS);
+      for(size_t i = 0; i < N; ++i){
+        mod.offsetFrom[i] = mod.offsetTo[i] = mod.span[i] = 0;
+        mod.wander[i].setSampleRate(sr / CONTROL);
+        mod.wander[i].setFrequency(0);
+        mod.wander[i].setSeed(lineSeed(i));
+      }
     }
   }
 
@@ -904,6 +1088,107 @@ public:
   }
 
   /**
+   * Modulated reads (ModulatedFDN only): each line's offset follows depth
+   * samples times its RandomLFO, at rate Hz (knots per second, at most
+   * sr / CONTROL). Depth 0 glides the offsets back to 0, then turns the
+   * modulated reads off.
+   */
+  void setModulation(float samples, float hz){
+    setModulationRate(hz);
+    setModulationDepth(samples);
+  }
+  /** The offsets' peak excursion in samples, either side of the delays */
+  void setModulationDepth(float samples){
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    mod.depth = max(samples, 0.0f);
+    if(mod.depth > 0 && !mod.active)
+      startModulation();
+    else
+      updateMinDelay();
+    updateCompensation();
+  }
+  float getModulationDepth() const {
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    return mod.depth;
+  }
+  void setModulationRate(float hz){
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    for(size_t i = 0; i < N; ++i)
+      mod.wander[i].setFrequency(hz);
+  }
+  float getModulationRate() const {
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    return mod.wander[0].getFrequency();
+  }
+  /** The rate limit, samples per sample, in [0, 0.5] */
+  void setModulationRateLimit(float samplesPerSample){
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    mod.maxStep = max(0.0f, min(samplesPerSample, 0.5f));
+  }
+  float getModulationRateLimit() const {
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    return mod.maxStep;
+  }
+  /** The rate limit as the largest pitch deviation, in cents (at most 1200) */
+  void setModulationMaxCents(float cents){
+    setModulationRateLimit(1.0f - expf(-cents * (0.693147181f / 1200.0f)));
+  }
+  float getModulationMaxCents() const {
+    return -1200.0f * logf(1.0f - getModulationRateLimit()) * (1.0f / 0.693147181f);
+  }
+  /** HERMITE_INTERPOLATION (the default) or LAGRANGE3_INTERPOLATION; any other is Hermite */
+  void setModulationInterpolation(InterpolationMethod im){
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    mod.interpolation = im == LAGRANGE3_INTERPOLATION ? LAGRANGE3_INTERPOLATION : HERMITE_INTERPOLATION;
+    updateCompensation();
+  }
+  InterpolationMethod getModulationInterpolation() const {
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    return mod.interpolation;
+  }
+  /**
+   * Whether the line filters make up the interpolation's mean loss while
+   * the reads are modulated (true, the default); false leaves the filters
+   * designed for the T60s alone, the top octaves then decaying faster
+   */
+  void setModulationCompensation(bool value){
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    mod.compensate = value;
+    updateCompensation();
+  }
+  bool isModulationCompensation() const {
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    return mod.compensate;
+  }
+  /**
+   * The interpolation loss at band k, dB per pass (0 while not
+   * compensating): what two-stage line filters make up there; end-band
+   * filters make up MAKEUP_BAND's alone
+   */
+  float getModulationLoss(size_t k) const {
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    return mod.loss[k];
+  }
+  /** Restart every line's LFO sequence from this seed (line i from seed * N + i) */
+  void setModulationSeed(uint32_t value){
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    mod.seed = value;
+    for(size_t i = 0; i < N; ++i)
+      mod.wander[i].setSeed(lineSeed(i));
+  }
+  /** Whether the lines are read through the modulated reads (also while gliding back to 0); never in FDN */
+  bool isModulated() const {
+    return modulating();
+  }
+  /** Line i's read offset in samples at the next sample */
+  float getModulationOffset(size_t i) const {
+    static_assert(Modulated, "FDN: modulated reads need ModulatedFDN");
+    if(!mod.active)
+      return 0;
+    return mod.offsetFrom[i] + (mod.offsetTo[i] - mod.offsetFrom[i]) * (float)mod.control * (1.0f / CONTROL);
+  }
+
+  /**
    * Spread a redesign made while running over the process() calls that
    * follow, one of STAGES per call (on, the default): each line filter,
    * then the corrector's T60s with its make-up and decay gains, then each
@@ -928,7 +1213,7 @@ public:
    * designStep(); about a third of a plain block's cost on the host), a
    * filter's design spanning as many calls as it needs, where unsliced
    * a stage is one filter's whole design in one call. A design past 0 dB
-   * at a band (long T60s) goes through limit
+   * at a band (long T60s with ModulatedFDN's make-up) goes through limit
    * refits that cost tens of plain blocks in one call; sliced, no call
    * takes more than its units and the largest action of the design (a
    * golden section search, 112 units). The staged result is the one
@@ -984,8 +1269,9 @@ public:
 
   /**
    * Clear the lines and every filter state, keeping the design (a staged
-   * redesign completes at once); a delay fade, or one waiting, ends at its
-   * delays
+   * redesign completes at once); a delay
+   * fade, or one waiting, ends at its delays; the modulation restarts from
+   * offset 0 and its LFOs from their seeds
    */
   void reset(){
     if(hasPending){
@@ -993,6 +1279,17 @@ public:
       changeDelays(pending, false, pendingRedesign);
     }else if(fading){
       changeDelays(target, false, fadeDesigned);
+    }
+    if constexpr(Modulated){
+      for(size_t i = 0; i < N; ++i)
+        mod.wander[i].setSeed(lineSeed(i));
+      if(mod.depth > 0)
+        startModulation();
+      else if(mod.active){
+        mod.active = false;
+        updateMinDelay();
+      }
+      updateCompensation();
     }
     // a redesign staged here or before ends now, as before any process()
     finishStages();
@@ -1046,14 +1343,14 @@ public:
    * An FDN with lines long enough for maxDelay samples (0: the default
    * delays), designed for the octave T60s `bands` (NULL: 2 s everywhere)
    */
-  static FDN<N, Attenuation, G>* create(float sr, const float* bands = NULL, size_t maxDelay = 0){
+  static FDN<N, Attenuation, G, Modulated>* create(float sr, const float* bands = NULL, size_t maxDelay = 0){
     float t[BANDS], c[BANDS];
     for(size_t k = 0; k < BANDS; ++k){
       t[k] = bands ? bands[k] : 2.0f;
       c[k] = INFINITY;
     }
     // what every sample touches first, the long lines last
-    FDN<N, Attenuation, G>* obj = new FDN<N, Attenuation, G>(sr, t);
+    FDN<N, Attenuation, G, Modulated>* obj = new FDN<N, Attenuation, G, Modulated>(sr, t);
     for(size_t i = 0; i < N; ++i)
       obj->filters[i] = makeFilter((Attenuation*)NULL, sr, (float)obj->delays[i], t);
     for(size_t ch = 0; ch < 2; ++ch)
@@ -1073,7 +1370,7 @@ public:
     obj->setRampLength(T60Filter::DEFAULT_RAMP);
     return obj;
   }
-  static void destroy(FDN<N, Attenuation, G>* obj){
+  static void destroy(FDN<N, Attenuation, G, Modulated>* obj){
     for(size_t i = 0; i < N; ++i){
       DelayLine<NO_INTERPOLATION>::destroy(obj->lines[i]);
       Attenuation::destroy(obj->filters[i]);
@@ -1092,5 +1389,9 @@ public:
 /** N lines in G coupled groups (see FDN) */
 template<size_t N, size_t G = 2, class Attenuation = TwoStageT60Filter>
 using GroupedFDN = FDN<N, Attenuation, G>;
+
+/** An FDN whose lines can be read through modulated reads (see FDN) */
+template<size_t N, class Attenuation = TwoStageT60Filter, size_t G = 1>
+using ModulatedFDN = FDN<N, Attenuation, G, true>;
 
 #endif // __FDN_h__

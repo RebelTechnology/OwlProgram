@@ -36,8 +36,9 @@
  *                one-shot, to the bit; before the first process(), turning
  *                it off and reset() design at once
  *   sliced       with setSlicedDesign, the stages take more calls and end
- *                at the one-shot design, to the bit, also for a change in
- *                every call; still parameters render as unsliced, to the bit;
+ *                at the one-shot design, to the bit, also for long T60s on
+ *                a ModulatedFDN (limit refits) and for a change in every
+ *                call; still parameters render as unsliced, to the bit;
  *                turning slicing or staging off, a one-shot redesign or
  *                reset() mid-slice end at the design
  *   stable      20 s T60 with TVMatrix, 10 s of noise: finite and bounded
@@ -664,14 +665,15 @@ public:
 
   // sliced stages (setSlicedDesign) against one-shot designs: a staged
   // redesign takes more calls than STAGES, ends at the one-shot design, and
-  // still parameters render to the bit as unsliced
-  template<size_t N>
+  // still parameters render to the bit as unsliced; long T60s on a
+  // ModulatedFDN take its line designs through their limit refits
+  template<size_t N, bool M>
   void testSliced(){
-    typedef FDN<N> F;
+    typedef FDN<N, TwoStageT60Filter, 1, M> F;
     const float t60[BANDS] = {36.0f, 33.6f, 31.2f, 30.0f, 26.4f, 21.6f, 16.8f, 12.0f, 8.4f, 6.0f};
     float other[BANDS];
     for(size_t k = 0; k < BANDS; ++k)
-      other[k] = 0.08f * t60[k];
+      other[k] = (M ? 0.67f : 0.08f) * t60[k];
     F* a = F::create(SR, t60, 2 * 2909 + 1);
     F* b = F::create(SR, t60, 2 * 2909 + 1);
     F* c = F::create(SR, t60, 2 * 2909 + 1);
@@ -679,6 +681,11 @@ public:
     a->setSlicedDesign(true);
     CHECK(a->isSlicedDesign());
     b->setStagedUpdate(false);
+    if constexpr(M){
+      a->setModulation(14.4f, 2.5f);
+      b->setModulation(14.4f, 2.5f);
+      c->setModulation(14.4f, 2.5f);
+    }
     // still parameters: the same render as unsliced, to the bit
     const size_t len = 4800;
     float* x = new float[len];
@@ -759,9 +766,9 @@ public:
   FDNTestPatch(){
     {
       TEST("sliced stages end at the one-shot design");
-      testSliced<4>();
-      testSliced<8>();
-      testSliced<16>();
+      testSliced<4, false>();
+      testSliced<8, true>();
+      testSliced<16, true>();
     }
     {
       TEST("staged redesign ends at the one-shot design");

@@ -18,8 +18,8 @@
  *                stage delays, within 1e-4 dB over 2 s (3e-3 dB for the
  *                short lines)
  *   bounded      20 s T60 with TVMatrix and 10 s of noise, the stages on,
- *                and through delay fades: finite and bounded as without
- *                them
+ *                with modulated reads and through delay fades: finite and
+ *                bounded as without them
  *   design       the line filters are designed for m_i plus the mean
  *                delay; one T60 everywhere decays at it within 3%
  *   density      in the first 100 ms of an impulse response (50 ms at N = 16)
@@ -43,8 +43,8 @@ public:
   };
 
   // energy in the lines (the last m_i samples) and in the velvet stages
-  template<size_t N, class A, size_t G>
-  static double stored(FDN<N, A, G>* f){
+  template<size_t N, class A, size_t G, bool Mod>
+  static double stored(FDN<N, A, G, Mod>* f){
     double e = 0;
     for(size_t i = 0; i < N; ++i){
       DelayLine<NO_INTERPOLATION>* d = f->getDelayLine(i);
@@ -61,8 +61,8 @@ public:
     return e;
   }
 
-  template<size_t N, class A, size_t G>
-  static void impulse(FDN<N, A, G>* f, size_t len, float* out = NULL, bool kick = true){
+  template<size_t N, class A, size_t G, bool Mod>
+  static void impulse(FDN<N, A, G, Mod>* f, size_t len, float* out = NULL, bool kick = true){
     float x[32], y[32];
     for(size_t n = 0; n < len; n += 32){
       memset(x, 0, sizeof(x));
@@ -261,24 +261,26 @@ public:
   }
 
   void testBounded(){
-    for(int mode = 0; mode < 2; ++mode){
-      FDN<16>* plain = FDN<16>::create(SR, NULL, 2600);
-      FDN<16>* f = FDN<16>::create(SR, NULL, 2600);
-      FDN<16>* all[2] = {plain, f};
+    for(int mode = 0; mode < 3; ++mode){
+      ModulatedFDN<16>* plain = ModulatedFDN<16>::create(SR, NULL, 2600);
+      ModulatedFDN<16>* f = ModulatedFDN<16>::create(SR, NULL, 2600);
+      ModulatedFDN<16>* all[2] = {plain, f};
       f->setVelvetMatrix(2);
-      for(FDN<16>* g : all){
+      for(ModulatedFDN<16>* g : all){
         g->setT60(20.0f);
         g->setTimeVarying(true);
         g->getTVMatrix().setRate(3.0f);
         g->getTVMatrix().setDepth(1.0f);
+        if(mode == 1)
+          g->setModulation(0.0003f * SR, 2.5f);
       }
-      const float a = noisePeak(plain, mode == 1);
-      const float b = noisePeak(f, mode == 1);
+      const float a = noisePeak(plain, mode == 2);
+      const float b = noisePeak(f, mode == 2);
       debugMessage("velvet bounded mode, peak without, with", (float)mode, a, b);
       CHECK(isfinite(b));
       CHECK(b < 20.0f);
-      FDN<16>::destroy(plain);
-      FDN<16>::destroy(f);
+      ModulatedFDN<16>::destroy(plain);
+      ModulatedFDN<16>::destroy(f);
     }
   }
 
