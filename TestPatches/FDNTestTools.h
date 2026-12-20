@@ -21,10 +21,11 @@ struct FDNTestTools {
   };
 
   // energy in the lines: the last m_i samples of line i, the ones still to be read
-  template<size_t N, class A>
-  static double stored(FDN<N, A>* f){
+  // lines first .. first + count - 1 only, with count > 0
+  template<size_t N, class A, size_t G>
+  static double stored(FDN<N, A, G>* f, size_t first = 0, size_t count = 0){
     double e = 0;
-    for(size_t i = 0; i < N; ++i){
+    for(size_t i = first; i < (count ? first + count : N); ++i){
       DelayLine<NO_INTERPOLATION>* d = f->getDelayLine(i);
       const float* p = d->getData();
       size_t mask = d->getSize() - 1, w = d->getWriteIndex();
@@ -37,8 +38,8 @@ struct FDNTestTools {
   }
 
   // len samples in blocks of 32: a unit impulse first if kick, else silence
-  template<size_t N, class A>
-  static void impulse(FDN<N, A>* f, size_t len, float* out = NULL, bool kick = true){
+  template<size_t N, class A, size_t G>
+  static void impulse(FDN<N, A, G>* f, size_t len, float* out = NULL, bool kick = true){
     float x[32], y[32];
     for(size_t n = 0; n < len; n += 32){
       memset(x, 0, sizeof(x));
@@ -95,8 +96,8 @@ struct FDNTestTools {
 
   // the same target design in every filter, to the bit: each line filter and
   // corrector's magnitude at every band centre, and the make-up gain
-  template<size_t N, class A>
-  static bool sameDesign(FDN<N, A>* a, FDN<N, A>* b){
+  template<size_t N, class A, size_t G>
+  static bool sameDesign(FDN<N, A, G>* a, FDN<N, A, G>* b){
     bool same = a->getCorrectorGain() == b->getCorrectorGain();
     for(size_t k = 0; k < BANDS; ++k){
       const float hz = T60Filter::getBandFrequency(k);

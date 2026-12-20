@@ -11,6 +11,7 @@
 #include "DspHelpers.h"
 #include "FDNDelays.h"
 #include "FDNToneCorrector.h"
+#include "FDNCoupling.h"
 
 /**
  * A feedback delay network of N lines (Jot & Chaigne 1991): line i delays
@@ -98,11 +99,15 @@
  * shortest delay (old or new while fading), so a delay of one sample works
  * (at one sample per chunk). Nothing is allocated outside create().
  *
+ * Grouped FDN (G > 1, GroupedFDN): the lines split into G groups of
+ * GROUP_SIZE, each a room with its own octave T60s, coupled by a G x G
+ * matrix (FDNCoupling.h). G = 1 is FDN<N> as above.
+ *
  * Memory: line i takes the next power of two above m_i floats (the default
  * delays at 48 kHz: 48, 80 and 116 kB at N = 4, 8, 16, which land in SDRAM;
  * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them),
  * 1.3 kB of design state with setSlicedDesign(),
- * and the scratch (N + 1) * CHUNK floats; the object holds N^2
+ * and the scratch (N + 1) * CHUNK floats; the object holds GROUP_SIZE^2
  * floats for a dense matrix (1 kB at N = 16). At rates other than 48 kHz,
  * create() also takes, and frees, 2 * DEPENDENCY_ORDER times the longest
  * delay in bytes to pick the delays. create() allocates the FDN object
@@ -110,10 +115,14 @@
  * the hot state takes the fast heap segments. Host cycles per sample for each N:
  * Tools/bench/FDNBench.cpp.
  */
-template<size_t N, class Attenuation = TwoStageT60Filter>
+template<size_t N, class Attenuation = TwoStageT60Filter, size_t G = 1>
 class FDN : public SignalProcessor {
   static_assert(N == 4 || N == 8 || N == 16, "FDN: N must be 4, 8 or 16");
+  static_assert(G == 1 || ((G & (G - 1)) == 0 && G <= N / 2), "FDN: G must be 1 or a power of two of at most N / 2");
 public:
+  /** Groups, and lines per group: group g holds lines g * GROUP_SIZE .. (g + 1) * GROUP_SIZE - 1 */
+  static constexpr size_t GROUPS = G;
+  static constexpr size_t GROUP_SIZE = N / G;
   static constexpr size_t BANDS = T60Filter::BANDS;
   static constexpr size_t CHUNK = 32;
   /** The corrector's reference band, 1 kHz, whose level it keeps */
@@ -161,12 +170,17 @@ private:
   /** The current fade's length and position */
   size_t fadeTotal = 0, fadePosition = 0;
   int minDelay;
-  float t60s[BANDS];
-  /** The input and output gains */
+  float t60s[G][BANDS];
+  /** The gains set, and those applied: times the group gains */
   float b[N], cl[N], cr[N];
-  Mixer<N> mixer;
+  float be[N], cle[N], cre[N];
+  float groupIn[G], groupOut[G];
+  /** The coupling matrix, row-major, and whether it is not the identity */
+  float phi[G * G];
+  bool coupled = false;
+  Mixer<GROUP_SIZE> mixer;
   /** The dense matrix the Mixers point at: in the object, with the hot state */
-  float dense[N * N];
+  float dense[GROUP_SIZE * GROUP_SIZE];
   bool hasDense = false;
   bool lossless = false;
   bool correcting = true;
@@ -258,28 +272,29 @@ private:
 
   /**
    * The corrector's octave T60s into t (FDNToneCorrector::design), from the
-   * energy of every line; returns the make-up amplitude
+   * energy of every line, each at its group's T60s; returns the make-up
+   * amplitude
    */
   float correctorDesign(float* t) const {
     float e[BANDS];
     for(size_t k = 0; k < BANDS; ++k){
       e[k] = 0;
       for(size_t i = 0; i < N; ++i)
-        e[k] += FDNToneCorrector::lineEnergy(t60s[k], loopDelay(i), sr);
+        e[k] += FDNToneCorrector::lineEnergy(t60s[i / GROUP_SIZE][k], loopDelay(i), sr);
     }
     return FDNToneCorrector::design(e, REFERENCE_BAND, t);
   }
 
   /** Design line i's filter: a two-stage filter's design begun with work, to take in slices, if work is set */
   void designLine(size_t i, TwoStageT60Filter::Design* work = NULL){
-    const float* t = t60s;
+    const float* t = t60s[i / GROUP_SIZE];
     const float delay = loopDelay(i);
     beginDesign(filters[i], t, delay, work);
   }
 
   /**
    * Each line's extra gain for decayScale, for the delays set: line i's
-   * 1 kHz per-pass gain in dB times 1 / scale - 1;
+   * 1 kHz per-pass gain in dB, at its group's T60, times 1 / scale - 1;
    * ramped over the ramp length unless snap
    */
   void updateDecay(bool snap){
@@ -287,7 +302,7 @@ private:
       return;
     for(size_t i = 0; i < N; ++i){
       // an infinite T60 is 0 dB per pass: no extra loss
-      const float db = T60Filter::gainDb(t60s[REFERENCE_BAND], loopDelay(i), sr);
+      const float db = T60Filter::gainDb(t60s[i / GROUP_SIZE][REFERENCE_BAND], loopDelay(i), sr);
       decayTarget[i] = decayScale == 1 ? 1.0f : exp10f(db * (1.0f / decayScale - 1) * 0.05f);
     }
     if(snap || ramp == 0){
@@ -447,6 +462,14 @@ private:
     }
   }
 
+  void updateGains(){
+    for(size_t i = 0; i < N; ++i){
+      be[i] = b[i] * groupIn[i / GROUP_SIZE];
+      cle[i] = cl[i] * groupOut[i / GROUP_SIZE];
+      cre[i] = cr[i] * groupOut[i / GROUP_SIZE];
+    }
+  }
+
   /** One chunk of len <= min(CHUNK, minDelay) samples; right and s, its hold gains, may be NULL */
   void processChunk(const float* in, float* left, float* right, size_t len, const float* s){
     float fade[CHUNK];
@@ -487,17 +510,23 @@ private:
     for(size_t n = 0; n < len; ++n){
       float l = 0, r = 0;
       for(size_t i = 0; i < N; ++i){
-        l += cl[i] * bufs[i][n];
-        r += cr[i] * bufs[i][n];
+        l += cle[i] * bufs[i][n];
+        r += cre[i] * bufs[i][n];
       }
       left[n] = l;
       if(right)
         right[n] = r;
     }
-    mixer.process(bufs, bufs, len);
+    for(size_t g = 0; g < G; ++g){
+      float* const* group = bufs + g * GROUP_SIZE;
+      mixer.process(group, group, len);
+    }
+    if constexpr(G > 1)
+      if(coupled)
+        fdnCouple<G, GROUP_SIZE, CHUNK>(bufs, phi, len);
     for(size_t i = 0; i < N; ++i){
       float* s = bufs[i];
-      const float bi = b[i];
+      const float bi = be[i];
       for(size_t n = 0; n < len; ++n)
         s[n] += bi * in[n];
       lines[i]->write(s, len);
@@ -551,7 +580,12 @@ private:
   }
 
   FDN(float sr, const float* bands): sr(sr) {
-    memcpy(t60s, bands, sizeof(t60s));
+    for(size_t g = 0; g < G; ++g){
+      memcpy(t60s[g], bands, sizeof(t60s[g]));
+      groupIn[g] = groupOut[g] = 1;
+      for(size_t h = 0; h < G; ++h)
+        phi[g * G + h] = g == h ? 1 : 0;
+    }
     getDefaultDelays(sr, delays);
     memcpy(target, delays, sizeof(target));
     updateMinDelay();
@@ -564,6 +598,7 @@ private:
       cl[i] = pl[i] == '+' ? g : -g;
       cr[i] = pr[i] == '+' ? g : -g;
     }
+    updateGains();
     for(size_t i = 0; i < N; ++i){
       decayGain[i] = decayTarget[i] = 1;
       decayStep[i] = 0;
@@ -575,21 +610,80 @@ public:
     return sr;
   }
 
-  /** Octave band T60s in seconds, BANDS values, 31.25 Hz first; INFINITY freezes a band */
+  /** Octave band T60s in seconds, BANDS values, 31.25 Hz first, for every group; INFINITY freezes a band */
   void setT60(const float* bands){
-    memcpy(t60s, bands, sizeof(t60s));
+    for(size_t g = 0; g < G; ++g)
+      memcpy(t60s[g], bands, sizeof(t60s[g]));
     redesign(false);
   }
-  /** The same T60 at every band */
+  /** The same T60 at every band and group */
   void setT60(float seconds){
-    for(size_t k = 0; k < BANDS; ++k)
-      t60s[k] = seconds;
+    for(size_t g = 0; g < G; ++g)
+      for(size_t k = 0; k < BANDS; ++k)
+        t60s[g][k] = seconds;
     redesign(false);
   }
-  /** The octave T60s */
+  /** Group 0's octave T60s */
   const float* getT60() const {
-    return t60s;
+    return t60s[0];
   }
+  /** Octave band T60s of one group's lines */
+  void setGroupT60(size_t group, const float* bands){
+    memcpy(t60s[group], bands, sizeof(t60s[group]));
+    redesign(false);
+  }
+  void setGroupT60(size_t group, float seconds){
+    for(size_t k = 0; k < BANDS; ++k)
+      t60s[group][k] = seconds;
+    redesign(false);
+  }
+  const float* getGroupT60(size_t group) const {
+    return t60s[group];
+  }
+
+  /**
+   * Phi, the G x G coupling matrix, row-major: line j of group g takes
+   * sum over h of Phi[g][h] times line j of group h, after the groups'
+   * own mixing. Orthogonal for a lossless loop (not checked).
+   */
+  void setCouplingMatrix(const float* matrix){
+    memcpy(phi, matrix, sizeof(phi));
+    coupled = false;
+    for(size_t g = 0; g < G; ++g)
+      for(size_t h = 0; h < G; ++h)
+        coupled = coupled || phi[g * G + h] != (g == h ? 1.0f : 0.0f);
+  }
+  /**
+   * Phi as rotations by angle radians of groups (0, 1), then (1, 2), ...,
+   * (G - 2, G - 1): 0 decouples, and at G = 2 a pass moves sin^2(angle)
+   * of a line's energy into the other group
+   */
+  void setCoupling(float angle){
+    float m[G * G];
+    fdnCouplingRotations<G>(angle, m);
+    setCouplingMatrix(m);
+  }
+  const float* getCouplingMatrix() const {
+    return phi;
+  }
+
+  /** Scale the input gains b of one group's lines (1 by default) */
+  void setGroupInputGain(size_t group, float value){
+    groupIn[group] = value;
+    updateGains();
+  }
+  float getGroupInputGain(size_t group) const {
+    return groupIn[group];
+  }
+  /** Scale the output gains c of one group's lines, both outputs (1 by default) */
+  void setGroupOutputGain(size_t group, float value){
+    groupOut[group] = value;
+    updateGains();
+  }
+  float getGroupOutputGain(size_t group) const {
+    return groupOut[group];
+  }
+
   /**
    * Line lengths in samples, N values, each clamped to 1 .. getMaxDelay():
    * a crossfade of getFadeLength() samples to them, redesigning the line
@@ -637,18 +731,20 @@ public:
     return lines[i]->getSize() - 1;
   }
 
-  /** Input gains b, N values */
+  /** Input gains b, N values (applied times their group's input gain) */
   void setInputGains(const float* gains){
     memcpy(b, gains, sizeof(b));
+    updateGains();
   }
   const float* getInputGains() const {
     return b;
   }
-  /** Output gains c of the left (mono) and right outputs, N values each */
+  /** Output gains c of the left (mono) and right outputs, N values each (times their group's output gain) */
   void setOutputGains(const float* left, const float* right){
     memcpy(cl, left, sizeof(cl));
     if(right)
       memcpy(cr, right, sizeof(cr));
+    updateGains();
   }
   const float* getOutputGains(size_t channel) const {
     return channel ? cr : cl;
@@ -662,9 +758,9 @@ public:
     return mixer.getType();
   }
   /**
-   * A dense N x N row-major matrix as the
+   * A dense GROUP_SIZE x GROUP_SIZE row-major matrix (N x N at G = 1) as the
    * matrix: setMatrix(MIXER_DENSE) with these values, which are copied. Orthogonal for a lossless loop
-   * (not checked). It costs N^2 multiply-adds per frame.
+   * (not checked). It costs GROUP_SIZE^2 multiply-adds per frame.
    */
   void setMatrix(const float* matrix){
     memcpy(dense, matrix, sizeof(dense));
@@ -676,9 +772,9 @@ public:
     return hasDense ? dense : NULL;
   }
   /**
-   * The circulant's DFT phases (Mixer::setCirculantPhases, N / 2 - 1
+   * The circulant's DFT phases (Mixer::setCirculantPhases, GROUP_SIZE / 2 - 1
    * values; NULL the defaults) of the matrix, used while it is
-   * MIXER_CIRCULANT. Calls cosf N^2 / 2 times: at setup, not per
+   * MIXER_CIRCULANT. Calls cosf GROUP_SIZE^2 / 2 times: at setup, not per
    * block.
    */
   void setCirculantPhases(const float* phases){
@@ -694,7 +790,7 @@ public:
 
   /**
    * Shorten the decay without a redesign: scale in (0, 1] multiplies the
-   * 1 kHz T60 (1, the default, leaves the design alone).
+   * 1 kHz T60 of every group (1, the default, leaves the design alone).
    * Each line takes an extra broadband gain, its 1 kHz per-pass gain in dB
    * times 1 / scale - 1, which adds 60 (1 / scale - 1) / T60(1 kHz) dB/s to
    * every band's decay rate: a band of T60 T then decays in
@@ -857,14 +953,14 @@ public:
    * An FDN with lines long enough for maxDelay samples (0: the default
    * delays), designed for the octave T60s `bands` (NULL: 2 s everywhere)
    */
-  static FDN<N, Attenuation>* create(float sr, const float* bands = NULL, size_t maxDelay = 0){
+  static FDN<N, Attenuation, G>* create(float sr, const float* bands = NULL, size_t maxDelay = 0){
     float t[BANDS], c[BANDS];
     for(size_t k = 0; k < BANDS; ++k){
       t[k] = bands ? bands[k] : 2.0f;
       c[k] = INFINITY;
     }
     // what every sample touches first, the long lines last
-    FDN<N, Attenuation>* obj = new FDN<N, Attenuation>(sr, t);
+    FDN<N, Attenuation, G>* obj = new FDN<N, Attenuation, G>(sr, t);
     for(size_t i = 0; i < N; ++i)
       obj->filters[i] = makeFilter((Attenuation*)NULL, sr, (float)obj->delays[i], t);
     for(size_t ch = 0; ch < 2; ++ch)
@@ -884,7 +980,7 @@ public:
     obj->setRampLength(T60Filter::DEFAULT_RAMP);
     return obj;
   }
-  static void destroy(FDN<N, Attenuation>* obj){
+  static void destroy(FDN<N, Attenuation, G>* obj){
     for(size_t i = 0; i < N; ++i){
       DelayLine<NO_INTERPOLATION>::destroy(obj->lines[i]);
       Attenuation::destroy(obj->filters[i]);
@@ -896,5 +992,9 @@ public:
     delete obj;
   }
 };
+
+/** N lines in G coupled groups (see FDN) */
+template<size_t N, size_t G = 2, class Attenuation = TwoStageT60Filter>
+using GroupedFDN = FDN<N, Attenuation, G>;
 
 #endif // __FDN_h__

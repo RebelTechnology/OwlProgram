@@ -28,7 +28,7 @@
  *   blocks       block size, in-place and mono vs stereo leave the output
  *                unchanged
  *   staged       a redesign while running takes one stage per process()
- *                call (setT60, a fade's end) and ends at
+ *                call (setT60, a group's T60s, a fade's end) and ends at
  *                the design the one-shot path gives, to the bit, whichever
  *                stage the last change finds next; a change in every call
  *                still reaches the last stages; still parameters render as
@@ -495,9 +495,9 @@ public:
   // a staged FDN (the default) and a one-shot one, from the same changes:
   // the staged one designs a stage per process() call and ends at the
   // one-shot design, and renders still parameters to the bit as it does
-  template<size_t N, class A>
+  template<size_t N, class A, size_t G>
   void testStaged(){
-    typedef FDN<N, A> F;
+    typedef FDN<N, A, G> F;
     constexpr size_t STAGES = F::STAGES;
     const float t60[BANDS] = {3.0f, 2.8f, 2.6f, 2.5f, 2.2f, 1.8f, 1.4f, 1.0f, 0.7f, 0.5f};
     float other[BANDS];
@@ -520,7 +520,7 @@ public:
     float* x = new float[len];
     float* ya = new float[len];
     float* yb = new float[len];
-    Rng rng(N + 7);
+    Rng rng(N + 7 * G);
     for(size_t i = 0; i < len; ++i)
       x[i] = i < 2000 ? rng.uniform(-1, 1) : 0;
     a->process(x, ya, len);
@@ -531,8 +531,13 @@ public:
     float y[32];
     const float before = a->getFilter(0)->getMagnitude(1000);
     const float gain = a->getCorrectorGain();
-    a->setT60(other);
-    b->setT60(other);
+    if(G > 1){
+      a->setGroupT60(G - 1, other);
+      b->setGroupT60(G - 1, other);
+    }else{
+      a->setT60(other);
+      b->setT60(other);
+    }
     CHECK(a->isStaging());
     CHECK(!b->isStaging());
     CHECK(a->getFilter(N - 1)->getMagnitude(1000) != b->getFilter(N - 1)->getMagnitude(1000));
@@ -540,7 +545,9 @@ public:
     impulse(a, 32, NULL, false);
     impulse(b, 32, NULL, false);
     // line 0's stage first, in the call after the change
-    CHECK(a->getFilter(0)->getMagnitude(1000) != before);
+    if(G == 1){
+      CHECK(a->getFilter(0)->getMagnitude(1000) != before);
+    }
     for(size_t s = 1; s < STAGES; ++s){
       CHECK(a->isStaging());
       CHECK(!sameDesign(a, b));
@@ -734,10 +741,11 @@ public:
     }
     {
       TEST("staged redesign ends at the one-shot design");
-      testStaged<4, TwoStageT60Filter>();
-      testStaged<8, TwoStageT60Filter>();
-      testStaged<16, TwoStageT60Filter>();
-      testStaged<16, ShelfT60Filter>();
+      testStaged<4, TwoStageT60Filter, 1>();
+      testStaged<8, TwoStageT60Filter, 1>();
+      testStaged<16, TwoStageT60Filter, 1>();
+      testStaged<16, ShelfT60Filter, 1>();
+      testStaged<8, TwoStageT60Filter, 2>();
     }
     {
       TEST("delay moves keeping the design");
