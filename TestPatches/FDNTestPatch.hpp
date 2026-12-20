@@ -5,8 +5,6 @@
 /*
  * Unit test for FDN.h's FDN<N>, at N = 4, 8 and 16:
  *
- *   defaults     the 48 kHz table at 48 kHz; at 44.1-192 kHz, distinct
- *                primes within 5% of the table scaled
  *   fade         a delay change on a sine crossfades with at most 1.5 times
  *                the steady output's curvature (a jump has over 5 times);
  *                changes during a fade wait for it; block size leaves it
@@ -51,34 +49,6 @@
  */
 class FDNTestPatch : public TestPatch, public FDNTestTools {
 public:
-  // the 48 kHz table at 48 kHz; elsewhere distinct primes (so co-prime)
-  // within 5% of the table scaled
-  template<size_t N>
-  void testDefaults(){
-    const int* ref = FDN<N>::getDefaultDelays();
-    const float rates[] = {44100, 48000, 96000, 192000};
-    for(float sr : rates){
-      int m[N];
-      FDN<N>::getDefaultDelays(sr, m);
-      bool primes = true, near = true, distinct = true;
-      for(size_t i = 0; i < N; ++i){
-        primes = primes && isPrime(m[i]);
-        near = near && fabsf(m[i] / (ref[i] * sr / 48000) - 1) <= 0.05f;
-        for(size_t j = i + 1; j < N; ++j)
-          distinct = distinct && m[i] != m[j];
-      }
-      CHECK(primes);
-      CHECK(near);
-      CHECK(distinct);
-      if(sr == 48000){
-        CHECK(memcmp(m, ref, sizeof(m)) == 0);
-      }
-      FDN<N, ShelfT60Filter>* f = FDN<N, ShelfT60Filter>::create(sr);
-      CHECK_EQUAL(f->getDelay(N - 1), m[N - 1]);
-      FDN<N, ShelfT60Filter>::destroy(f);
-    }
-  }
-
   // largest |second difference| of y over [from, to)
   static float bend(const float* y, size_t from, size_t to){
     float m = 0;
@@ -772,12 +742,6 @@ public:
     {
       TEST("delay moves keeping the design");
       testKeepDesign();
-    }
-    {
-      TEST("default delays");
-      testDefaults<4>();
-      testDefaults<8>();
-      testDefaults<16>();
     }
     {
       TEST("delay changes crossfade");

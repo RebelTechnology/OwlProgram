@@ -9,6 +9,7 @@
 #include "Mixer.h"
 #include "T60Filter.h"
 #include "DspHelpers.h"
+#include "FDNDelays.h"
 #include "FDNToneCorrector.h"
 
 /**
@@ -50,17 +51,8 @@
  * extra broadband gain per line, ramped, for a ducked or level-dependent
  * decay; at 1 (the default) the lines take no extra multiply.
  *
- * Default delays are primes (so pairwise co-prime) spread log-uniformly. At
- * 48 kHz they are:
- *
- * | N  | Delays (samples)                                                         | Mean    |
- * |----|--------------------------------------------------------------------------|---------|
- * | 4  | 1231 1627 2243 2909                                                      | 41.7 ms |
- * | 8  | 1063 1217 1361 1543 1747 1973 2269 2543                                  | 35.7 ms |
- * | 16 | 757 769 911 1033 1049 1151 1181 1237 1277 1291 1447 1523 1637 1721 1801 1973 | 27.0 ms |
- *
- * At other sample rates each delay is scaled by sr / 48 kHz and moved to
- * the nearest prime not yet taken: the same times in ms.
+ * Default delays (FDNDelays.h): primes free of low-order dependencies,
+ * the same times in ms at 44.1-192 kHz.
  *
  * Default gains are +-1/sqrt(N) sign patterns with flat Hadamard spectra, so
  * the Hadamard matrix spreads the input over every line on the first pass;
@@ -111,7 +103,9 @@
  * twice that at 96 kHz); the two-stage filters 2.2 kB each (N + 2 of them),
  * 1.3 kB of design state with setSlicedDesign(),
  * and the scratch (N + 1) * CHUNK floats; the object holds N^2
- * floats for a dense matrix (1 kB at N = 16). create() allocates the FDN object
+ * floats for a dense matrix (1 kB at N = 16). At rates other than 48 kHz,
+ * create() also takes, and frees, 2 * DEPENDENCY_ORDER times the longest
+ * delay in bytes to pick the delays. create() allocates the FDN object
  * (matrix, gains) first, then the filters and scratch, then the lines, so
  * the hot state takes the fast heap segments. Host cycles per sample for each N:
  * Tools/bench/FDNBench.cpp.
@@ -127,45 +121,25 @@ public:
   /** The T60 range the corrector designs for (FDNToneCorrector) */
   static constexpr float CORRECTOR_MAX_T60 = FDNToneCorrector::MAX_T60;
   static constexpr float MIN_T60 = FDNToneCorrector::MIN_T60;
+  /** The highest order of dependency the default delays avoid */
+  static constexpr int DEPENDENCY_ORDER = FDNDelays<N>::DEPENDENCY_ORDER;
   static constexpr size_t DEFAULT_FADE = 1024;
+  /** The most dependency tests getDefaultDelays(sr) makes before it settles for co-prime */
+  static constexpr int SEARCH_LIMIT = FDNDelays<N>::SEARCH_LIMIT;
   /** A staged redesign's stages, one per process() call: the lines, the corrector's T60s and gains, its two filters */
   static constexpr size_t STAGES = N + 3;
 
-  /** The default delays at 48 kHz */
+  /** The default delays at 48 kHz (FDNDelays<N>) */
   static const int* getDefaultDelays(){
-    static const int d4[] = {1231, 1627, 2243, 2909};
-    static const int d8[] = {1063, 1217, 1361, 1543, 1747, 1973, 2269, 2543};
-    static const int d16[] = {757, 769, 911, 1033, 1049, 1151, 1181, 1237,
-                              1277, 1291, 1447, 1523, 1637, 1721, 1801, 1973};
-    return N == 4 ? d4 : N == 8 ? d8 : d16;
+    return FDNDelays<N>::getDefaultDelays();
   }
-  /**
-   * The default delays at sr, N values: for each line, the prime nearest to
-   * the 48 kHz delay times sr / 48000 (ties go down) that no line before it
-   * took. The 48 kHz table at 48 kHz.
-   */
+  /** The default delays at sr, N values (FDNDelays<N>): for create(), not for the audio thread */
   static void getDefaultDelays(float sr, int* out){
-    const int* ref = getDefaultDelays();
-    const float ratio = sr / 48000.0f;
-    for(size_t i = 0; i < N; ++i){
-      const float t = ref[i] * ratio;
-      const int c = (int)(t + 0.5f);
-      out[i] = 0;
-      for(int d = 0; out[i] == 0; ++d){
-        int cand[2] = {c - d, c + d};
-        if(fabsf(cand[1] - t) < fabsf(cand[0] - t)){
-          cand[0] = c + d;
-          cand[1] = c - d;
-        }
-        for(int k = 0; k < (d ? 2 : 1) && out[i] == 0; ++k){
-          bool taken = false;
-          for(size_t j = 0; j < i; ++j)
-            taken = taken || out[j] == cand[k];
-          if(isPrime(cand[k]) && !taken)
-            out[i] = cand[k];
-        }
-      }
-    }
+    FDNDelays<N>::getDefaultDelays(sr, out);
+  }
+  /** Whether the delays m[0..n) have no dependency of order up to DEPENDENCY_ORDER (FDNDelays<N>) */
+  static bool independent(const int* m, size_t n, uint16_t* ways, size_t size){
+    return FDNDelays<N>::independent(m, n, ways, size);
   }
 
 private:
