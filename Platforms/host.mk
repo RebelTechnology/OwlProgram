@@ -118,8 +118,10 @@ $(PLATFORMBUILD)/%.o: %.cpp
 
 # every owl-dsp and patch API header must compile on its own, whatever is included before it
 HEADERS ?= $(wildcard $(owl-dsp_DIR)/src/*.h $(owl-dsp_DIR)/src/*.hpp) $(addprefix $(SOURCE)/,$(PATCHAPI_HEADERS)) $(SOURCE)/custom_dsp.h
+# without DaisySP's host -includestdlib.h (Libraries/daisysp.mk), which would hide a header's missing #include
+HEADER_CPPFLAGS = $(filter-out $(daisysp_DEFS),$(CPPFLAGS))
 header-check:
 	@for h in $(HEADERS); do \
-		echo "#include \"$$(basename $$h)\"" | $(CXX) $(CPPFLAGS) $(CXXFLAGS) -fsyntax-only -x c++ - || { echo "$$h does not compile on its own"; exit 1; }; \
+		echo "#include \"$$(basename $$h)\"" | $(CXX) $(HEADER_CPPFLAGS) $(CXXFLAGS) -fsyntax-only -x c++ - || { echo "$$h does not compile on its own"; exit 1; }; \
 	done
 	@echo "$(words $(HEADERS)) headers compile on their own"

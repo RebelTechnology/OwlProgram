@@ -56,7 +56,7 @@ CXXFLAGS = -std=gnu++17
 LDFLAGS  = $(CPPFLAGS) $(EMLDFLAGS)
 
 # The web libraries and their objects: Libraries/lib/web/, objects in its obj/
-WEBLIBDIR ?= $(BUILDROOT)/Libraries/lib/web
+WEBLIBDIR ?= $(BUILDROOT)/Libraries/lib/web$(if $(filter Debug,$(CONFIG)),-debug)
 WEBLIBBUILD = $(WEBLIBDIR)/obj
 EMCC_OBJS = $(addprefix $(WEBLIBBUILD)/, $(notdir $(CPP_SRC:.cpp=.o)))
 EMCC_OBJS += $(addprefix $(WEBLIBBUILD)/, $(notdir $(C_SRC:.c=.o)))
