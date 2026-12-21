@@ -224,13 +224,13 @@ sanitize-tests: ## run all unit tests with sanitizers
 lint: $(DEPS) ## static analysis of the patch (clang analyzer, clang-tidy)
 	@$(MAKE) -s -f Platforms/$(PLATFORM).mk TOOLCHAIN=llvm lint
 
-lint-libs: $(DEPS) ## static analysis of the patch libraries
+lint-libs: $(DEPS) ## static analysis of OwlProgram's runtime and patch API
 	@$(MAKE) -s -f Platforms/$(PLATFORM).mk TOOLCHAIN=llvm lint-libs
 
 cppcheck: $(DEPS) ## static analysis of the patch with cppcheck (optional)
 	@$(MAKE) -s -f Platforms/$(PLATFORM).mk cppcheck
 
-cppcheck-libs: $(DEPS) ## static analysis of the patch libraries with cppcheck (optional)
+cppcheck-libs: $(DEPS) ## static analysis of OwlProgram's runtime and patch API with cppcheck (optional)
 	@$(MAKE) -s -f Platforms/$(PLATFORM).mk cppcheck-libs
 
 header-check: ## check that every owl-dsp and patch API header compiles on its own

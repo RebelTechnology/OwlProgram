@@ -132,11 +132,11 @@ LINT_CHECKS  ?= -*,bugprone-*,-bugprone-easily-swappable-parameters,-bugprone-na
 -bugprone-signed-bitwise,-bugprone-switch-missing-default-case,performance-*,-performance-no-int-to-ptr,\
 -bugprone-suspicious-include,-bugprone-multi-level-implicit-pointer-conversion,\
 misc-redundant-expression,misc-misplaced-const,cert-oop54-cpp
-LINT_HEADERS ?= Libraries/owl-dsp/src/|Source/|$(PATCHSOURCE)/
+LINT_HEADERS ?= Source/|$(PATCHSOURCE)/
 ANALYZE       = $(CXX) --analyze -Xanalyzer -analyzer-output=text \
                 -Xanalyzer -analyzer-checker=optin.cplusplus.UninitializedObject $(LINT_FLAGS) -o /dev/null
 TIDY          = $(LLVMROOT)clang-tidy --quiet -checks='$(LINT_CHECKS)' \
-                --header-filter='$(LINT_HEADERS)' --exclude-header-filter='Libraries/(CMSIS|DaisySP|lib)/'
+                --header-filter='$(LINT_HEADERS)' --exclude-header-filter='Libraries/(CMSIS|DaisySP|lib|owl-dsp)/'
 
 # source files
 PATCH_S_SRC    = $(SOURCE)/startup.s
@@ -234,7 +234,8 @@ size:
 
 # the patch: PatchProgram.cpp includes the patch class, plus the patch's own C++ sources
 LINT_PATCH_SRC = $(SOURCE)/PatchProgram.cpp $(wildcard $(PATCHSOURCE)/*.cpp)
-LINT_LIB_SRC   = $(filter %.cpp,$(owl-dsp_SRC)) $(filter $(SOURCE)/%,$(CPP_SRC))
+# OwlProgram's runtime and patch API; owl-dsp, DaisySP and CMSIS are linted in their own repositories
+LINT_LIB_SRC   = $(filter $(SOURCE)/%,$(CPP_SRC))
 
 lint lint-libs: LINT_SRC = $(if $(filter lint-libs,$@),$(LINT_LIB_SRC),$(LINT_PATCH_SRC))
 lint lint-libs:
@@ -255,13 +256,14 @@ CPPCHECK_SUPPRESS ?= missingIncludeSystem missingInclude uninitMemberVar duplInh
 CPPCHECK_FLAGS     = -q --std=c++17 --enable=warning,performance,portability --inline-suppr -j 8 \
                      --platform=arm32-wchar_t4 -D__GNUC__=14 -D__arm__ $(filter-out %/CMSIS/Core/Include,$(filter -D% -I%,$(CPPFLAGS))) -I$(BUILD) \
                      $(addprefix --suppress=,$(CPPCHECK_SUPPRESS)) --suppress='*:*Libraries/CMSIS/*' --suppress='*:*Libraries/DaisySP/*' \
+                     --suppress='*:*Libraries/owl-dsp/*' \
                      --template='{file}:{line}: {severity}: {message} [{id}]' $(CPPCHECK_ARGS)
 # cppcheck predefines no compiler: CMSIS stops at #error without __GNUC__, and its core headers (CMSIS/Core/Include,
 # the device's registers and intrinsics) at others: a configuration that meets an #error is dropped, with no findings
-# the patch (through PatchProgram.cpp, which includes the patch class) and its own sources; the libraries' findings are
-# cppcheck-libs'
+# the patch (through PatchProgram.cpp, which includes the patch class) and its own sources; the runtime's and the patch
+# API's findings are cppcheck-libs'
 CPPCHECK_PATCH_SRC = $(SOURCE)/PatchProgram.cpp $(wildcard $(PATCHSOURCE)/*.cpp $(PATCHSOURCE)/*.c)
-CPPCHECK_LIB_SRC   = $(owl-dsp_DIR)/src $(SOURCE)
+CPPCHECK_LIB_SRC   = $(SOURCE)
 
 CPPCHECK_FOUND     = command -v $(CPPCHECK) > /dev/null || { echo "cppcheck not found (e.g. brew install cppcheck, apt install cppcheck)"; exit 1; }
 # the start-up code's pointer arithmetic on linker symbols is meant
@@ -270,7 +272,7 @@ CPPCHECK_LIB_SUPPRESS = --suppress='subtractPointers:*Source/main.cpp' --suppres
 
 cppcheck:
 	@$(CPPCHECK_FOUND)
-	@$(CPPCHECK) $(CPPCHECK_FLAGS) --language=c++ --suppress='*:*owl-dsp/src/*' --suppress='*:*/Source/*' --suppress='*:Source/*' $(CPPCHECK_PATCH_SRC)
+	@$(CPPCHECK) $(CPPCHECK_FLAGS) --language=c++ --suppress='*:*/Source/*' --suppress='*:Source/*' $(CPPCHECK_PATCH_SRC)
 cppcheck-libs:
 	@$(CPPCHECK_FOUND)
 	@$(CPPCHECK) $(CPPCHECK_FLAGS) $(CPPCHECK_LIB_SUPPRESS) $(CPPCHECK_LIB_SRC)

@@ -82,9 +82,9 @@ The patch is written to `Build/owl2/patch.bin`. The image is built for
 * make sanitize: run your patch on the host with address, leak and undefined behaviour sanitizers (`TEST=...` for a unit test), in `Build/cli-sanitize/` (`Build/test-sanitize/`)
 * make sanitize-tests: run all unit tests with sanitizers
 * make lint: static analysis of your patch with the clang analyzer and clang-tidy
-* make lint-libs: static analysis of the patch libraries
+* make lint-libs: static analysis of OwlProgram's runtime and patch API (owl-dsp is linted in its own repository)
 * make cppcheck: static analysis of your patch with [cppcheck](https://cppcheck.sourceforge.io) (optional)
-* make cppcheck-libs: the same for the patch libraries
+* make cppcheck-libs: the same for OwlProgram's runtime and patch API
 * make map: build map file (Build/<platform>/patch.map)
 * make as: build assembly file (Build/<platform>/patch.s)
 * make help: print target information
