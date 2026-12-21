@@ -96,8 +96,10 @@ PATCHSOURCE ?= $(BUILDROOT)/PatchSource
 FIRMWARESENDER ?= Tools/FirmwareSender
 
 # set up tests
+# make tests runs OwlProgram's own tests, TestPatches/; owl-dsp's run in owl-dsp (make test there). TEST=<name> also
+# finds owl-dsp's, in Libraries/owl-dsp/tests/patches/, to run one on a device
 TEST_FILES = $(notdir $(wildcard $(BUILDROOT)/TestPatches/*TestPatch.hpp))
-TESTS = $(filter-out ShortFastFourierTest, $(TEST_FILES:%Patch.hpp=%))
+TESTS = $(filter-out Test, $(TEST_FILES:%Patch.hpp=%))
 
 export BUILD BUILDROOT TARGET
 export PATCHNAME PATCHCLASS PATCHSOURCE

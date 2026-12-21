@@ -18,12 +18,15 @@ PATCHSOURCE ?= $(BUILDROOT)/PatchSource
 SOURCE       = $(BUILDROOT)/Source
 BUILDSOURCE  = $(BUILD)/Source
 TESTPATCHES  = $(BUILDROOT)/TestPatches
+# owl-dsp's unit test patches, on OwlProgram's TestPatches/TestPatch.hpp (found first)
+DSPTESTPATCHES = $(BUILDROOT)/Libraries/owl-dsp/tests/patches
 DSPINC       = $(BUILDROOT)/Libraries/CMSIS/DSP/Include
 DSPLIB       = $(BUILDROOT)/Libraries/CMSIS/DSP/Source
 CPPFLAGS    += -I$(SOURCE)
 CPPFLAGS    += -I$(PATCHSOURCE)
 CPPFLAGS    += -I$(BUILDSOURCE)
 CPPFLAGS    += -I$(TESTPATCHES)
+CPPFLAGS    += -I$(DSPTESTPATCHES)
 CPPFLAGS    += -I$(DSPINC)
 CPPFLAGS    += -ILibraries
 # DaisySP headers use bare size_t, which newer clang no longer provides transitively

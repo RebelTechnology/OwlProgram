@@ -1,4 +1,4 @@
-# test: the patch (a TEST=<name> unit test, TestPatches/<name>Patch.hpp) with the unit-test harness, on the host:
+# test: the patch (a TEST=<name> unit test, TestPatches/<name>Patch.hpp or Libraries/owl-dsp/tests/patches/<name>Patch.hpp) with the unit-test harness, on the host:
 # Build/test/test, built and run
 PLATFORM     = test
 HARNESS      = $(BUILDROOT)/TestPatches/PatchTest.cpp
