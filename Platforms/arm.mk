@@ -163,13 +163,10 @@ CPP_SRC += $(SOURCE)/operators.cpp
 CPP_SRC += $(SOURCE)/message.cpp
 CPP_SRC += $(SOURCE)/system_tables.cpp
 
-# The libraries and their objects are per platform and toolchain: Libraries/lib/<platform>/ (gcc) or
-# Libraries/lib/<platform>-llvm/, objects in its obj/
-ifeq ($(TOOLCHAIN),gcc)
-LIBDIR      ?= $(BUILDROOT)/Libraries/lib/$(PLATFORM)
-else
-LIBDIR      ?= $(BUILDROOT)/Libraries/lib/$(PLATFORM)-$(TOOLCHAIN)
-endif
+# The libraries and their objects are per platform, toolchain and configuration: Libraries/lib/<platform>/ (gcc,
+# Release), with -llvm for TOOLCHAIN=llvm and -debug for CONFIG=Debug (a TEST= build), objects in its obj/. A Debug
+# build never writes the libraries a Release build links.
+LIBDIR      ?= $(BUILDROOT)/Libraries/lib/$(PLATFORM)$(if $(filter-out gcc,$(TOOLCHAIN)),-$(TOOLCHAIN))$(if $(filter Debug,$(CONFIG)),-debug)
 LIBBUILD     = $(LIBDIR)/obj
 OBJS = $(addprefix $(LIBBUILD)/,$(notdir $(C_SRC:.c=.o)))
 OBJS += $(addprefix $(LIBBUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
