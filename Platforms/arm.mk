@@ -200,6 +200,9 @@ $(PLATFORMBUILD)/ShortPatchProgram.o: $(SOURCE)/ShortPatchProgram.cpp $(DEPS)
 	$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/ShortPatchProgram.cpp -o $@
 	$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/ShortPatchProgram.cpp > $(@:.o=.d)
 
+# startup.s .includes the patch name, which the Makefile writes to $(BUILD)/Source/progname.s on every run
+$(PLATFORMBUILD)/startup.o: $(BUILD)/Source/progname.s
+
 $(PLATFORMBUILD)/PatchProgram.o: $(SOURCE)/PatchProgram.cpp $(DEPS)
 	$(CXX) -c $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/PatchProgram.cpp -o $@
 	$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) -I$(BUILD) $(SOURCE)/PatchProgram.cpp > $(@:.o=.d)
@@ -331,4 +334,4 @@ $(PLATFORMBUILD)/%.map: $(PLATFORMBUILD)/%.elf
 	@$(OBJDUMP) -S $< > $@
 
 # pull in dependencies
--include $(OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
+-include $(OBJS:.o=.d) $(PATCH_OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
