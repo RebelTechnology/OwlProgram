@@ -200,14 +200,6 @@ void debugMessage(char const* msg){
   printf("%s\n", msg);
 }
 
-AudioBuffer* AudioBuffer::create(int channels, int samples){
-  return new ManagedMemoryBuffer(channels, samples);
-}
-AudioBuffer::~AudioBuffer(){}
-void AudioBuffer::destroy(AudioBuffer* buffer){
-  delete buffer;
-}
-
 Patch::Patch(){}
 Patch::~Patch(){}
 PatchProcessor::PatchProcessor(){

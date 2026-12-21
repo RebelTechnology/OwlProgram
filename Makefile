@@ -233,7 +233,7 @@ cppcheck: $(DEPS) ## static analysis of the patch with cppcheck (optional)
 cppcheck-libs: $(DEPS) ## static analysis of the patch libraries with cppcheck (optional)
 	@$(MAKE) -s -f Platforms/$(PLATFORM).mk cppcheck-libs
 
-header-check: ## check that every LibSource header compiles on its own
+header-check: ## check that every owl-dsp and patch API header compiles on its own
 	@$(MAKE) -s -f Platforms/cli.mk header-check
 
 tests: ## run all unit tests

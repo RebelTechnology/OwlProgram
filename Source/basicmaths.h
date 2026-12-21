@@ -3,7 +3,9 @@
 
 #include <stdlib.h>
 #include <stdint.h>
-#include "heap.h"
+#ifdef ARM_CORTEX
+#include "heap.h" // the device's allocator (pvPortMalloc ...), which malloc maps to below
+#endif
 
 #define _USE_MATH_DEFINES
 /* Definitions of useful mathematical constants

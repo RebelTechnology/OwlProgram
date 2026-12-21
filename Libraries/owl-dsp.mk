@@ -1,6 +1,9 @@
-# OWL DSP: OwlProgram's LibSource, and on Cortex-M the CMSIS-DSP functions it uses. The default library.
-owl-dsp_SRC  = $(wildcard $(BUILDROOT)/LibSource/*.c) $(wildcard $(BUILDROOT)/LibSource/*.cpp)
-owl-dsp_INCLUDES = $(BUILDROOT)/LibSource
+# OWL DSP, the Libraries/owl-dsp submodule (github.com/RebelTechnology/owl-dsp), and on Cortex-M the CMSIS-DSP functions
+# it uses. The default library. The patch API it is used with (Patch.h, PatchParameter, Resource, ...) is OwlProgram's
+# own, in Source/.
+owl-dsp_DIR  = $(BUILDROOT)/Libraries/owl-dsp
+owl-dsp_SRC  = $(wildcard $(owl-dsp_DIR)/src/*.c) $(wildcard $(owl-dsp_DIR)/src/*.cpp)
+owl-dsp_INCLUDES = $(owl-dsp_DIR)/src $(owl-dsp_DIR)/third_party
 
 ifeq ($(LIBTARGET),arm)
 owl-dsp_INCLUDES += $(BUILDROOT)/Libraries/CMSIS/DSP/Include $(BUILDROOT)/Libraries/CMSIS/DSP/PrivateInclude
@@ -105,16 +108,16 @@ owl-dsp_SRC += $(BUILDROOT)/Libraries/CMSIS/DSP/Source/BasicMathFunctions/arm_ad
 owl-dsp_SRC += $(BUILDROOT)/Libraries/CMSIS/DSP/Source/MatrixFunctions/arm_mat_init_f32.c
 owl-dsp_SRC += $(BUILDROOT)/Libraries/CMSIS/DSP/Source/MatrixFunctions/arm_mat_add_f32.c
 owl-dsp_SRC += $(BUILDROOT)/Libraries/CMSIS/DSP/Source/MatrixFunctions/arm_mat_mult_f32.c
-# OWL's fast maths in place of the C library's: LibSource/owlmath.c defines sinf, expf, ..., linked ahead of the C
+# OWL's fast maths in place of the C library's: owl-dsp's owlmath.c defines sinf, expf, ..., linked ahead of the C
 # library, so every call to them resolves there. OWLMATH=no keeps the C library's.
 OWLMATH ?= yes
 ifeq ($(OWLMATH),yes)
-owl-dsp_LINK_SRC = $(BUILDROOT)/LibSource/owlmath.c
+owl-dsp_LINK_SRC = $(owl-dsp_DIR)/src/owlmath.c
 else
 owl-dsp_SRC := $(filter-out %/owlmath.c,$(owl-dsp_SRC))
 endif
 else
 # the FFT of the native and web builds
-owl-dsp_SRC += $(BUILDROOT)/Libraries/KissFFT/kiss_fft.c
-owl-dsp_INCLUDES += $(BUILDROOT)/Libraries/KissFFT
+owl-dsp_SRC += $(owl-dsp_DIR)/third_party/kissfft/kiss_fft.c
+owl-dsp_INCLUDES += $(owl-dsp_DIR)/third_party/kissfft
 endif

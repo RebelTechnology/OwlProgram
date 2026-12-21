@@ -94,12 +94,15 @@ The platforms are `owl1`, `owl2`, `owl3`, `web`, `cli` and `test`, each a make g
 
 The library archives are built for each platform, in `Libraries/lib/<platform>/` (`<platform>-llvm` with `TOOLCHAIN=llvm`) (and `Libraries/lib/web/` for `make web`; `cli` and `test` compile the libraries' sources with the patch), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make libs-<platform>` builds them ahead. Switching platform needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
 
-A patch is built with the libraries listed in `LIBS`, by default `owl-dsp daisysp`: OWL DSP (`LibSource`, and
-the CMSIS-DSP functions it uses on the device) and DaisySP. Each library is described by one makefile,
+A patch is built with the libraries listed in `LIBS`, by default `owl-dsp daisysp`: OWL DSP (the `Libraries/owl-dsp`
+submodule, [owl-dsp](https://github.com/RebelTechnology/owl-dsp), and the CMSIS-DSP functions it uses on the device) and
+DaisySP. The patch API that OWL DSP is used with (`Patch.h`, `PatchParameter`, `Resource`, the screens and
+`VoltsPerOctave`) is OwlProgram's own, in `Source/`, and is built with the runtime whatever `LIBS` is.
+`OpenWareLibrary.h` includes both: OWL DSP's own umbrella header, `OwlDsp.h`, and the patch API. Each library is described by one makefile,
 `Libraries/<name>.mk`, which lists its sources, include directories and preprocessor flags; `Libraries/libraries.mk`
 builds each into its own archive, `lib<name>.a`. To build a patch without DaisySP: `make LIBS=owl-dsp patch`.
 
-On the device, OWL DSP's `LibSource/owlmath.c` takes the place of the C library's float functions `sinf`, `cosf`,
+On the device, OWL DSP's `owlmath.c` takes the place of the C library's float functions `sinf`, `cosf`,
 `expf`, `exp2f`, `exp10f`, `powf`, `logf`, `log2f`, `log10f` and of `rand` / `srand`, with OWL's fast table-based
 versions, for every call from the patch and its libraries, with or without `-ffast-math`; `owlmath.h` lets them inline.
 `basicmaths.h` maps the double-precision names to the same fast float versions with macros, as before.

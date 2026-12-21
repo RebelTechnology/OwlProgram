@@ -8,8 +8,6 @@
 #include "main.h"
 #include "message.h"
 
-AudioBuffer::~AudioBuffer(){}
-
 PatchProcessor* getInitialisingPatchProcessor();
 
 Patch::Patch(){}
@@ -101,15 +99,6 @@ Resource* Patch::getResource(const char* name){
   if(resource == NULL)
     error(CONFIGURATION_ERROR_STATUS, "Missing Resource");
   return resource;
-}
-
-#include "MemoryBuffer.hpp"
-AudioBuffer* AudioBuffer::create(int channels, int samples){
-  return new ManagedMemoryBuffer(channels, samples);
-}
-
-void AudioBuffer::destroy(AudioBuffer* buffer){
-  delete buffer;
 }
 
 FloatParameter Patch::getParameter(const char* name, float defaultValue){

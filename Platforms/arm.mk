@@ -12,7 +12,6 @@ endif
 
 # Code Paths
 SOURCE       = $(BUILDROOT)/Source
-LIBSOURCE    = $(BUILDROOT)/LibSource
 BUILDSOURCE  = $(BUILD)/Source
 # the platform's objects and binary: Build/<platform>/. The generated sources (Build/Source) and registerpatch.* in
 # Build/ are the same for every platform, so one generation serves several platforms' builds (make owl2 owl3)
@@ -133,11 +132,11 @@ LINT_CHECKS  ?= -*,bugprone-*,-bugprone-easily-swappable-parameters,-bugprone-na
 -bugprone-signed-bitwise,-bugprone-switch-missing-default-case,performance-*,-performance-no-int-to-ptr,\
 -bugprone-suspicious-include,-bugprone-multi-level-implicit-pointer-conversion,\
 misc-redundant-expression,misc-misplaced-const,cert-oop54-cpp
-LINT_HEADERS ?= LibSource/|Source/|$(PATCHSOURCE)/
+LINT_HEADERS ?= Libraries/owl-dsp/src/|Source/|$(PATCHSOURCE)/
 ANALYZE       = $(CXX) --analyze -Xanalyzer -analyzer-output=text \
                 -Xanalyzer -analyzer-checker=optin.cplusplus.UninitializedObject $(LINT_FLAGS) -o /dev/null
 TIDY          = $(LLVMROOT)clang-tidy --quiet -checks='$(LINT_CHECKS)' \
-                --header-filter='$(LINT_HEADERS)' --exclude-header-filter='Libraries/'
+                --header-filter='$(LINT_HEADERS)' --exclude-header-filter='Libraries/(CMSIS|DaisySP|lib)/'
 
 # source files
 PATCH_S_SRC    = $(SOURCE)/startup.s
@@ -156,12 +155,15 @@ PATCH_OBJS += $(addprefix $(PLATFORMBUILD)/, $(notdir $(PATCH_CPP_SRC:.cpp=.o)))
 # OwlProgram's runtime, libowlprg.a: the patch's entry, memory, messages and the OWL interfaces
 C_SRC   += $(SOURCE)/font.c
 C_SRC   += $(SOURCE)/heap_5.c
+C_SRC   += $(SOURCE)/basicmaths.c
 CPP_SRC += $(SOURCE)/Patch.cpp
 CPP_SRC += $(SOURCE)/PatchProcessor.cpp
 CPP_SRC += $(SOURCE)/main.cpp
 CPP_SRC += $(SOURCE)/operators.cpp
 CPP_SRC += $(SOURCE)/message.cpp
 CPP_SRC += $(SOURCE)/system_tables.cpp
+# the patch API (Patch.h, PatchParameter, Resource, screens, VoltsPerOctave)
+CPP_SRC += $(addprefix $(SOURCE)/,$(PATCHAPI_SRC))
 
 # The libraries and their objects are per platform and toolchain: Libraries/lib/<platform>/ (gcc) or
 # Libraries/lib/<platform>-llvm/, objects in its obj/
@@ -252,14 +254,14 @@ CPPCHECK_SUPPRESS ?= missingIncludeSystem missingInclude uninitMemberVar duplInh
                      noOperatorEq dangerousTypeCast invalidPointerCast
 CPPCHECK_FLAGS     = -q --std=c++17 --enable=warning,performance,portability --inline-suppr -j 8 \
                      --platform=arm32-wchar_t4 -D__GNUC__=14 -D__arm__ $(filter-out %/CMSIS/Core/Include,$(filter -D% -I%,$(CPPFLAGS))) -I$(BUILD) \
-                     $(addprefix --suppress=,$(CPPCHECK_SUPPRESS)) --suppress='*:*Libraries/*' \
+                     $(addprefix --suppress=,$(CPPCHECK_SUPPRESS)) --suppress='*:*Libraries/CMSIS/*' --suppress='*:*Libraries/DaisySP/*' \
                      --template='{file}:{line}: {severity}: {message} [{id}]' $(CPPCHECK_ARGS)
 # cppcheck predefines no compiler: CMSIS stops at #error without __GNUC__, and its core headers (CMSIS/Core/Include,
 # the device's registers and intrinsics) at others: a configuration that meets an #error is dropped, with no findings
 # the patch (through PatchProgram.cpp, which includes the patch class) and its own sources; the libraries' findings are
 # cppcheck-libs'
 CPPCHECK_PATCH_SRC = $(SOURCE)/PatchProgram.cpp $(wildcard $(PATCHSOURCE)/*.cpp $(PATCHSOURCE)/*.c)
-CPPCHECK_LIB_SRC   = $(LIBSOURCE) $(SOURCE)
+CPPCHECK_LIB_SRC   = $(owl-dsp_DIR)/src $(SOURCE)
 
 CPPCHECK_FOUND     = command -v $(CPPCHECK) > /dev/null || { echo "cppcheck not found (e.g. brew install cppcheck, apt install cppcheck)"; exit 1; }
 # the start-up code's pointer arithmetic on linker symbols is meant
@@ -268,7 +270,7 @@ CPPCHECK_LIB_SUPPRESS = --suppress='subtractPointers:*Source/main.cpp' --suppres
 
 cppcheck:
 	@$(CPPCHECK_FOUND)
-	@$(CPPCHECK) $(CPPCHECK_FLAGS) --language=c++ --suppress='*:*LibSource/*' --suppress='*:*/Source/*' --suppress='*:Source/*' $(CPPCHECK_PATCH_SRC)
+	@$(CPPCHECK) $(CPPCHECK_FLAGS) --language=c++ --suppress='*:*owl-dsp/src/*' --suppress='*:*/Source/*' --suppress='*:Source/*' $(CPPCHECK_PATCH_SRC)
 cppcheck-libs:
 	@$(CPPCHECK_FOUND)
 	@$(CPPCHECK) $(CPPCHECK_FLAGS) $(CPPCHECK_LIB_SUPPRESS) $(CPPCHECK_LIB_SRC)

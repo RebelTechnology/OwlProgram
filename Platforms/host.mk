@@ -16,7 +16,6 @@ BUILDROOT   ?= .
 BUILD       ?= $(BUILDROOT)/Build
 PATCHSOURCE ?= $(BUILDROOT)/PatchSource
 SOURCE       = $(BUILDROOT)/Source
-LIBSOURCE    = $(BUILDROOT)/LibSource
 BUILDSOURCE  = $(BUILD)/Source
 TESTPATCHES  = $(BUILDROOT)/TestPatches
 DSPINC       = $(BUILDROOT)/Libraries/CMSIS/DSP/Include
@@ -70,6 +69,7 @@ CPPFLAGS    += -DRUN_BLOCKS=$(RUN_BLOCKS)
 # C_SRC += $(DSPLIB)/TransformFunctions/arm_bitreversal.c
 
 C_SRC   += Source/font.c
+CPP_SRC += $(addprefix Source/,$(PATCHAPI_SRC))
 C_SRC   += $(filter %.c,$(LIBS_SRC))
 CPP_SRC += $(filter %.cpp,$(LIBS_SRC))
 C_SRC   += $(wildcard $(BUILDSOURCE)/*.c)
@@ -86,8 +86,8 @@ OBJS += $(addprefix $(PLATFORMBUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
 # Set up search path
 vpath %.c $(sort $(dir $(C_SRC)))
 vpath %.cpp $(sort $(dir $(CPP_SRC)))
-vpath %.cpp $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
-vpath %.c $(SOURCE) $(LIBSOURCE) $(BUILDSOURCE)
+vpath %.cpp $(SOURCE) $(BUILDSOURCE)
+vpath %.c $(SOURCE) $(BUILDSOURCE)
 
 .PHONY: compile libs run header-check
 
@@ -116,8 +116,8 @@ $(PLATFORMBUILD)/%.o: %.cpp
 
 -include $(OBJS:.o=.d)
 
-# every library header must compile on its own, whatever is included before it
-HEADERS ?= $(wildcard $(LIBSOURCE)/*.h $(LIBSOURCE)/*.hpp)
+# every owl-dsp and patch API header must compile on its own, whatever is included before it
+HEADERS ?= $(wildcard $(owl-dsp_DIR)/src/*.h $(owl-dsp_DIR)/src/*.hpp) $(addprefix $(SOURCE)/,$(PATCHAPI_HEADERS)) $(SOURCE)/custom_dsp.h
 header-check:
 	@for h in $(HEADERS); do \
 		echo "#include \"$$(basename $$h)\"" | $(CXX) $(CPPFLAGS) $(CXXFLAGS) -fsyntax-only -x c++ - || { echo "$$h does not compile on its own"; exit 1; }; \

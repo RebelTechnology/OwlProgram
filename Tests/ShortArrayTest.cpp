@@ -1,5 +1,5 @@
 /*
-  g++ -ILibSource -ISource -I/opt/local/include -L/opt/local/lib -std=c++11 Tests/ShortArrayTest.cpp LibSource/ShortArray.cpp -std=gnu++11 -lboost_unit_test_framework -o ShortArrayTest && ./ShortArrayTest
+  g++ -ILibraries/owl-dsp/src -ISource -I/opt/local/include -L/opt/local/lib -std=c++11 Tests/ShortArrayTest.cpp Libraries/owl-dsp/src/ShortArray.cpp -std=gnu++11 -lboost_unit_test_framework -o ShortArrayTest && ./ShortArrayTest
 */
 #define BOOST_TEST_DYN_LINK
 #define BOOST_TEST_MODULE Test
