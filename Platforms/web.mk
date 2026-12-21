@@ -66,6 +66,7 @@ LIBTARGET     = web
 LIBARCHIVEDIR = $(WEBLIBDIR)
 LIBOBJDIR     = $(WEBLIBBUILD)
 include $(BUILDROOT)/Libraries/libraries.mk
+include $(BUILDROOT)/Source/api.mk
 WEBLIBS = $(WEBLIBDIR)/libowlweb.a $(LIBARCHIVES)
 # a library with <name>_WEB_WHOLE_ARCHIVE = yes is linked whole
 WHOLE_ARCHIVE    = -Wl,--whole-archive

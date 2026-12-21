@@ -179,6 +179,7 @@ LIBTARGET     = arm
 LIBARCHIVEDIR = $(LIBDIR)
 LIBOBJDIR     = $(LIBBUILD)
 include $(BUILDROOT)/Libraries/libraries.mk
+include $(BUILDROOT)/Source/api.mk
 
 OWLLIBS = $(LIBARCHIVES) $(LIBDIR)/libowlprg.a
 # the libraries and the runtime call each other
