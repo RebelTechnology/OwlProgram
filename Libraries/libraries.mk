@@ -17,12 +17,6 @@
 
 LIBS ?= owl-dsp daisysp
 
-# OwlProgram's patch API, in Source/: part of the runtime, whatever LIBS is. OpenWareLibrary.h is OWL DSP's
-# OwlDsp.h and these headers.
-PATCHAPI_SRC     = ColourScreenPatch.cpp MonochromeScreenPatch.cpp PatchParameter.cpp Resource.cpp VoltsPerOctave.cpp
-PATCHAPI_HEADERS = basicmaths.h ColourScreenPatch.h Control.h MonochromeScreenPatch.h OpenWareLibrary.h OpenWareMidiControl.h Patch.h PatchParameter.h \
-                   Resource.h ScreenBuffer.h StompBox.h TemplatePatch.hpp VoltsPerOctave.h
-
 include $(foreach l,$(LIBS),$(BUILDROOT)/Libraries/$(l).mk)
 
 CPPFLAGS += $(foreach l,$(LIBS),$(addprefix -I,$($(l)_INCLUDES)) $($(l)_DEFS))

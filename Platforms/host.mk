@@ -37,6 +37,7 @@ LDFLAGS      = -Wl,--gc-sections
 # the libraries (LIBS, Libraries/<name>.mk): host builds compile their sources with the patch
 LIBTARGET    = native
 include $(BUILDROOT)/Libraries/libraries.mk
+include $(BUILDROOT)/Source/api.mk
 
 # Tools: the host's own, not the ARM toolchain's TOOLROOT. The host's archiver is ar (no archives are built).
 ifdef SANITIZE
