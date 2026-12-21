@@ -17,6 +17,8 @@ BUILDSOURCE  = $(BUILD)/Source
 # Build/ are the same for every platform, so one generation serves several platforms' builds (make owl2 owl3)
 PLATFORMBUILD ?= $(BUILD)/$(PLATFORM)
 TESTPATCHES  = $(BUILDROOT)/TestPatches
+# owl-dsp's unit test patches, on OwlProgram's TestPatches/TestPatch.hpp (found first)
+DSPTESTPATCHES = $(BUILDROOT)/Libraries/owl-dsp/tests/patches
 CMSIS        = $(BUILDROOT)/Libraries/CMSIS
 DSPLIB       = $(BUILDROOT)/Libraries/CMSIS/DSP/Source
 
@@ -72,6 +74,7 @@ LDFLAGS  += -T$(LDSCRIPT) $(ARCH_FLAGS)
 CPPFLAGS += -I$(PATCHSOURCE)
 CPPFLAGS += -I$(BUILDSOURCE)
 CPPFLAGS += -I$(TESTPATCHES)
+CPPFLAGS += -I$(DSPTESTPATCHES)
 CPPFLAGS += -DARM_CORTEX
 CPPFLAGS += -DEXTERNAL_SRAM
 # GCC 13: -ffreestanding forces __STDC_HOSTED__=0, which makes libstdc++'s
