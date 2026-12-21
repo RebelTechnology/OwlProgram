@@ -1505,5 +1505,5 @@ DOT_CLEANUP            = YES
 
 SEARCHENGINE           = NO
 
-INPUT                  = LibSource
+INPUT                  = Libraries/owl-dsp/src Source/OpenWareLibrary.h Source/OpenWareMidiControl.h Source/Patch.h Source/PatchParameter.h Source/Resource.h Source/VoltsPerOctave.h Source/ColourScreenPatch.h Source/MonochromeScreenPatch.h Source/ScreenBuffer.h
 FILE_PATTERNS          = *.h *.hpp *.c *.cpp

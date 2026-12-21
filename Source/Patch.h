@@ -13,11 +13,6 @@
 #include "MidiMessage.h"
 #endif /* USE_MIDI_CALLBACK */
 
-enum PatchChannelId {
-  LEFT_CHANNEL = 0,
-  RIGHT_CHANNEL = 1
-};
-
 class Patch {
 public:
   Patch();

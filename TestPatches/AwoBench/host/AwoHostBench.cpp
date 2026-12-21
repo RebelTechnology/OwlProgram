@@ -7,10 +7,10 @@
  * from the AwoBench patches (TestPatches/AwoBench/README.md).
  *
  * Build and run from the OwlProgram root, with the ARM build's flags:
- *   g++ -std=gnu++17 -O3 -ffast-math -include stddef.h -ILibSource -ISource \
+ *   g++ -std=gnu++17 -O3 -ffast-math -include stddef.h -ILibraries/owl-dsp/src -ISource \
  *       -ITestPatches/AwoBench TestPatches/AwoBench/host/AwoHostBench.cpp \
- *       LibSource/FloatArray.cpp LibSource/basicmaths.c \
- *       LibSource/fastpow.c LibSource/fastlog.c -o /tmp/AwoHostBench
+ *       Libraries/owl-dsp/src/FloatArray.cpp Libraries/owl-dsp/src/basicmaths.c \
+ *       Libraries/owl-dsp/src/fastpow.c Libraries/owl-dsp/src/fastlog.c -o /tmp/AwoHostBench
  *   /tmp/AwoHostBench
  */
 #include <stdio.h>

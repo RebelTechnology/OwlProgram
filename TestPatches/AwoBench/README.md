@@ -1,6 +1,6 @@
 # AntialiasedWavetableOscillator bench patches
 
-Device cycle counts for `AntialiasedWavetableOscillator` (`LibSource/WavetableOscillator.h`).
+Device cycle counts for `AntialiasedWavetableOscillator` (`Libraries/owl-dsp/src/WavetableOscillator.h`).
 They build against any OwlProgram tree: where the oscillator can share one table set
 (`getTables()`), the voices share it; otherwise each voice is built from the wavetable as
 the class allows (a private table set each, or a reference to the wavetable on master).

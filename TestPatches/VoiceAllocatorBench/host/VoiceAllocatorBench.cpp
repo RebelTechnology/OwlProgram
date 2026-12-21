@@ -8,9 +8,9 @@
  * optimisation (compile.mk). Put a directory holding another
  * VoiceAllocator.h first on the include path to measure that one instead:
  *
- *   g++ -std=gnu++17 -O3 -ffast-math -DNDEBUG -ILibSource -ISource \
+ *   g++ -std=gnu++17 -O3 -ffast-math -DNDEBUG -ILibraries/owl-dsp/src -ISource \
  *     -ILibraries/CMSIS/DSP/Include -include stddef.h \
- *     TestPatches/VoiceAllocatorBench/host/VoiceAllocatorBench.cpp LibSource/FloatArray.cpp \
+ *     TestPatches/VoiceAllocatorBench/host/VoiceAllocatorBench.cpp Libraries/owl-dsp/src/FloatArray.cpp \
  *     -o /tmp/VoiceAllocatorBench && /tmp/VoiceAllocatorBench
  */
 #include <stdio.h>

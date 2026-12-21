@@ -10,7 +10,6 @@ ifeq ($(CONFIG),Release)
 CPPFLAGS   ?= -Oz # optimise for size
 endif
 
-LIBSOURCE    = $(BUILDROOT)/LibSource
 SOURCE       = $(BUILDROOT)/Source
 BUILDSOURCE    = $(BUILD)/Source
 
@@ -42,6 +41,7 @@ C_SRC   += Source/font.c
 CPP_SRC += Source/Patch.cpp
 CPP_SRC += Source/PatchProcessor.cpp
 CPP_SRC += Source/message.cpp
+CPP_SRC += $(addprefix Source/,$(PATCHAPI_SRC))
 CPP_SRC += WebSource/web.cpp
 
 ifdef MAXIMILIAN

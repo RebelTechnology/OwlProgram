@@ -1,11 +1,11 @@
 /**
- * gcc LibSource/fastpow.c Tools/MakePowTable.c -lm -o pow
+ * gcc Libraries/owl-dsp/src/fastpow.c Tools/MakePowTable.c -lm -o pow
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <math.h>
-#include "../LibSource/fastpow.h"
+#include "../Libraries/owl-dsp/src/fastpow.h"
 #include <err.h>
 
 #define DEFAULT_PRECISION 11

@@ -1,11 +1,11 @@
 /**
- * gcc LibSource/fastlog.c Tools/MakeLogTable.c -lm -o log
+ * gcc Libraries/owl-dsp/src/fastlog.c Tools/MakeLogTable.c -lm -o log
  */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
-#include "../LibSource/fastlog.h"
+#include "../Libraries/owl-dsp/src/fastlog.h"
 
 #define DEFAULT_PRECISION 14
 
