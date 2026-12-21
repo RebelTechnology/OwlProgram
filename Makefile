@@ -238,7 +238,7 @@ cppcheck-libs: $(DEPS) ## static analysis of OwlProgram's runtime and patch API 
 header-check: ## check that every owl-dsp and patch API header compiles on its own
 	@$(MAKE) -s -f Platforms/cli.mk header-check
 
-tests: ## run all unit tests
+tests: clean ## run all unit tests
 	@for nm in $(TESTS) ; do \
 		$(MAKE) -s TEST=$$nm test || exit;\
 	done
