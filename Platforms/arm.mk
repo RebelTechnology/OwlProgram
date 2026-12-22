@@ -163,7 +163,7 @@ CPP_SRC += $(SOURCE)/Patch.cpp
 CPP_SRC += $(SOURCE)/PatchProcessor.cpp
 CPP_SRC += $(SOURCE)/main.cpp
 CPP_SRC += $(SOURCE)/operators.cpp
-CPP_SRC += $(SOURCE)/message.cpp
+CPP_SRC += $(SOURCE)/owlhost.cpp
 CPP_SRC += $(SOURCE)/system_tables.cpp
 # the patch API (Patch.h, PatchParameter, Resource, screens, VoltsPerOctave)
 CPP_SRC += $(addprefix $(SOURCE)/,$(PATCHAPI_SRC))

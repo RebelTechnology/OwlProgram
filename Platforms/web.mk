@@ -40,7 +40,7 @@ CPPFLAGS += "-DPATCHNAME=\"$(PATCHNAME)\""
 C_SRC   += Source/font.c
 CPP_SRC += Source/Patch.cpp
 CPP_SRC += Source/PatchProcessor.cpp
-CPP_SRC += Source/message.cpp
+CPP_SRC += Source/owlhost.cpp
 CPP_SRC += $(addprefix Source/,$(PATCHAPI_SRC))
 CPP_SRC += WebSource/web.cpp
 

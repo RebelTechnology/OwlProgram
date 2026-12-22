@@ -1,3 +1,4 @@
+#include "owlhost.h"
 #include "ServiceCall.h"
 #include "FastPowTable.h"
 #include "FastLogTable.h"
@@ -33,8 +34,12 @@ extern "C"{
     }
     return ret;
   }
-  void error(int8_t code, const char* reason){
-    printf("%s\n", reason);
+  /* owl-dsp's host functions (owlhost.h): print, and stop at an error */
+  void owl_message(const char* message){
+    printf("%s\n", message);
+  }
+  void owl_error(int8_t code, const char* message){
+    printf("%s\n", message);
     errorcode = -1;
     exit(errorcode);
   }
@@ -132,72 +137,6 @@ extern "C"{
       parameter_values[pid] = value/4096.0f;
   }
 
-  void assert_failed(const char* msg, const char* location, int line){
-    printf("Assertion failed: %s, in %s line %d\n", msg, location, line);
-    exit(-1);
-  }
-}
-
-const char hexnumerals[] = "0123456789abcdef";
-char* msg_itoa(int val, int base){
-  static char buf[13] = {0};
-  int i = 11;
-  unsigned int part = abs(val);
-  do{
-    buf[i--] = hexnumerals[part % base];
-    part /= base;
-  }while(part && i);
-  if(val < 0)
-    buf[i--] = '-';
-  return &buf[i+1];
-}
-
-char* msg_ftoa(float val, int base){
-  static char buf[16] = {0};
-  int i = 14;
-  // print 2 decimal points
-  unsigned int part = abs((int)((val-int(val))*100));
-  do{
-    buf[i--] = hexnumerals[part % base];
-    part /= base;
-  }while(i > 12);
-  buf[i--] = '.';
-  part = abs(int(val));
-  do{
-    buf[i--] = hexnumerals[part % base];
-    part /= base;
-  }while(part && i);
-  if(val < 0.0f)
-    buf[i--] = '-';
-  return &buf[i+1];
-}
-
-void debugMessage(char const* msg, int a){
-  printf("%s %d\n", msg, a);
-}
-
-void debugMessage(char const* msg, float a){
-  printf("%s %f\n", msg, a);
-}
-
-void debugMessage(char const* msg, int a, int b){
-  printf("%s %d %d\n", msg, a, b);
-}
-
-void debugMessage(char const* msg, float a, float b){
-  printf("%s %f %f\n", msg, a, b);
-}
-
-void debugMessage(char const* msg, int a, int b, int c){
-  printf("%s %d %d %d\n", msg, a, b, c);
-}
-
-void debugMessage(char const* msg, float a, float b, float c){
-  printf("%s %f %f %f\n", msg, a, b, c);
-}
-
-void debugMessage(char const* msg){
-  printf("%s\n", msg);
 }
 
 Patch::Patch(){}
