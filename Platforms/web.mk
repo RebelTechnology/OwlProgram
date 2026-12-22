@@ -163,4 +163,4 @@ compile: $(WEBDIR)/$(TARGET).js
 minify: $(WEBDIR)/$(TARGET).min.js ;
 
 # pull in the libraries' dependencies
--include $(EMCC_OBJS:.o=.d)
+-include $(EMCC_OBJS:.o=.d) $(PATCH_OBJS:.o=.d)
