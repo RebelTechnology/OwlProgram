@@ -1,3 +1,17 @@
+v25.0
+-----
+
+* DSP library in LibSource moved to new owl-dsp repo, included as a submodule
+* Patches are rebuilt when they change (a stale patch.bin after an edit or a PATCHNAME switch)
+* Debug libraries are built in Libraries/lib/<platform>-debug/; fixed DaisySP RAND_MAX on the host
+* make tests runs every test patch (the host harness ran the first one over and over)
+* AntialiasedWavetableOscillator is a band-limited mipmap built by FFT from any wavetable
+* Fixed FractionalCircularBuffer ramped reads below index 0, VoiceAllocator signal wrappers writing past their scratch buffer, and destroying a default-constructed FastFourierTransform
+* OWL1 patches get 80K of RAM, as the OWL1 firmware gives (was 64K)
+* Platforms are make goals: make -j owl2 owl3 web cli
+* Fixed PolyBlepOscillator getPhase(), setPhase() and reset(), AdsrEnvelope exponential attack time, VosimOscillator block output, MorphingOscillator, SampleOscillator reverse play and FractionalCircularBuffer integer deltas
+* Fixed MPE and polyphonic voice allocation; VoiceAllocator processors output the sum of the voices, without the dry input
+
 v24.2
 -----
 
