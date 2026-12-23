@@ -18,7 +18,7 @@ BUILDSOURCE  = $(BUILD)/Source
 PLATFORMBUILD ?= $(BUILD)/$(PLATFORM)
 TESTPATCHES  = $(BUILDROOT)/TestPatches
 # owl-dsp's unit test patches, on OwlProgram's TestPatches/TestPatch.hpp (found first)
-DSPTESTPATCHES = $(BUILDROOT)/Libraries/owl-dsp/tests/patches
+DSPTESTPATCHES = $(OWL_DSP)/tests/patches
 CMSIS        = $(BUILDROOT)/Libraries/CMSIS
 DSPLIB       = $(BUILDROOT)/Libraries/CMSIS/DSP/Source
 
@@ -139,7 +139,7 @@ LINT_HEADERS ?= Source/|$(PATCHSOURCE)/
 ANALYZE       = $(CXX) --analyze -Xanalyzer -analyzer-output=text \
                 -Xanalyzer -analyzer-checker=optin.cplusplus.UninitializedObject $(LINT_FLAGS) -o /dev/null
 TIDY          = $(LLVMROOT)clang-tidy --quiet -checks='$(LINT_CHECKS)' \
-                --header-filter='$(LINT_HEADERS)' --exclude-header-filter='Libraries/(CMSIS|DaisySP|lib|owl-dsp)/'
+                --header-filter='$(LINT_HEADERS)' --exclude-header-filter='Libraries/(CMSIS|DaisySP|lib|owl-dsp)/|^$(abspath $(OWL_DSP))/'
 
 # source files
 PATCH_S_SRC    = $(SOURCE)/startup.s
@@ -260,7 +260,7 @@ CPPCHECK_SUPPRESS ?= missingIncludeSystem missingInclude uninitMemberVar duplInh
 CPPCHECK_FLAGS     = -q --std=c++17 --enable=warning,performance,portability --inline-suppr -j 8 \
                      --platform=arm32-wchar_t4 -D__GNUC__=14 -D__arm__ $(filter-out %/CMSIS/Core/Include,$(filter -D% -I%,$(CPPFLAGS))) -I$(BUILD) \
                      $(addprefix --suppress=,$(CPPCHECK_SUPPRESS)) --suppress='*:*Libraries/CMSIS/*' --suppress='*:*Libraries/DaisySP/*' \
-                     --suppress='*:*Libraries/owl-dsp/*' \
+                     --suppress='*:*Libraries/owl-dsp/*' --suppress='*:$(OWL_DSP)/*' \
                      --template='{file}:{line}: {severity}: {message} [{id}]' $(CPPCHECK_ARGS)
 # cppcheck predefines no compiler: CMSIS stops at #error without __GNUC__, and its core headers (CMSIS/Core/Include,
 # the device's registers and intrinsics) at others: a configuration that meets an #error is dropped, with no findings

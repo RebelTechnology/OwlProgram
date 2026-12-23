@@ -28,9 +28,13 @@ LIBS_SRC = $(foreach l,$(LIBS),$($(l)_SRC))
 LIBARCHIVES = $(foreach l,$(LIBS),$(LIBARCHIVEDIR)/lib$(l).a)
 LIBS_LINKOBJS = $(foreach l,$(LIBS),$($(l)_LINKOBJS))
 
+# a source's object path under LIBOBJDIR/<name>/: its path from $(BUILDROOT), or, for a source outside it (an
+# OWL_DSP checkout given as an absolute path), its absolute path without the leading /
+libobj_path = $(patsubst /%,%,$(patsubst $(BUILDROOT)/%,%,$(1)))
+
 define library_rules
-$(1)_OBJS := $$(addprefix $$(LIBOBJDIR)/$(1)/,$$(addsuffix .o,$$(basename $$(patsubst $$(BUILDROOT)/%,%,$$($(1)_SRC)))))
-$(1)_LINKOBJS := $$(addprefix $$(LIBOBJDIR)/$(1)/,$$(addsuffix .o,$$(basename $$(patsubst $$(BUILDROOT)/%,%,$$($(1)_LINK_SRC)))))
+$(1)_OBJS := $$(addprefix $$(LIBOBJDIR)/$(1)/,$$(addsuffix .o,$$(basename $$(call libobj_path,$$($(1)_SRC)))))
+$(1)_LINKOBJS := $$(addprefix $$(LIBOBJDIR)/$(1)/,$$(addsuffix .o,$$(basename $$(call libobj_path,$$($(1)_LINK_SRC)))))
 # a definition of a C library function: not that builtin, and outside link-time optimisation, which would drop a
 # definition that only the C library's own objects (newlib's j1f calls cosf) reference
 $$($(1)_LINKOBJS): CPPFLAGS += -fno-builtin -fno-lto
@@ -44,11 +48,23 @@ $$(LIBOBJDIR)/$(1)/%.o: $$(BUILDROOT)/%.cpp
 	@mkdir -p $$(@D)
 	$$(CXX) -c $$(CPPFLAGS) $$(CXXFLAGS) -MMD -MP $$< -o $$@
 
+$$(LIBOBJDIR)/$(1)/%.o: /%.cpp
+	@mkdir -p $$(@D)
+	$$(CXX) -c $$(CPPFLAGS) $$(CXXFLAGS) -MMD -MP $$< -o $$@
+
 $$(LIBOBJDIR)/$(1)/%.o: $$(BUILDROOT)/%.c
 	@mkdir -p $$(@D)
 	$$(CC) -c $$(CPPFLAGS) $$(CFLAGS) -MMD -MP $$< -o $$@
 
+$$(LIBOBJDIR)/$(1)/%.o: /%.c
+	@mkdir -p $$(@D)
+	$$(CC) -c $$(CPPFLAGS) $$(CFLAGS) -MMD -MP $$< -o $$@
+
 $$(LIBOBJDIR)/$(1)/%.o: $$(BUILDROOT)/%.S
+	@mkdir -p $$(@D)
+	$$(CC) -c $$(CPPFLAGS) $$(CFLAGS) $$< -o $$@
+
+$$(LIBOBJDIR)/$(1)/%.o: /%.S
 	@mkdir -p $$(@D)
 	$$(CC) -c $$(CPPFLAGS) $$(CFLAGS) $$< -o $$@
 
