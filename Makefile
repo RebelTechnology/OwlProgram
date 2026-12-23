@@ -4,12 +4,16 @@ BUILDROOT ?= .
 OWL_DSP ?= $(BUILDROOT)/Libraries/owl-dsp
 
 ifndef CONFIG
-# CONFIG is exported, so the suite targets set it here for the per-test makes they run
+# CONFIG is exported, so the suite targets set it here for the per-test makes they run. A TEST is a Debug build here;
+# Platforms/arm.mk builds it for an OWL as a patch is (Release), as CONFIG was not given (CONFIG_DEFAULT)
 ifneq ($(TEST)$(filter tests sanitize-tests,$(MAKECMDGOALS)),)
   CONFIG=Debug
 else
   CONFIG=Release
 endif
+export CONFIG_DEFAULT := 1
+else
+export CONFIG_DEFAULT :=
 endif
 
 # The platforms, one goal each, Platforms/<platform>.mk: make owl3 builds Build/owl3/patch.bin. Several build from one

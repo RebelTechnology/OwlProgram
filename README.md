@@ -69,7 +69,7 @@ The patch is written to `Build/owl2/patch.bin`. The image is built for
 * make owl1, owl2, owl3: build patch binary for that platform
 * make web: build Javascript patch, in `Build/web/patch.js`
 * make cli: build your patch as a command-line program on the host, `Build/cli/patch` (`Build/cli/patch in.wav out.wav`)
-* make test: build and run a unit test (`TEST=...`) on the host, in `Build/test/`
+* make test: build and run a unit test (`TEST=...`) on the host, in `Build/test/` (a Debug build; `TEST=...` for an OWL platform builds Release, as a patch is)
 * make patch: build patch binary for the default platform, owl2 (or `PLATFORM`)
 * make libs: build library archives of every platform (`make libs-owl3`: one platform's)
 * make sysex: package binary as sysex, for each platform named (`make owl2 owl3 sysex`), in `Build/<platform>/patch.syx`
@@ -92,7 +92,7 @@ The patch is written to `Build/owl2/patch.bin`. The image is built for
 
 The platforms are `owl1`, `owl2`, `owl3`, `web`, `cli` and `test`, each a make goal, and a file in `Platforms/`. Several build from one generation of the patch (FAUST, Heavy, Gen, SOUL, Maximilian), and in parallel with `-j`: `make -j owl2 owl3 web` builds `Build/owl2/patch.bin`, `Build/owl3/patch.bin` and `Build/web/patch.js`. `load`, `store`, `size`, `map` and `as` take one OWL platform.
 
-The library archives are built for each platform, in `Libraries/lib/<platform>/` (`<platform>-llvm` with `TOOLCHAIN=llvm`, `-debug` for a Debug build such as a `TEST=` build for a device) (and `Libraries/lib/web/` for `make web`; `cli` and `test` compile the libraries' sources with the patch), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make libs-<platform>` builds them ahead. Switching platform needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
+The library archives are built for each platform, in `Libraries/lib/<platform>/` (`<platform>-llvm` with `TOOLCHAIN=llvm`, `-debug` for a `CONFIG=Debug` build) (and `Libraries/lib/web/` for `make web`; `cli` and `test` compile the libraries' sources with the patch), with their objects in its `obj/` folder. Compiling a patch builds its platform's libraries the first time, and rebuilds the parts whose sources changed (e.g. after a `git pull`); `make libs-<platform>` builds them ahead. Switching platform needs no clean: each platform keeps its own. After a compiler change, run `make realclean`, which removes the libraries of every platform.
 
 A patch is built with the libraries listed in `LIBS`, by default `owl-dsp daisysp`: OWL DSP (the `Libraries/owl-dsp`
 submodule, [owl-dsp](https://github.com/RebelTechnology/owl-dsp), and the CMSIS-DSP functions it uses on the device) and
