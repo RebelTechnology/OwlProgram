@@ -1,7 +1,8 @@
 # OWL DSP, the Libraries/owl-dsp submodule (github.com/RebelTechnology/owl-dsp), and on Cortex-M the CMSIS-DSP functions
 # it uses. The default library. The patch API it is used with (Patch.h, PatchParameter, Resource, ...) is OwlProgram's
 # own, in Source/.
-owl-dsp_DIR  = $(BUILDROOT)/Libraries/owl-dsp
+OWL_DSP ?= $(BUILDROOT)/Libraries/owl-dsp
+owl-dsp_DIR  = $(OWL_DSP)
 owl-dsp_SRC  = $(wildcard $(owl-dsp_DIR)/src/*.c) $(wildcard $(owl-dsp_DIR)/src/*.cpp)
 owl-dsp_INCLUDES = $(owl-dsp_DIR)/src $(owl-dsp_DIR)/third_party
 

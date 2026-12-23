@@ -1,4 +1,7 @@
 BUILDROOT ?= .
+# OWL_DSP: the owl-dsp checkout to build with, by default the Libraries/owl-dsp submodule. The objects and libraries
+# don't record which checkout they were built from: give another checkout its own LIBDIR, and make clean on a switch
+OWL_DSP ?= $(BUILDROOT)/Libraries/owl-dsp
 
 ifndef CONFIG
 # CONFIG is exported, so the suite targets set it here for the per-test makes they run
@@ -101,7 +104,7 @@ FIRMWARESENDER ?= Tools/FirmwareSender
 TEST_FILES = $(notdir $(wildcard $(BUILDROOT)/TestPatches/*TestPatch.hpp))
 TESTS = $(filter-out Test, $(TEST_FILES:%Patch.hpp=%))
 
-export BUILD BUILDROOT TARGET
+export BUILD BUILDROOT TARGET OWL_DSP
 export PATCHNAME PATCHCLASS PATCHSOURCE
 export PATCHFILE PATCHIN PATCHOUT
 export HEAVYTOKEN HEAVYSERVICETOKEN  HEAVY

@@ -19,7 +19,7 @@ SOURCE       = $(BUILDROOT)/Source
 BUILDSOURCE  = $(BUILD)/Source
 TESTPATCHES  = $(BUILDROOT)/TestPatches
 # owl-dsp's unit test patches, on OwlProgram's TestPatches/TestPatch.hpp (found first)
-DSPTESTPATCHES = $(BUILDROOT)/Libraries/owl-dsp/tests/patches
+DSPTESTPATCHES = $(OWL_DSP)/tests/patches
 DSPINC       = $(BUILDROOT)/Libraries/CMSIS/DSP/Include
 DSPLIB       = $(BUILDROOT)/Libraries/CMSIS/DSP/Source
 CPPFLAGS    += -I$(SOURCE)

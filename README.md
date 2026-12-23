@@ -102,6 +102,8 @@ DaisySP. The patch API that OWL DSP is used with (`Patch.h`, `PatchParameter`, `
 `Libraries/<name>.mk`, which lists its sources, include directories and preprocessor flags; `Libraries/libraries.mk`
 builds each into its own archive, `lib<name>.a`. To build a patch without DaisySP: `make LIBS=owl-dsp patch`.
 
+`OWL_DSP=<dir>` builds with another owl-dsp checkout than the submodule, for instance to try an owl-dsp change before it is merged: `make OWL_DSP=../owl-dsp LIBDIR=$PWD/Libraries/lib/owl3-dev PATCHSOURCE=... owl3`. The builds don't record which checkout they used, so give it its own `LIBDIR` and run `make clean` when switching.
+
 On the device, OWL DSP's `owlmath.c` takes the place of the C library's float functions `sinf`, `cosf`,
 `expf`, `exp2f`, `exp10f`, `powf`, `logf`, `log2f`, `log10f` and of `rand` / `srand`, with OWL's fast table-based
 versions, for every call from the patch and its libraries, with or without `-ffast-math`; `owlmath.h` lets them inline.

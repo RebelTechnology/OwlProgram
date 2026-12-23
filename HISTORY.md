@@ -1,3 +1,8 @@
+Unreleased
+----------
+
+* make OWL_DSP=<dir> builds with another owl-dsp checkout than the Libraries/owl-dsp submodule
+
 v25.0
 -----
 
