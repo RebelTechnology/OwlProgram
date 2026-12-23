@@ -1,6 +1,7 @@
 Unreleased
 ----------
 
+* Fixed IntArray::setAll() and IntArray::shift() failing to link on an OWL
 * make OWL_DSP=<dir> builds with another owl-dsp checkout than the Libraries/owl-dsp submodule
 
 v25.0
