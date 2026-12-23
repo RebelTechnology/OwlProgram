@@ -1,6 +1,11 @@
 BUILDROOT   ?= .
 BUILD       ?= $(BUILDROOT)/Build
 
+# A TEST for an OWL is built as a patch is, Release, unless CONFIG is given: at -O0 most unit tests overflow PATCHRAM
+ifeq ($(CONFIG_DEFAULT)$(if $(TEST),1),11)
+  override CONFIG := Release
+endif
+
 ifeq ($(CONFIG),Debug)
 CPPFLAGS    ?= -g -Wall -Wcpp -Wunused-function -DDEBUG -DUSE_FULL_ASSERT
 ASFLAGS      = -g
@@ -169,7 +174,7 @@ CPP_SRC += $(SOURCE)/system_tables.cpp
 CPP_SRC += $(addprefix $(SOURCE)/,$(PATCHAPI_SRC))
 
 # The libraries and their objects are per platform, toolchain and configuration: Libraries/lib/<platform>/ (gcc,
-# Release), with -llvm for TOOLCHAIN=llvm and -debug for CONFIG=Debug (a TEST= build), objects in its obj/. A Debug
+# Release), with -llvm for TOOLCHAIN=llvm and -debug for CONFIG=Debug, objects in its obj/. A Debug
 # build never writes the libraries a Release build links.
 LIBDIR      ?= $(BUILDROOT)/Libraries/lib/$(PLATFORM)$(if $(filter-out gcc,$(TOOLCHAIN)),-$(TOOLCHAIN))$(if $(filter Debug,$(CONFIG)),-debug)
 LIBBUILD     = $(LIBDIR)/obj
