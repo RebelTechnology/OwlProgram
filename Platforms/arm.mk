@@ -156,6 +156,15 @@ PATCH_CPP_SRC += $(wildcard $(BUILDSOURCE)/*.cpp)
 ifdef MAXIMILIAN
 PATCH_CPP_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(PATCH_CPP_SRC))
 endif
+ifdef PDLANG
+# pdlang object (pdlang.mk) and its wrapper from PdlangSource
+PDLANGTARGET   = thumbv7em-none-eabihf
+PDLANGCPU      = $(ARCH_CPU)
+PDLANGOBJ      = $(PLATFORMBUILD)/pdlang_patch.o
+PATCH_CPP_SRC += $(BUILDROOT)/PdlangSource/PdlangPatch.cpp
+CPPFLAGS      += -I$(BUILDROOT)/PdlangSource
+PATCH_OBJS    += $(PDLANGOBJ)
+endif
 PATCH_OBJS += $(addprefix $(PLATFORMBUILD)/, $(notdir $(PATCH_S_SRC:.s=.o)))
 PATCH_OBJS += $(addprefix $(PLATFORMBUILD)/, $(notdir $(PATCH_C_SRC:.c=.o)))
 PATCH_OBJS += $(addprefix $(PLATFORMBUILD)/, $(notdir $(PATCH_CPP_SRC:.cpp=.o)))
@@ -191,7 +200,7 @@ include $(BUILDROOT)/Source/api.mk
 
 OWLLIBS = $(LIBARCHIVES) $(LIBDIR)/libowlprg.a
 # the libraries and the runtime call each other
-LINKLIBS = -Wl,--start-group $(OWLLIBS) -Wl,--end-group
+LINKLIBS = -Wl,--start-group $(OWLLIBS) $(PDLANG_EXTLIBS) -Wl,--end-group
 
 # Set up search path
 vpath %.S $(sort $(dir $(S_SRC)))
@@ -340,3 +349,9 @@ $(PLATFORMBUILD)/%.map: $(PLATFORMBUILD)/%.elf
 
 # pull in dependencies
 -include $(OBJS:.o=.d) $(PATCH_OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
+
+ifdef PDLANG
+include $(BUILDROOT)/pdlang.mk
+# a patch with pdlang externals links their libraries
+$(PLATFORMBUILD)/$(TARGET).elf: $(PDLANG_EXTLIBS)
+endif

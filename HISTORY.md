@@ -1,6 +1,7 @@
 Unreleased
 ----------
 
+* Pure Data patches compile with pdlang: make PDLANG=<patch>, with the cyclone and ELSE externals (LIBS="... cyclone else")
 * make TEST=<name> builds for an OWL are Release, so owl-dsp's unit tests fit in patch RAM; host test builds stay Debug
 * Fixed IntArray::setAll() and IntArray::shift() failing to link on an OWL
 * make OWL_DSP=<dir> builds with another owl-dsp checkout than the Libraries/owl-dsp submodule
