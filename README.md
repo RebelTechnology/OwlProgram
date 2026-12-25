@@ -1,7 +1,7 @@
 # OwlProgram
 Dynamically loaded OWL program.
 
-OwlProgram is the patch build environment for the OWL Pedal, OWL Modular, Magus, Wizard and Alchemist products from Rebel Technology. For more details see [www.rebeltech.org](https://www.rebeltech.org), the [community forum](community.rebeltech.org), or refer to [www.openwarelab.org](https://www.openwarelab.org/) for documentation.
+OwlProgram is the patch build environment for the OWL Pedal, OWL Modular, Magus, Wizard and Alchemist products from Rebel Technology. For more details see [www.rebeltech.org](https://www.rebeltech.org), the [community forum](https://community.rebeltech.org), or refer to [www.openwarelab.org](https://www.openwarelab.org/) for documentation.
 
 It is used to build, run and store patches written in Pure Data, FAUST, Max Gen, SOUL, Maximilian and C++.
 
@@ -12,14 +12,15 @@ It is used to build, run and store patches written in Pure Data, FAUST, Max Gen,
 * FirmwareSender (to make, load and store sysex) [[2]](#ref2)
 * emcc (to make web) [[3]](#ref3)
 * faust2owl (to compile FAUST patches) [[4]](#ref4)
-* The Heavy `hvcc` compiler (to compile PD patches) [[5]](#ref5)
+* The Heavy `hvcc` compiler, version 0.17.3 (to compile PD patches with Heavy) [[5]](#ref5)
+* The `pdlang` compiler (to compile PD patches with pdlang) [[10]](#ref10)
 * The `soul` compiler (to compile SOUL patches) [[6]](#ref6)
 * gcc native compiler (to test locally) [[9]](#ref9)
 
 * On Windows, you'll need a MAKE utility [[7]](#ref7).  You'll also need to point TOOLROOT to your gcc installation directory (`make TOOLROOT=...`, with a trailing slash), using a path string without spaces (such as using 8.3 filenames).
 
 ## Preparing the environment
-This has been done on a Ubuntu server 18.04
+This has been done on Ubuntu 24.04
 
 ### Base tools
 
@@ -34,10 +35,23 @@ Either install gcc-arm-none-eabi system-wide and ensure the binaries are in your
 
     TOOLROOT = /usr/bin/
 
-To compile puredata patches you need `hvcc`, the Heavy compiler, in your path.
+To compile Pure Data patches with Heavy you need `hvcc` 0.17.3, the Heavy compiler, on your PATH (or set `HVCC` to its path).
 
-    $ sudo apt install python3 python3-pip
-    $ pip3 install hvcc
+    $ sudo apt install pipx
+    $ pipx install hvcc==0.17.3
+
+Note: hvcc 0.17.3's OWL generator fails on patches that use the `[r Channel-A]` style receive names, with
+`c2owl: unsupported operand type(s) for -: 'NoneType' and 'int'`.
+
+To compile Pure Data patches with pdlang you need the `pdlang` compiler, built with Rust and LLVM 23
+(on macOS `brew install rust llvm`; if LLVM is not found, set `LLVM_SYS_231_PREFIX` to its install prefix).
+
+    $ git clone https://github.com/RebelTechnology/pdlang
+    $ cd pdlang
+    $ cargo build --release
+
+Then put `target/release/pdlang` on your PATH (a symlink to it works), or pass it with `PDLANG_BIN`. The build
+includes `pdlang.h` from the checkout's `include` folder; if the binary is not in its checkout, set `PDLANG_INCLUDE`.
 
 To compile patches in native format (e.g. for testing) you will also need the gcc compiler:
 
@@ -104,6 +118,14 @@ builds each into its own archive, `lib<name>.a`. To build a patch without DaisyS
 
 `OWL_DSP=<dir>` builds with another owl-dsp checkout than the submodule, for instance to try an owl-dsp change before it is merged: `make OWL_DSP=../owl-dsp LIBDIR=$PWD/Libraries/lib/owl3-dev PATCHSOURCE=... owl3`. The builds don't record which checkout they used, so give it its own `LIBDIR` and run `make clean` when switching.
 
+`Libraries/cyclone.mk` and `Libraries/else.mk` add the cyclone and ELSE externals to a pdlang patch, from checkouts of the
+pdlang-cyclone and pdlang-else repositories (`cyclone_DIR`, `else_DIR`):
+
+    make PDLANG=Foo PDLANGMODE=pdlang LIBS="owl-dsp daisysp else" else_DIR=<pdlang-else> patch
+
+pdlang.mk compiles the patch with the library's descriptors, builds the library with its repository's Makefile and
+pdlang's externals runtime with the pdlang checkout's `externals/build.sh`, and links both (device and native builds).
+
 On the device, OWL DSP's `owlmath.c` takes the place of the C library's float functions `sinf`, `cosf`,
 `expf`, `exp2f`, `exp10f`, `powf`, `logf`, `log2f`, `log10f` and of `rand` / `srand`, with OWL's fast table-based
 versions, for every call from the patch and its libraries, with or without `-ffast-math`; `owlmath.h` lets them inline.
@@ -158,10 +180,30 @@ Note: assign OWL parameters with slider metadata: `[OWL:A]`, `[OWL:B]` et c. For
 
 Use `make FAUSTOPTS=soundfile` to build patch with soundfiles support. This allows loading WAV files from OWL's flash storage.
 
-## Building Pure Data patches
+## Building Pure Data patches with Heavy
 
-* put your PD patch file (e.g. `Foo.pd`) into `PatchSource`
+* put your PD patch file (e.g. `Foo.pd`) and its abstractions into `PatchSource`
 * `make HEAVY=Foo load`
+
+`HVCC` sets the hvcc command (default: `hvcc` on the PATH).
+
+## Building Pure Data patches with pdlang
+
+[pdlang](https://github.com/RebelTechnology/pdlang) compiles a PD patch to an object that `PdlangSource/PdlangPatch.cpp`
+wraps.
+
+* put your PD patch file (e.g. `Foo.pd`) and its abstractions into `PatchSource`
+* `make PDLANG=Foo PDLANG_BIN=<path to pdlang> load` (default: `pdlang` on the PATH)
+* `make PDLANG=Foo owl3`, `cli`, `run` and `web` work too: the patch is compiled for the platform's core, the host or wasm32
+
+Options: `PDLANGMODE=hvcc|pdlang|libpd` (default `hvcc`, the fastest on the device; `pdlang` and `libpd` follow
+vanilla Pd more closely), and `PDLANGARGS` for extra pdlang options such as `-I <dir>` (abstraction folders).
+
+OWL parameters and buttons are mapped from `@owl` receives and sends, and from `[r Channel-A]` .. `[r Channel-E]`
+and `[r Channel-Push]`. MIDI input goes to `[notein]`, `[ctlin]`, `[bendin]`, `[touchin]`, `[polytouchin]` and `[pgmin]`.
+
+A load-time `[soundfiler]` read (`pdlang` and `libpd` mode) loads the OWL resource of that name: a WAV file of
+8 or 16 bit PCM or 32 bit float.
 
 ## Building Max Gen patches
 Requires the `.cpp` and `.h` files of a Gen patch generated by Max Gen.
@@ -198,7 +240,7 @@ do it like this from the main directory of OwlProgram (this will store in slot 6
 You can also build and test your patches locally, on the host (`make cli`, `make run`, `make test`). This requires a compiler for your computer: gcc (`HOSTROOT` for its folder) or, with `TOOLCHAIN=llvm`, clang; not the arm gcc cross-compiler.
 Specify your patch name (and optionally the PATCHSOURCE directory) as usual, but substitute for the `test` target:
 
-* `make SOUL=Foo clean patch`
+* `make PATCHNAME=TestTone clean test`
 
 
 ## Target Platform
@@ -241,20 +283,22 @@ Compile puredata file owl_hypersaw.pd and send to device to be run immediately f
     make HEAVY=owl_hypersaw clean load
 
 # References
-<a name="ref1">[1]</a> https://developer.arm.com/open-source/gnu-toolchain/gnu-rm
+<a name="ref1">[1]</a> https://developer.arm.com/downloads/-/arm-gnu-toolchain-downloads
 
 <a name="ref2">[2]</a> https://github.com/pingdynasty/FirmwareSender/releases
 
-<a name="ref3">[3]</a> http://emscripten.org
+<a name="ref3">[3]</a> https://emscripten.org
 
-<a name="ref4">[4]</a> http://faust.grame.fr/
+<a name="ref4">[4]</a> https://faust.grame.fr/
 
-<a name="ref5">[5]</a> https://github.com/enzienaudio/hvcc
+<a name="ref5">[5]</a> https://github.com/Wasted-Audio/hvcc
 
 <a name="ref6">[6]</a> https://github.com/soul-lang/SOUL
 
-<a name="ref7">[7]</a> http://sourceforge.net/projects/mingw/
+<a name="ref7">[7]</a> https://www.msys2.org/
 
-<a name="ref8">[8]</a> https://www.rebeltech.org/patch-library/patch/4_saw
+<a name="ref8">[8]</a> https://patch.rebeltech.org/patch/4_saw
 
 <a name="ref9">[9]</a> https://gcc.gnu.org/
+
+<a name="ref10">[10]</a> https://github.com/RebelTechnology/pdlang

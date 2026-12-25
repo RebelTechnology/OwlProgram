@@ -83,9 +83,19 @@ CPP_SRC += $(wildcard $(PATCHSOURCE)/*.cpp)
 ifdef MAXIMILIAN
 CPP_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(CPP_SRC))
 endif
+ifdef PDLANG
+# pdlang object for the host (pdlang.mk) and its wrapper from PdlangSource
+PDLANGTARGET =
+PDLANGOBJ    = $(PLATFORMBUILD)/pdlang_patch.o
+CPP_SRC     += $(BUILDROOT)/PdlangSource/PdlangPatch.cpp
+CPPFLAGS    += -I$(BUILDROOT)/PdlangSource
+endif
 
 OBJS = $(addprefix $(PLATFORMBUILD)/,$(notdir $(C_SRC:.c=.o)))
 OBJS += $(addprefix $(PLATFORMBUILD)/,$(notdir $(CPP_SRC:.cpp=.o)))
+ifdef PDLANG
+OBJS += $(PDLANGOBJ)
+endif
 
 # Set up search path
 vpath %.c $(sort $(dir $(C_SRC)))
@@ -100,7 +110,7 @@ HARNESS_EXE = $(PLATFORMBUILD)/$(HARNESS_NAME)
 # the harness compiles the patch in through registerpatch.h and .cpp, which the Makefile writes on every run: the
 # executable is rebuilt each time, for the patch (or TEST) of this run
 $(HARNESS_EXE): $(HARNESS) $(OBJS) $(BUILD)/registerpatch.h $(BUILD)/registerpatch.cpp
-	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(HARNESS) -I$(BUILD) $(OBJS) -o $@
+	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(HARNESS) -I$(BUILD) $(OBJS) $(PDLANG_EXTLIBS) $(PDLANG_EXTLDFLAGS) -o $@
 
 # no library archives: the libraries' sources are compiled with the patch
 libs: ;
@@ -119,6 +129,12 @@ $(PLATFORMBUILD)/%.o: %.cpp
 	@$(CXX) -MM -MT"$@" $(CPPFLAGS) $(CXXFLAGS) $< > $(@:.o=.d)
 
 -include $(OBJS:.o=.d)
+
+ifdef PDLANG
+include $(BUILDROOT)/pdlang.mk
+# a patch with pdlang externals links their libraries and the runtime
+$(HARNESS_EXE): $(PDLANG_EXTLIBS)
+endif
 
 # every owl-dsp and patch API header must compile on its own, whatever is included before it
 HEADERS ?= $(wildcard $(owl-dsp_DIR)/src/*.h $(owl-dsp_DIR)/src/*.hpp) $(addprefix $(SOURCE)/,$(PATCHAPI_HEADERS)) $(SOURCE)/custom_dsp.h

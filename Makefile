@@ -58,6 +58,11 @@ PATCHNAME   ?= $(HEAVY)
 PATCHCLASS  ?= HeavyPatch
 PATCHFILE   ?= HeavyOWL_owl.hpp
 DEPS        += heavy
+else ifdef PDLANG
+# options for pdlang PD compilation (pdlang.mk)
+PATCHNAME   ?= $(PDLANG)
+PATCHCLASS  ?= PdlangPatch
+PATCHFILE   ?= PdlangPatch.hpp
 else ifdef GEN
 # options for Max/MSP Gen compilation
 PATCHNAME   ?= $(GEN)
@@ -113,13 +118,14 @@ export PATCHNAME PATCHCLASS PATCHSOURCE
 export PATCHFILE PATCHIN PATCHOUT
 export HEAVYTOKEN HEAVYSERVICETOKEN  HEAVY
 export SOUL SOULCLASS SOULFILE SOULHPP
+export PDLANG PDLANG_BIN PDLANG_INCLUDE PDLANGMODE PDLANGMATH PDLANGPRECISION PDLANGARGS
 export CONFIG
 
 DEPS += $(BUILD)/registerpatch.cpp $(BUILD)/registerpatch.h $(BUILD)/Source/startup.s
 
 all: patch web
 
-.PHONY: .FORCE $(ALL_PLATFORMS) patch libs faust gen heavy soul maximilian minify map as native run grind sanitize sanitize-tests lint lint-libs cppcheck cppcheck-libs check tables resource size clean realclean sysex load store docs tests help
+.PHONY: .FORCE $(ALL_PLATFORMS) patch libs faust gen heavy pdlang soul maximilian minify map as native run grind sanitize sanitize-tests lint lint-libs cppcheck cppcheck-libs check tables resource size clean realclean sysex load store docs tests help
 
 .FORCE:
 	@mkdir -p $(BUILD)/Source
@@ -159,6 +165,9 @@ faust: .FORCE
 
 heavy: .FORCE
 	@$(MAKE) -s -f heavy.mk heavy
+
+pdlang: .FORCE ## compile the PDLANG= patch with pdlang, for the OWL platform
+	@$(MAKE) -s -f Platforms/$(PLATFORM).mk pdlang
 
 gen: .FORCE
 	@$(MAKE) -s -f gen.mk gen
