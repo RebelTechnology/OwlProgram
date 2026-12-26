@@ -146,3 +146,7 @@ $(PDLANGOBJ): $(PATCHSOURCE)/$(PDLANGFILE) .FORCE
 .FORCE:
 
 pdlang: $(PDLANGOBJ)
+
+# make pdlang-libs-<platform> (the Makefile): the externals libraries of LIBS, and the runtime a native link needs,
+# without a patch
+pdlang-libs: $(PDLANG_EXTLIBS)

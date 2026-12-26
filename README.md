@@ -69,8 +69,8 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
     $ cd ../../../
 
 ## Using the Docker image
-A prebuilt build environment (ARM toolchain, emscripten, FAUST, SOUL, hvcc and FirmwareSender, with the libraries
-already built) is published as `ghcr.io/rebeltechnology/owlprogram`. Mount your patch folder as `PatchSource` and 
+A prebuilt build environment (ARM toolchain, emscripten, FAUST, SOUL, hvcc, pdlang with the cyclone and ELSE
+externals, and FirmwareSender, with the libraries already built) is published as `ghcr.io/rebeltechnology/owlprogram`. Mount your patch folder as `PatchSource` and 
 a folder for the output as `Build`, and name the platform (owl1, owl2 or owl3) as the target:
 
     $ docker run --rm -v $PWD/MyPatch:/owl/PatchSource -v $PWD/Build:/owl/Build \
@@ -125,6 +125,8 @@ pdlang-cyclone and pdlang-else repositories (`cyclone_DIR`, `else_DIR`):
 
 pdlang.mk compiles the patch with the library's descriptors, builds the library with its repository's Makefile and
 pdlang's externals runtime with the pdlang checkout's `externals/build.sh`, and links both (device and native builds).
+`make pdlang-libs-owl3 LIBS="owl-dsp daisysp else"` builds the libraries ahead of a patch; the Docker image has them
+for every platform.
 
 On the device, OWL DSP's `owlmath.c` takes the place of the C library's float functions `sinf`, `cosf`,
 `expf`, `exp2f`, `exp10f`, `powf`, `logf`, `log2f`, `log10f` and of `rand` / `srand`, with OWL's fast table-based

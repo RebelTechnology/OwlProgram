@@ -156,10 +156,11 @@ PATCH_CPP_SRC += $(wildcard $(BUILDSOURCE)/*.cpp)
 ifdef MAXIMILIAN
 PATCH_CPP_SRC := $(filter-out $(PATCHSOURCE)/$(MAXIMILIAN).cpp, $(PATCH_CPP_SRC))
 endif
-ifdef PDLANG
-# pdlang object (pdlang.mk) and its wrapper from PdlangSource
+# pdlang's target for this platform (pdlang.mk: the patch object and the externals libraries, make pdlang-libs-<platform>)
 PDLANGTARGET   = thumbv7em-none-eabihf
 PDLANGCPU      = $(ARCH_CPU)
+ifdef PDLANG
+# pdlang object (pdlang.mk) and its wrapper from PdlangSource
 PDLANGOBJ      = $(PLATFORMBUILD)/pdlang_patch.o
 PATCH_CPP_SRC += $(BUILDROOT)/PdlangSource/PdlangPatch.cpp
 CPPFLAGS      += -I$(BUILDROOT)/PdlangSource
@@ -350,7 +351,7 @@ $(PLATFORMBUILD)/%.map: $(PLATFORMBUILD)/%.elf
 # pull in dependencies
 -include $(OBJS:.o=.d) $(PATCH_OBJS:.o=.d) $(SOLO_OBJS:.o=.d) $(MULTI_OBJS:.o=.d)
 
-ifdef PDLANG
+ifneq ($(PDLANG)$(filter pdlang-libs,$(MAKECMDGOALS)),)
 include $(BUILDROOT)/pdlang.mk
 # a patch with pdlang externals links their libraries
 $(PLATFORMBUILD)/$(TARGET).elf: $(PDLANG_EXTLIBS)

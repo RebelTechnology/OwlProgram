@@ -130,7 +130,7 @@ $(PLATFORMBUILD)/%.o: %.cpp
 
 -include $(OBJS:.o=.d)
 
-ifdef PDLANG
+ifneq ($(PDLANG)$(filter pdlang-libs,$(MAKECMDGOALS)),)
 include $(BUILDROOT)/pdlang.mk
 # a patch with pdlang externals links their libraries and the runtime
 $(HARNESS_EXE): $(PDLANG_EXTLIBS)

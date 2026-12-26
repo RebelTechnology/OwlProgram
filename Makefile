@@ -154,6 +154,9 @@ libs: $(addprefix libs-,$(ALL_PLATFORMS)) ## build patch libraries for all platf
 libs-%: .FORCE
 	@$(MAKE) -s -f Platforms/$*.mk PLATFORM=$* libs
 
+pdlang-libs-%: .FORCE ## build the pdlang externals libraries in LIBS for a platform, without a patch (make pdlang-libs-owl3 LIBS="owl-dsp daisysp else")
+	@$(MAKE) -s -f Platforms/$*.mk PLATFORM=$* pdlang-libs
+
 webtest: web ## build Javascript patch and run it headless in node
 	@$(NODE) Tools/webtest.js $(BUILD)/web/$(TARGET).js
 
