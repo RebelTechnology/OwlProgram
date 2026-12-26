@@ -35,9 +35,9 @@ RUN curl -sSfL -o /tmp/rust.tar.xz "https://static.rust-lang.org/dist/rust-${RUS
 RUN curl -sSfL -o /tmp/arm.tar.xz \
       "https://developer.arm.com/-/media/Files/downloads/gnu/${ARM_GNU_VER}/binrel/arm-gnu-toolchain-${ARM_GNU_VER}-x86_64-arm-none-eabi.tar.xz" \
  && mkdir -p /opt/arm \
- && tar -xJf /tmp/arm.tar.xz -C /opt/arm --strip-components=1 \
+ && tar -xJf /tmp/arm.tar.xz -C /opt/arm --strip-components=1 --wildcards '*/arm-none-eabi/include' \
  && rm /tmp/arm.tar.xz
-ENV PATH=/opt/rust/bin:/opt/llvm/bin:/opt/arm/bin:$PATH \
+ENV PATH=/opt/rust/bin:/opt/llvm/bin:$PATH \
     LLVM_SYS_231_PREFIX=/opt/llvm \
     ARM_GNU=/opt/arm
 RUN git init -q /src/pdlang && cd /src/pdlang \
@@ -141,7 +141,7 @@ RUN git clone --depth 1 https://github.com/pingdynasty/FirmwareSender.git /opt/F
  && echo "FirmwareSender installed"
 
 # pdlang: the compiler on the PATH (pdlang.mk finds pdlang.h and the externals runtime beside it), and the cyclone and
-# ELSE externals libraries where Libraries/cyclone.mk and else.mk look for them (LIBS="owl-dsp daisysp else")
+# ELSE externals libraries where cyclone.mk and else.mk look for them
 COPY --from=pdlang /opt/pdlang /opt/pdlang
 RUN ln -sf /opt/pdlang/target/release/pdlang /usr/local/bin/pdlang
 ARG PDLANG_CYCLONE_REF=82309ee2c5f30b66cd088ad81f94aa4f68be0e3e
@@ -162,6 +162,9 @@ RUN ln -sf /usr/local/bin/soul /owl/Tools/soul \
 
 # each platform's libraries, and the web libraries
 RUN make -j $(for p in ${PLATFORMS}; do printf 'libs-%s ' $p; done) libs-web
+
+# the pdlang externals libraries, cyclone and ELSE, for each platform and for the host (cli)
+RUN make -j $(for p in ${PLATFORMS} cli; do printf 'pdlang-libs-%s ' $p; done) LIBS="owl-dsp daisysp cyclone else"
 
 RUN echo "=== toolchain versions (libraries: ${PLATFORMS}) ===" \
  && arm-none-eabi-gcc --version | head -1 \

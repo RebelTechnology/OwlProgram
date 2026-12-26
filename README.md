@@ -125,6 +125,8 @@ pdlang-cyclone and pdlang-else repositories (`cyclone_DIR`, `else_DIR`):
 
 pdlang.mk compiles the patch with the library's descriptors, builds the library with its repository's Makefile and
 pdlang's externals runtime with the pdlang checkout's `externals/build.sh`, and links both (device and native builds).
+`make pdlang-libs-owl3 LIBS="owl-dsp daisysp else"` builds the libraries ahead of a patch; the Docker image has them
+for every platform.
 
 On the device, OWL DSP's `owlmath.c` takes the place of the C library's float functions `sinf`, `cosf`,
 `expf`, `exp2f`, `exp10f`, `powf`, `logf`, `log2f`, `log10f` and of `rand` / `srand`, with OWL's fast table-based
