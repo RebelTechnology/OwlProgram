@@ -1,4 +1,55 @@
 # check=skip=FromPlatformFlagConstDisallowed
+
+# pdlang (https://github.com/RebelTechnology/pdlang), built in its own stage: the image keeps the compiler, pdlang.h and
+# the externals runtime's sources, not Rust or LLVM. The versions and checksums are pdlang's ci/Dockerfile's.
+FROM --platform=linux/amd64 ubuntu:24.04 AS pdlang
+ENV DEBIAN_FRONTEND=noninteractive
+ARG PDLANG_REF=f6634ce2c8f151ca798a355e21277a2e271f7a8e
+ARG LLVM_VER=23.1.4
+ARG LLVM_SHA256=25d814fda50d5fb0084b42be09605d8b1595d49d5e2e03a3345d7e112ff6f9f3
+ARG RUST_VER=1.99.1
+ARG RUST_SHA256=231fcae47ee950621374725b5fc3b5441d2fbda2955ac45dd7dc816d8876cfe7
+ARG ARM_GNU_VER=13.3.rel1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git xz-utils \
+        libzstd-dev zlib1g-dev libxml2-dev libffi-dev libncurses-dev \
+    && rm -rf /var/lib/apt/lists/*
+# LLVM: llvm-config, clang (the externals runtime's compiler) and its headers, LLVM's headers and static libraries
+RUN curl -sSfL -o /tmp/llvm.tar.xz \
+      "https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/LLVM-${LLVM_VER}-Linux-X64.tar.xz" \
+ && echo "${LLVM_SHA256}  /tmp/llvm.tar.xz" | sha256sum -c - \
+ && mkdir -p /opt/llvm \
+ && tar xJf /tmp/llvm.tar.xz -C /opt/llvm --strip-components=1 --wildcards \
+      '*/bin/llvm-config' '*/bin/clang' '*/bin/clang-[0-9]*' '*/include/llvm' '*/include/llvm-c' \
+      '*/lib/libLLVM*.a' '*/lib/libPolly*.a' '*/lib/clang' '*/lib/cmake/llvm' \
+ && rm /tmp/llvm.tar.xz
+# llvm-sys tries llvm-config-23 first; under x86-64 emulation a missing program spawns with no output, which it can't parse
+RUN ln -s llvm-config /opt/llvm/bin/llvm-config-23
+RUN curl -sSfL -o /tmp/rust.tar.xz "https://static.rust-lang.org/dist/rust-${RUST_VER}-x86_64-unknown-linux-gnu.tar.xz" \
+ && echo "${RUST_SHA256}  /tmp/rust.tar.xz" | sha256sum -c - \
+ && tar xJf /tmp/rust.tar.xz -C /tmp \
+ && /tmp/rust-${RUST_VER}-x86_64-unknown-linux-gnu/install.sh --prefix=/opt/rust \
+      --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu \
+ && rm -rf /tmp/rust.tar.xz /tmp/rust-${RUST_VER}-x86_64-unknown-linux-gnu
+# newlib's headers, for the device's externals runtime (-fextrt=embed): the Arm toolchain the image builds with
+RUN curl -sSfL -o /tmp/arm.tar.xz \
+      "https://developer.arm.com/-/media/Files/downloads/gnu/${ARM_GNU_VER}/binrel/arm-gnu-toolchain-${ARM_GNU_VER}-x86_64-arm-none-eabi.tar.xz" \
+ && mkdir -p /opt/arm \
+ && tar -xJf /tmp/arm.tar.xz -C /opt/arm --strip-components=1 \
+ && rm /tmp/arm.tar.xz
+ENV PATH=/opt/rust/bin:/opt/llvm/bin:/opt/arm/bin:$PATH \
+    LLVM_SYS_231_PREFIX=/opt/llvm \
+    ARM_GNU=/opt/arm
+RUN git init -q /src/pdlang && cd /src/pdlang \
+ && git fetch -q --depth 1 https://github.com/RebelTechnology/pdlang.git "${PDLANG_REF}" \
+ && git checkout -q FETCH_HEAD \
+ && cargo build --release --locked --quiet \
+ && mkdir -p /opt/pdlang/target/release \
+ && cp target/release/pdlang /opt/pdlang/target/release/ \
+ && cp -r include externals LICENSE /opt/pdlang/ \
+ && mkdir -p /opt/pdlang/tests/tools && cp tests/tools/ext_descgen.py /opt/pdlang/tests/tools/ \
+ && /opt/pdlang/target/release/pdlang --version
+
 # SOUL only ships x86_64 Linux binaries.
 FROM --platform=linux/amd64 ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
@@ -89,11 +140,25 @@ RUN git clone --depth 1 https://github.com/pingdynasty/FirmwareSender.git /opt/F
         /usr/local/bin/FirmwareSender \
  && echo "FirmwareSender installed"
 
+# pdlang: the compiler on the PATH (pdlang.mk finds pdlang.h and the externals runtime beside it), and the cyclone and
+# ELSE externals libraries where Libraries/cyclone.mk and else.mk look for them (LIBS="owl-dsp daisysp else")
+COPY --from=pdlang /opt/pdlang /opt/pdlang
+RUN ln -sf /opt/pdlang/target/release/pdlang /usr/local/bin/pdlang
+ARG PDLANG_CYCLONE_REF=82309ee2c5f30b66cd088ad81f94aa4f68be0e3e
+ARG PDLANG_ELSE_REF=17f5e025871b4d52d197e62a82fa8db46331ac6e
+RUN for r in cyclone:${PDLANG_CYCLONE_REF} else:${PDLANG_ELSE_REF}; do \
+      n=${r%%:*}; d=/opt/pdlang-$n; \
+      git init -q $d && git -C $d fetch -q --depth 1 https://github.com/pingdynasty/pdlang-$n.git ${r#*:} \
+      && git -C $d checkout -q FETCH_HEAD && rm -rf $d/.git || exit 1; \
+    done
+
 # Requires the DaisySP submodule: run `git submodule update --init` first.
 COPY . /owl
 
 RUN ln -sf /usr/local/bin/soul /owl/Tools/soul \
- && ln -sf /usr/local/bin/FirmwareSender /owl/Tools/FirmwareSender
+ && ln -sf /usr/local/bin/FirmwareSender /owl/Tools/FirmwareSender \
+ && ln -sfn /opt/pdlang-cyclone /owl/Libraries/pdlang-cyclone \
+ && ln -sfn /opt/pdlang-else /owl/Libraries/pdlang-else
 
 # each platform's libraries, and the web libraries
 RUN make -j $(for p in ${PLATFORMS}; do printf 'libs-%s ' $p; done) libs-web
@@ -106,6 +171,7 @@ RUN echo "=== toolchain versions (libraries: ${PLATFORMS}) ===" \
  && (emcc --version 2>&1 | head -1) \
  && node --version \
  && (hvcc --version 2>&1 | head -1 || echo "hvcc via pipx") \
+ && pdlang --version \
  && echo "base: ubuntu 24.04"
 
 CMD ["make", "help"]

@@ -69,8 +69,8 @@ FirmwareSender makes it possible to use `load` and `store` make targets, or by i
     $ cd ../../../
 
 ## Using the Docker image
-A prebuilt build environment (ARM toolchain, emscripten, FAUST, SOUL, hvcc and FirmwareSender, with the libraries
-already built) is published as `ghcr.io/rebeltechnology/owlprogram`. Mount your patch folder as `PatchSource` and 
+A prebuilt build environment (ARM toolchain, emscripten, FAUST, SOUL, hvcc, pdlang with the cyclone and ELSE
+externals, and FirmwareSender, with the libraries already built) is published as `ghcr.io/rebeltechnology/owlprogram`. Mount your patch folder as `PatchSource` and 
 a folder for the output as `Build`, and name the platform (owl1, owl2 or owl3) as the target:
 
     $ docker run --rm -v $PWD/MyPatch:/owl/PatchSource -v $PWD/Build:/owl/Build \
